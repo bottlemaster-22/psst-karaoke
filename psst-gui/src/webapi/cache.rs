@@ -36,11 +36,16 @@ impl WebApiCache {
     }
 
     pub fn get_image_from_disk(&self, uri: &Arc<str>) -> Option<ImageBuf> {
+        self.get_image_bytes_from_disk(uri)
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .map(ImageBuf::from_dynamic_image)
+    }
+
+    /// The image file as it was downloaded.
+    pub fn get_image_bytes_from_disk(&self, uri: &Arc<str>) -> Option<Vec<u8>> {
         let hash = Self::hash_uri(uri);
         self.key("images", &format!("{hash:016x}"))
             .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| image::load_from_memory(&bytes).ok())
-            .map(ImageBuf::from_dynamic_image)
     }
 
     pub fn save_image_to_disk(&self, uri: &Arc<str>, data: &[u8]) {

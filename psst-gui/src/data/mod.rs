@@ -54,7 +54,7 @@ pub use crate::data::{
     search::{Search, SearchResults, SearchTopic},
     show::{Episode, LastEpisode, Show, ShowDetail, ShowEpisodes, ShowLink},
     slider_scroll_scale::SliderScrollScale,
-    track::{AudioAnalysis, Track, TrackId, TrackLines},
+    track::{AudioAnalysis, Track, TrackId, TrackLines, TrackLyrics},
     user::{PublicUser, UserProfile},
     utils::{Cached, Image, Page},
 };

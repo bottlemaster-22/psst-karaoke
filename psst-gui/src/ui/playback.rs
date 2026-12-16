@@ -216,11 +216,15 @@ fn player_widget() -> impl Widget<Playback> {
         .with_default_spacer()
         .with_child(Maybe::or_empty(durations_widget).lens(Playback::now_playing))
         .with_child(
+            // The karaoke window; a right click shows the lyrics page instead.
             small_button_widget(&icons::MUSIC_NOTE)
-                .align_right()
                 .on_left_click(|ctx, _, _, _| {
+                    ctx.submit_command(cmd::SHOW_LYRICS_WINDOW.to(cmd::WIDGET_PLAYBACK));
+                })
+                .on_right_click(|ctx, _, _, _| {
                     ctx.submit_command(TOGGLE_LYRICS);
-                }),
+                })
+                .align_right(),
         )
         .padding(theme::grid(2.0))
 }

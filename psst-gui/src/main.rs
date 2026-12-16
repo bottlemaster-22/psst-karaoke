@@ -6,6 +6,7 @@ mod controller;
 mod data;
 mod delegate;
 mod error;
+mod lyrics_window;
 mod ui;
 mod webapi;
 mod widget;
@@ -32,6 +33,20 @@ fn main() {
             .write_style(ENV_LOG_STYLE),
     )
     .init();
+
+    // The karaoke lyrics window is this executable started again (see `lyrics_window`).
+    let first_arg = std::env::args_os().nth(1);
+    if first_arg.is_some_and(|arg| arg == psst_lyrics::WINDOW_FLAG) {
+        let options = psst_lyrics::Options {
+            mode: psst_lyrics::Mode::Ipc,
+            state_path: Config::config_dir().map(|dir| dir.join("lyrics-window.json")),
+        };
+        if let Err(err) = psst_lyrics::run(options) {
+            log::error!("lyrics window: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     // Load configuration
     let config = Config::load().unwrap_or_default();

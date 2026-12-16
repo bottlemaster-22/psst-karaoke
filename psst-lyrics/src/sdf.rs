@@ -1,0 +1,211 @@
+//! Glyph tiles for the atlas: the plain coverage for crisp text, a signed distance field the
+//! shader turns into any amount of blur, and a soft halo for the glow. All made once per glyph,
+//! so per-frame effects cost nothing on the CPU.
+
+const FAR: f64 = 1e10;
+
+/// Builds an RGBA tile with `pad` pixels of margin around a `width`×`height` coverage mask:
+/// R = coverage, G = signed distance (0.5 at the edge, ±`spread` px reach 1.0 and 0.0),
+/// B = blurred coverage for glow, A = 255.
+pub fn glyph_tile(
+    mask: &[u8],
+    width: usize,
+    height: usize,
+    pad: usize,
+    spread: f32,
+    glow_sigma: f32,
+) -> (usize, usize, Vec<u8>) {
+    let tw = width + 2 * pad;
+    let th = height + 2 * pad;
+    let mut coverage = vec![0u8; tw * th];
+    for y in 0..height {
+        let src = &mask[y * width..(y + 1) * width];
+        let row = (y + pad) * tw + pad;
+        coverage[row..row + width].copy_from_slice(src);
+    }
+
+    let mut to_inside: Vec<f64> = coverage
+        .iter()
+        .map(|&c| if c >= 128 { 0.0 } else { FAR })
+        .collect();
+    let mut to_outside: Vec<f64> = coverage
+        .iter()
+        .map(|&c| if c >= 128 { FAR } else { 0.0 })
+        .collect();
+    squared_distances(&mut to_inside, tw, th);
+    squared_distances(&mut to_outside, tw, th);
+
+    let glow = gaussian_blur(&coverage, tw, th, glow_sigma);
+
+    let mut tile = vec![0u8; tw * th * 4];
+    for i in 0..tw * th {
+        let c = coverage[i];
+        let signed = if c > 0 && c < 255 {
+            // Anti-aliased edge pixels know the edge to a fraction of a pixel.
+            c as f32 / 255.0 - 0.5
+        } else if c >= 128 {
+            to_outside[i].sqrt() as f32 - 0.5
+        } else {
+            -(to_inside[i].sqrt() as f32 - 0.5)
+        };
+        let distance = (0.5 + signed / (2.0 * spread)).clamp(0.0, 1.0);
+        tile[i * 4] = c;
+        tile[i * 4 + 1] = (distance * 255.0).round() as u8;
+        tile[i * 4 + 2] = glow[i];
+        tile[i * 4 + 3] = 255;
+    }
+    (tw, th, tile)
+}
+
+/// Exact squared Euclidean distance transform (Felzenszwalb and Huttenlocher), in place: zeros
+/// are the sources, `FAR` everything else.
+fn squared_distances(grid: &mut [f64], width: usize, height: usize) {
+    let n = width.max(height);
+    let mut f = vec![0.0; n];
+    let mut d = vec![0.0; n];
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0; n + 1];
+    for x in 0..width {
+        for y in 0..height {
+            f[y] = grid[y * width + x];
+        }
+        transform_1d(&f[..height], &mut d[..height], &mut v, &mut z);
+        for y in 0..height {
+            grid[y * width + x] = d[y];
+        }
+    }
+    for y in 0..height {
+        let row = &mut grid[y * width..(y + 1) * width];
+        f[..width].copy_from_slice(row);
+        transform_1d(&f[..width], &mut d[..width], &mut v, &mut z);
+        row.copy_from_slice(&d[..width]);
+    }
+}
+
+fn transform_1d(f: &[f64], d: &mut [f64], v: &mut [usize], z: &mut [f64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    for q in 1..n {
+        let qf = q as f64;
+        let intersection = |p: usize| {
+            let pf = p as f64;
+            ((f[q] + qf * qf) - (f[p] + pf * pf)) / (2.0 * qf - 2.0 * pf)
+        };
+        let mut s = intersection(v[k]);
+        while s <= z[k] {
+            k -= 1;
+            s = intersection(v[k]);
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    k = 0;
+    for (q, out) in d.iter_mut().enumerate() {
+        let qf = q as f64;
+        while z[k + 1] < qf {
+            k += 1;
+        }
+        let p = v[k] as f64;
+        *out = (qf - p) * (qf - p) + f[v[k]];
+    }
+}
+
+fn gaussian_blur(source: &[u8], width: usize, height: usize, sigma: f32) -> Vec<u8> {
+    if sigma <= 0.1 {
+        return source.to_vec();
+    }
+    let radius = (sigma * 3.0).ceil() as isize;
+    let kernel: Vec<f32> = (-radius..=radius)
+        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let total: f32 = kernel.iter().sum();
+    let kernel: Vec<f32> = kernel.iter().map(|k| k / total).collect();
+
+    let mut horizontal = vec![0.0f32; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = 0.0;
+            for (i, k) in kernel.iter().enumerate() {
+                let sx = x as isize + i as isize - radius;
+                if sx >= 0 && (sx as usize) < width {
+                    sum += source[y * width + sx as usize] as f32 * k;
+                }
+            }
+            horizontal[y * width + x] = sum;
+        }
+    }
+    let mut out = vec![0u8; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = 0.0;
+            for (i, k) in kernel.iter().enumerate() {
+                let sy = y as isize + i as isize - radius;
+                if sy >= 0 && (sy as usize) < height {
+                    sum += horizontal[sy as usize * width + x] * k;
+                }
+            }
+            out[y * width + x] = sum.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distances_match_brute_force() {
+        let (w, h) = (13, 9);
+        let sources = [(2usize, 3usize), (10, 7), (6, 0)];
+        let mut grid = vec![FAR; w * h];
+        for &(x, y) in &sources {
+            grid[y * w + x] = 0.0;
+        }
+        squared_distances(&mut grid, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let brute = sources
+                    .iter()
+                    .map(|&(sx, sy)| {
+                        let dx = x as f64 - sx as f64;
+                        let dy = y as f64 - sy as f64;
+                        dx * dx + dy * dy
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!((grid[y * w + x] - brute).abs() < 1e-6, "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn tile_puts_the_edge_at_half_and_falls_off_outside() {
+        // A 10x10 filled square.
+        let mask = vec![255u8; 100];
+        let (tw, th, tile) = glyph_tile(&mask, 10, 10, 6, 4.0, 2.0);
+        assert_eq!((tw, th), (22, 22));
+        let at = |x: usize, y: usize, channel: usize| tile[(y * tw + x) * 4 + channel];
+        // Coverage copied with the margin.
+        assert_eq!(at(0, 0, 0), 0);
+        assert_eq!(at(11, 11, 0), 255);
+        // Deep inside is above half, beyond the reach outside is zero, and it falls off
+        // monotonically.
+        assert!(at(11, 11, 1) > 160);
+        assert_eq!(at(0, 11, 1), 0);
+        let row: Vec<u8> = (0..11).map(|x| at(x, 11, 1)).collect();
+        assert!(row.windows(2).all(|p| p[0] <= p[1]), "{row:?}");
+        // The edge sits near 0.5.
+        let edge = at(6, 11, 1) as f32 / 255.0;
+        assert!((edge - 0.5).abs() < 0.12, "{edge}");
+        // The glow spreads outside the square.
+        assert!(at(4, 11, 2) > 0);
+    }
+}

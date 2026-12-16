@@ -13,6 +13,38 @@ Contributions are welcome!
 
 ![Screenshot](./psst-gui/assets/screenshot.png)
 
+## Karaoke Lyrics Window
+
+Click the ♪ button in the playback bar, or press Ctrl+K (⌘K on macOS), to open the lyrics in a window of their own.
+Right-click the button for the plain lyrics page instead.
+
+- Each word fills in as it is sung and lifts slightly; held notes glow.
+  Lines ahead and behind blur and fade with distance, and the backdrop is a slowly drifting blur of the cover art.
+- Click a line to jump there.
+  Scroll to look around; the view returns to the song a few seconds later.
+- The window can sit on a second monitor or stay on top of a game.
+  Everything is drawn on the GPU (Direct3D 12 on Windows, Metal on macOS, Vulkan on Linux) in a separate process running at below-normal priority.
+  Word timing and animation run in shaders, so the CPU does next to nothing per frame.
+  It draws nothing at all while paused, minimized, or behind a fullscreen game.
+
+| Key                         | Action                                               |
+| --------------------------- | ---------------------------------------------------- |
+| Space                       | Play / pause                                         |
+| ← / →                       | Seek 5 seconds                                       |
+| Shift+← / →, P / N          | Previous / next track                                |
+| ↑ / ↓                       | Previous / next line                                 |
+| F, F11, double-click        | Fullscreen                                           |
+| T                           | Keep the window on top                               |
+| [ / ]                       | Show lyrics 50 ms earlier / later; 0 resets          |
+| L                           | Frame rate cap: 30, 60, 120, or the display's rate   |
+| H, ?, F1                    | Show all keys                                        |
+| Esc                         | Close the key list, or leave fullscreen              |
+| Ctrl+W, Ctrl+Q              | Close the window                                     |
+
+The window remembers its size, position, fullscreen, keep-on-top, frame rate cap, and lyrics offset in `lyrics-window.json` next to Psst's config.
+Set `PSST_LYRICS_GPU=low` or `high` to choose the integrated or the dedicated GPU, and `PSST_LYRICS_PRIORITY=normal` to run it at normal priority.
+To try it without Spotify, `cargo run --release -p psst-lyrics` plays two built-in demo songs.
+
 ## Download
 
 GitHub Actions automatically builds and releases new versions when changes are pushed to the `main` branch.
@@ -182,5 +214,6 @@ This project would not exist without the following:
   - Psst is completely synchronous, without `tokio` or other `async` runtime, although it will probably change in the future.
   - Psst is using HTTPS-based CDN audio file retrieval, similar to the official Web client or [`librespot-java`](https://github.com/librespot-org/librespot-java), instead of the channel-based approach in `librespot`.
 - [`druid`](https://github.com/linebender/druid) native GUI library for Rust.
+- [`wgpu`](https://github.com/gfx-rs/wgpu), [`winit`](https://github.com/rust-windowing/winit), and [`cosmic-text`](https://github.com/pop-os/cosmic-text), which the lyrics window is built on, and the [Inter](https://rsms.me/inter/) typeface it uses (SIL Open Font License).
 - [`ncspot`](https://github.com/hrkfdn/ncspot) cross-platform ncurses Spotify client written in Rust, using `librespot`.
 - ...and of course other libraries and projects.

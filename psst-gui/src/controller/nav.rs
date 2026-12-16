@@ -28,6 +28,8 @@ fn menu_shortcut(key: &KeyEvent, window: WindowId) -> Option<Command> {
         cmd::SET_FOCUS.to(cmd::WIDGET_SEARCH_INPUT)
     } else if pressed("f") {
         cmd::TOGGLE_FINDER.with(())
+    } else if pressed("k") {
+        cmd::SHOW_LYRICS_WINDOW.to(cmd::WIDGET_PLAYBACK)
     } else if pressed("q") {
         // Closing the main window saves the config and then quits.
         commands::CLOSE_WINDOW.to(window)

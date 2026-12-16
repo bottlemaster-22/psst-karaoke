@@ -1,0 +1,31 @@
+[package]
+name = "psst-lyrics"
+version = "0.1.0"
+edition = "2021"
+description = "GPU-rendered karaoke lyrics window for Psst"
+license = "MIT"
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+log = "0.4"
+pollster = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+wgpu = { version = "31", default-features = false, features = ["dx12", "metal", "vulkan", "wgsl", "std"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+env_logger = { version = "0.11" }
+
+[features]
+# Lets `--bench` measure against wgpu's no-op backend (WGPU_BACKEND=noop WGPU_NOOP_BACKEND=1),
+# which leaves only the CPU work of the window itself.
+noop = ["wgpu/noop"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+

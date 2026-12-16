@@ -41,7 +41,7 @@ use crate::{
         self, utils::sanitize_html_string, Album, AlbumLink, AlbumType, Artist, ArtistAlbums,
         ArtistInfo, ArtistLink, ArtistOverview, ArtistStats, Cached, DatePrecision, Episode, Image,
         MixedView, Nav, Page, Playlist, PublicUser, SearchResults, SearchTopic, Show, ShowLink,
-        SongRadio, SpotifyUrl, Track, TrackId, TrackLines, UserProfile,
+        SongRadio, SpotifyUrl, Track, TrackId, TrackLines, TrackLyrics, UserProfile,
     },
     error::Error,
     ui::credits::TrackCredits,
@@ -1362,18 +1362,14 @@ impl WebApi {
     }
 
     pub fn get_lyrics(&self, track_id: String) -> Result<Vector<TrackLines>, Error> {
+        Ok(self.get_track_lyrics(track_id)?.lines)
+    }
+
+    pub fn get_track_lyrics(&self, track_id: String) -> Result<TrackLyrics, Error> {
         #[derive(Default, Debug, Clone, PartialEq, Deserialize, Data)]
         #[serde(rename_all = "camelCase")]
         pub struct Root {
-            pub lyrics: Lyrics,
-        }
-
-        #[derive(Default, Debug, Clone, PartialEq, Deserialize, Data)]
-        #[serde(rename_all = "camelCase")]
-        pub struct Lyrics {
-            pub lines: Vector<TrackLines>,
-            pub provider: String,
-            pub provider_lyrics_id: String,
+            pub lyrics: TrackLyrics,
         }
 
         let request = &RequestBuilder::new(
@@ -1389,7 +1385,7 @@ impl WebApi {
         .header("app-platform", "WebPlayer");
 
         let lyrics: Cached<Root> = self.load_cached(request, "lyrics", &track_id)?;
-        Ok(lyrics.data.lyrics.lines)
+        Ok(lyrics.data.lyrics)
     }
 }
 
@@ -2060,9 +2056,35 @@ impl WebApi {
             return Ok(disk_cached_image);
         }
 
+        let body = self.download_image(&uri)?;
+        let format = match infer::get(body.as_slice()) {
+            Some(kind) if kind.mime_type() == "image/jpeg" => Some(ImageFormat::Jpeg),
+            Some(kind) if kind.mime_type() == "image/png" => Some(ImageFormat::Png),
+            Some(kind) if kind.mime_type() == "image/webp" => Some(ImageFormat::WebP),
+            _ => None,
+        };
+        let image = if let Some(format) = format {
+            image::load_from_memory_with_format(&body, format)?
+        } else {
+            image::load_from_memory(&body)?
+        };
+        let image_buf = ImageBuf::from_dynamic_image(image);
+        self.cache.set_image(uri, image_buf.clone());
+        Ok(image_buf)
+    }
+
+    /// The image file itself (JPEG, PNG or WebP), from the disk cache or the network.
+    pub fn get_image_bytes(&self, uri: Arc<str>) -> Result<Vec<u8>, Error> {
+        match self.cache.get_image_bytes_from_disk(&uri) {
+            Some(bytes) => Ok(bytes),
+            None => self.download_image(&uri),
+        }
+    }
+
+    /// Downloads an image file and keeps it in the disk cache.
+    fn download_image(&self, uri: &Arc<str>) -> Result<Vec<u8>, Error> {
         // Split the URI into its components
-        let uri_clone = uri.clone();
-        let parsed = url::Url::parse(&uri_clone).unwrap();
+        let parsed = url::Url::parse(uri).map_err(|err| Error::WebApiError(err.to_string()))?;
 
         let protocol = parsed.scheme();
         let base_uri = parsed.host_str().unwrap();
@@ -2081,24 +2103,9 @@ impl WebApi {
         let mut body = Vec::new();
         response.into_body().into_reader().read_to_end(&mut body)?;
 
-        let format = match infer::get(body.as_slice()) {
-            Some(kind) if kind.mime_type() == "image/jpeg" => Some(ImageFormat::Jpeg),
-            Some(kind) if kind.mime_type() == "image/png" => Some(ImageFormat::Png),
-            Some(kind) if kind.mime_type() == "image/webp" => Some(ImageFormat::WebP),
-            _ => None,
-        };
-
         // Save raw image data to disk cache
-        self.cache.save_image_to_disk(&uri, &body);
-
-        let image = if let Some(format) = format {
-            image::load_from_memory_with_format(&body, format)?
-        } else {
-            image::load_from_memory(&body)?
-        };
-        let image_buf = ImageBuf::from_dynamic_image(image);
-        self.cache.set_image(uri, image_buf.clone());
-        Ok(image_buf)
+        self.cache.save_image_to_disk(uri, &body);
+        Ok(body)
     }
 }
 

@@ -88,6 +88,33 @@ pub struct TrackLines {
     pub end_time_ms: String,
 }
 
+/// The lyrics of a track.
+#[derive(Clone, Debug, Default, Data, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackLyrics {
+    pub lines: Vector<TrackLines>,
+    /// `LINE_SYNCED`, `SYLLABLE_SYNCED` or `UNSYNCED`.
+    #[serde(default)]
+    pub sync_type: String,
+}
+
+impl TrackLyrics {
+    /// Whether the lines carry the times they are sung at.
+    pub fn is_synced(&self) -> bool {
+        match self.sync_type.as_str() {
+            "UNSYNCED" => false,
+            "LINE_SYNCED" | "SYLLABLE_SYNCED" => true,
+            // Unknown kind: trust the times themselves.
+            _ => self.lines.iter().any(|line| {
+                line.start_time_ms
+                    .trim()
+                    .parse::<u64>()
+                    .is_ok_and(|ms| ms > 0)
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Hash, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 #[serde(into = "String")]

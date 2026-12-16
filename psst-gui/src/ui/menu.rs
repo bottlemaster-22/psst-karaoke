@@ -90,4 +90,11 @@ fn view_menu() -> Menu<AppState> {
                 .command(cmd::TOGGLE_FINDER)
                 .hotkey(SysMods::Cmd, "f"),
         )
+        .entry(
+            MenuItem::new(
+                LocalizedString::new("menu-item-lyrics-window").with_placeholder("Lyrics Window"),
+            )
+            .command(cmd::SHOW_LYRICS_WINDOW.to(cmd::WIDGET_PLAYBACK))
+            .hotkey(SysMods::Cmd, "k"),
+        )
 }

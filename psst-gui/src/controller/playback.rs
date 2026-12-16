@@ -33,8 +33,10 @@ use crate::{
         AppState, Config, NowPlaying, Playable, Playback, PlaybackOrigin, PlaybackState,
         QueueBehavior, QueueEntry, TrackId,
     },
+    lyrics_window::{LyricsWindow, WindowEvent, LYRICS_WINDOW_EVENT},
     ui::lyrics,
 };
+use psst_lyrics::ipc::FromWindow;
 
 pub struct PlaybackController {
     sender: Option<Sender<PlayerEvent>>,
@@ -46,6 +48,8 @@ pub struct PlaybackController {
     startup: bool,
     restored: bool,
     resume_at: Option<(ItemId, Duration)>,
+    lyrics_window: Option<LyricsWindow>,
+    lyrics_windows_opened: u64,
 }
 fn init_scrobbler_instance(data: &AppState) -> Option<Scrobbler> {
     if data.config.lastfm_enable {
@@ -85,6 +89,8 @@ impl PlaybackController {
             startup: true,
             restored: false,
             resume_at: None,
+            lyrics_window: None,
+            lyrics_windows_opened: 0,
         }
     }
 
@@ -443,6 +449,57 @@ impl PlaybackController {
             ctx.submit_command(lyrics::SHOW_LYRICS.with(now_playing.clone()));
         }
     }
+
+    fn show_lyrics_window(&mut self, ctx: &mut EventCtx, data: &mut AppState) {
+        if let Some(window) = &self.lyrics_window {
+            window.focus();
+            return;
+        }
+        self.lyrics_windows_opened += 1;
+        let id = self.lyrics_windows_opened;
+        match LyricsWindow::open(id, ctx.get_external_handle(), ctx.widget_id()) {
+            Ok(window) => self.lyrics_window = Some(window),
+            Err(err) => {
+                log::error!("failed to open the lyrics window: {err}");
+                data.error_alert(format!("Could not open the lyrics window: {err}"));
+            }
+        }
+    }
+
+    fn update_lyrics_window(&mut self, playback: &Playback) {
+        if let Some(window) = &mut self.lyrics_window {
+            window.update(playback);
+        }
+    }
+
+    fn handle_lyrics_window_event(&mut self, id: u64, event: &WindowEvent, data: &mut AppState) {
+        // Events of a window that has since been replaced are stale.
+        let Some(window) = self.lyrics_window.as_mut() else {
+            return;
+        };
+        if window.id() != id {
+            return;
+        }
+        match event {
+            WindowEvent::Message(FromWindow::Ready) => window.ready(&data.playback),
+            WindowEvent::Message(FromWindow::Seek { position_ms }) => {
+                self.seek(Duration::from_millis(*position_ms));
+            }
+            WindowEvent::Message(FromWindow::PlayPause) => {
+                if !self.play_restored(data) {
+                    self.pause_or_resume();
+                }
+            }
+            WindowEvent::Message(FromWindow::Next) => self.next(),
+            WindowEvent::Message(FromWindow::Previous) => self.previous(),
+            WindowEvent::Message(FromWindow::Closed) | WindowEvent::Exited => {
+                if !window.is_ready() {
+                    data.error_alert("The lyrics window could not start. The log has details.");
+                }
+                self.lyrics_window = None;
+            }
+        }
+    }
 }
 
 impl<W> Controller<AppState, W> for PlaybackController
@@ -469,6 +526,7 @@ where
                     data.loading_playback(queued.item, queued.origin);
                     self.update_media_control_playback(&data.playback);
                     self.update_media_control_metadata(&data.playback);
+                    self.update_lyrics_window(&data.playback);
                 } else {
                     log::warn!("loaded item not found in playback queue");
                 }
@@ -495,6 +553,7 @@ where
                     data.start_playback(queued.item, queued.origin, progress);
                     self.update_media_control_playback(&data.playback);
                     self.update_media_control_metadata(&data.playback);
+                    self.update_lyrics_window(&data.playback);
                     if let Some(now_playing) = &data.playback.now_playing {
                         self.update_lyrics(ctx, data, now_playing);
                     }
@@ -509,16 +568,19 @@ where
 
                 self.report_scrobble(&data.playback);
                 self.update_media_control_playback(&data.playback);
+                self.update_lyrics_window(&data.playback);
                 ctx.set_handled();
             }
             Event::Command(cmd) if cmd.is(cmd::PLAYBACK_PAUSING) => {
                 data.pause_playback();
                 self.update_media_control_playback(&data.playback);
+                self.update_lyrics_window(&data.playback);
                 ctx.set_handled();
             }
             Event::Command(cmd) if cmd.is(cmd::PLAYBACK_RESUMING) => {
                 data.resume_playback();
                 self.update_media_control_playback(&data.playback);
+                self.update_lyrics_window(&data.playback);
                 ctx.set_handled();
             }
             Event::Command(cmd) if cmd.is(cmd::PLAYBACK_BLOCKED) => {
@@ -540,6 +602,7 @@ where
                 self.restored = false;
                 data.stop_playback();
                 self.update_media_control_playback(&data.playback);
+                self.update_lyrics_window(&data.playback);
                 ctx.set_handled();
             }
             Event::Command(cmd) if cmd.is(cmd::PLAYBACK_RESTORED) => {
@@ -550,6 +613,7 @@ where
                     self.restored = true;
                     self.update_media_control_playback(&data.playback);
                     self.update_media_control_metadata(&data.playback);
+                    self.update_lyrics_window(&data.playback);
                 }
                 ctx.set_handled();
             }
@@ -616,6 +680,15 @@ where
             Event::Command(cmd) if cmd.is(cmd::SKIP_TO_POSITION) => {
                 let location = cmd.get_unchecked(cmd::SKIP_TO_POSITION);
                 self.seek(Duration::from_millis(*location));
+                ctx.set_handled();
+            }
+            Event::Command(cmd) if cmd.is(cmd::SHOW_LYRICS_WINDOW) => {
+                self.show_lyrics_window(ctx, data);
+                ctx.set_handled();
+            }
+            Event::Command(cmd) if cmd.is(LYRICS_WINDOW_EVENT) => {
+                let (id, event) = cmd.get_unchecked(LYRICS_WINDOW_EVENT);
+                self.handle_lyrics_window_event(*id, event, data);
                 ctx.set_handled();
             }
             // Keyboard shortcuts.
