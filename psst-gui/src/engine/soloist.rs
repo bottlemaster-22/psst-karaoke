@@ -81,9 +81,13 @@ enum Ctl {
 struct Shared {
     port: Option<u16>,
     logged_in: bool,
+    /// Soloist's Connect device id, from its ready line.
+    device: Option<String>,
     shutting_down: bool,
     restart: bool,
     prefs: (u8, bool),
+    /// soloist.log, for Psst's side of the story too.
+    log: Option<Arc<Mutex<Option<File>>>>,
 }
 
 pub struct Soloist {
@@ -200,7 +204,7 @@ impl Soloist {
             let child = child.clone();
             thread::Builder::new()
                 .name("soloist-control".into())
-                .spawn(move || control_loop(inbox, shared, child, emit, data))
+                .spawn(move || control_loop(inbox, shared, child, emit, data, WebApi::global()))
                 .map_err(|err| err.to_string())?;
         }
         Ok(Self {
@@ -258,6 +262,7 @@ fn supervise(
 ) {
     let data = plan.dir.join("data");
     let mut failures: Vec<Instant> = Vec::new();
+    let mut first = true;
     loop {
         emit(EngineEvent::Soloist(Note::Starting));
         kill_orphan(&data);
@@ -268,6 +273,7 @@ fn supervise(
             let mut s = shared.lock();
             s.port = None;
             s.logged_in = false;
+            s.device = None;
             s.restart = false;
         }
         let mut command = Process::new(&plan.exe);
@@ -300,72 +306,106 @@ fn supervise(
                 return;
             }
         };
-        log::info!(
-            "soloist: started {} (pid {})",
-            plan.exe.display(),
-            child.id()
-        );
+        let pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         *child_slot.lock() = Some(child);
 
-        let log = Arc::new(Mutex::new(File::create(plan.dir.join("soloist.log")).ok()));
-        if let Some(stderr) = stderr {
+        let log = Arc::new(Mutex::new(open_log(&plan.dir.join("soloist.log"), first)));
+        first = false;
+        shared.lock().log = Some(log.clone());
+        trace(
+            &shared,
+            &format!("started {} (pid {pid})", plan.exe.display()),
+        );
+        // Soloist's log may come on either stream: read both, until both close.
+        let (lines, output) = crossbeam_channel::unbounded::<String>();
+        let streams: [Option<Box<dyn Read + Send>>; 2] = [
+            stdout.map(|out| Box::new(out) as Box<dyn Read + Send>),
+            stderr.map(|err| Box::new(err) as Box<dyn Read + Send>),
+        ];
+        for stream in streams.into_iter().flatten() {
+            let lines = lines.clone();
             let log = log.clone();
             let key = plan.key.clone();
             let _ = thread::Builder::new()
-                .name("soloist-stderr".into())
+                .name("soloist-output".into())
                 .spawn(move || {
-                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    for line in BufReader::new(stream).lines().map_while(Result::ok) {
                         write_log(&log, &line, &key);
+                        if lines.send(line).is_err() {
+                            break;
+                        }
                     }
                 });
         }
+        drop(lines);
         let mut quality = Quality::default();
         let mut verdict: Option<Note> = None;
-        if let Some(stdout) = stdout {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                write_log(&log, &line, &plan.key);
-                let Some(event) = parse_line(&strip_ansi(&line)) else {
-                    continue;
-                };
-                match event {
-                    LogEvent::Ready => {
-                        shared.lock().logged_in = true;
-                        emit(EngineEvent::Soloist(Note::Ready));
-                        let _ = control.send(Ctl::Prefs {
-                            enumeration: shared.lock().prefs.0,
-                            normalize: shared.lock().prefs.1,
-                        });
+        for line in output.iter() {
+            let Some(event) = parse_line(&strip_ansi(&line)) else {
+                continue;
+            };
+            match event {
+                LogEvent::Ready(id) => {
+                    {
+                        let mut s = shared.lock();
+                        s.logged_in = true;
+                        if id.is_some() {
+                            s.device = id.clone();
+                        }
                     }
-                    LogEvent::WsListening(port) => {
-                        shared.lock().port = Some(port);
-                    }
-                    LogEvent::WaitingForLogin => emit(EngineEvent::Soloist(Note::NeedsPairing)),
-                    LogEvent::LoginFailed => verdict = Some(Note::LoginFailed),
-                    LogEvent::Expired => verdict = Some(Note::Expired),
-                    LogEvent::AnotherSession => verdict = Some(Note::AnotherSession),
-                    LogEvent::ExpiresIn(count, unit) => {
-                        emit(EngineEvent::Soloist(Note::ExpiresIn(count, unit)))
-                    }
-                    LogEvent::Codec(codec) => {
-                        quality.codec = Some(codec);
-                        emit(EngineEvent::Soloist(Note::Quality(quality.clone())));
-                    }
-                    LogEvent::SampleRate(rate) => {
-                        quality.sample_rate = Some(rate);
-                        emit(EngineEvent::Soloist(Note::Quality(quality.clone())));
-                    }
-                    LogEvent::Bitrate(bits) => {
-                        quality.bitrate = Some(bits);
-                        emit(EngineEvent::Soloist(Note::Quality(quality.clone())));
-                    }
+                    trace(
+                        &shared,
+                        &match &id {
+                            Some(id) => format!("ready as Spotify device {id}"),
+                            None => "ready".to_string(),
+                        },
+                    );
+                    emit(EngineEvent::Soloist(Note::Ready));
+                    let (enumeration, normalize) = shared.lock().prefs;
+                    let _ = control.send(Ctl::Prefs {
+                        enumeration,
+                        normalize,
+                    });
+                }
+                LogEvent::WsListening(port) => {
+                    shared.lock().port = Some(port);
+                }
+                LogEvent::WaitingForLogin => {
+                    trace(&shared, "waiting to be picked once from a Spotify app");
+                    emit(EngineEvent::Soloist(Note::NeedsPairing));
+                }
+                LogEvent::LoginFailed => verdict = Some(Note::LoginFailed),
+                LogEvent::Expired => verdict = Some(Note::Expired),
+                LogEvent::AnotherSession => verdict = Some(Note::AnotherSession),
+                LogEvent::ExpiresIn(count, unit) => {
+                    emit(EngineEvent::Soloist(Note::ExpiresIn(count, unit)))
+                }
+                LogEvent::Codec(codec) => {
+                    quality.codec = Some(codec);
+                    emit(EngineEvent::Soloist(Note::Quality(quality.clone())));
+                }
+                LogEvent::SampleRate(rate) => {
+                    quality.sample_rate = Some(rate);
+                    emit(EngineEvent::Soloist(Note::Quality(quality.clone())));
+                }
+                LogEvent::Bitrate(bits) => {
+                    quality.bitrate = Some(bits);
+                    emit(EngineEvent::Soloist(Note::Quality(quality.clone())));
                 }
             }
         }
-        // Stdout closed: Soloist is gone or going.
+        // Its output closed: Soloist is gone or going.
         let finished = child_slot.lock().take();
         let status = finished.and_then(|mut child| child.wait().ok());
+        trace(
+            &shared,
+            &match status.and_then(|status| status.code()) {
+                Some(code) => format!("Soloist exited with code {code}"),
+                None => "Soloist exited".to_string(),
+            },
+        );
         let (stopping, restart) = {
             let s = shared.lock();
             (s.shutting_down, s.restart)
@@ -402,6 +442,20 @@ fn supervise(
     }
 }
 
+/// soloist.log: begun afresh when Psst starts Soloist, then kept across its restarts so the
+/// log shows what led up to one, unless it has grown past a few megabytes.
+fn open_log(path: &Path, fresh: bool) -> Option<File> {
+    let big = fs::metadata(path).is_ok_and(|meta| meta.len() > 4 << 20);
+    let mut options = fs::OpenOptions::new();
+    options.create(true);
+    if fresh || big {
+        options.write(true).truncate(true);
+    } else {
+        options.append(true);
+    }
+    options.open(path).ok()
+}
+
 fn write_log(log: &Mutex<Option<File>>, line: &str, key: &str) {
     if let Some(file) = log.lock().as_mut() {
         let line = if key.is_empty() {
@@ -420,18 +474,25 @@ fn control_loop(
     child: Arc<Mutex<Option<Child>>>,
     emit: Emit,
     data: PathBuf,
+    api: Arc<WebApi>,
 ) {
-    let api = WebApi::global();
-    let mut socket: Option<WebSocket<MaybeTlsStream<TcpStream>>> = None;
+    let mut socket: Socket = None;
     let mut connected_port: Option<u16> = None;
+    // The device id the Web API last took.
     let mut device: Option<String> = None;
     let mut waiting: Vec<Command> = Vec::new();
+    // Volume, shuffle and repeat until Soloist can take them, the newest of each.
+    let mut held: Vec<Command> = Vec::new();
     let mut state = Live::default();
     let mut last_connect_try = Instant::now() - Duration::from_secs(10);
     let mut told_pairing = false;
+    // While Spotify can't find Soloist, the Web API is asked again only every so often.
+    let mut misses = 0u32;
+    let mut retry_at: Option<Instant> = None;
     loop {
-        // Commands first, so clicks feel immediate.
-        let ctl = if socket.is_some() {
+        // Commands first, so clicks feel immediate; all that came, so a drag on the volume
+        // slider collapses into its last value.
+        let mut next = if socket.is_some() {
             inbox.try_recv().ok()
         } else {
             match inbox.recv_timeout(Duration::from_millis(250)) {
@@ -440,29 +501,32 @@ fn control_loop(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         };
-        match ctl {
-            Some(Ctl::Shutdown) => return,
-            Some(Ctl::Restart) => {
-                socket = None;
-                connected_port = None;
-                restart_child(&shared, &child);
-            }
-            Some(Ctl::Prefs {
-                enumeration,
-                normalize,
-            }) => {
-                shared.lock().prefs = (enumeration, normalize);
-                if shared.lock().logged_in && apply_prefs(&data, enumeration, normalize) {
-                    emit(EngineEvent::Soloist(Note::Restarting(
-                        "Applying the streaming quality".into(),
-                    )));
+        while let Some(ctl) = next.take() {
+            match ctl {
+                Ctl::Shutdown => return,
+                Ctl::Restart => {
                     socket = None;
                     connected_port = None;
+                    device = None;
+                    state.active = None;
                     restart_child(&shared, &child);
                 }
+                Ctl::Prefs {
+                    enumeration,
+                    normalize,
+                } => {
+                    shared.lock().prefs = (enumeration, normalize);
+                    if settle_prefs(&shared, &child, &data, &emit) {
+                        socket = None;
+                        connected_port = None;
+                        device = None;
+                        state.active = None;
+                    }
+                }
+                Ctl::Run(command) if is_setting(&command) => hold(&mut held, command),
+                Ctl::Run(command) => waiting.push(command),
             }
-            Some(Ctl::Run(command)) => waiting.push(command),
-            None => {}
+            next = inbox.try_recv().ok();
         }
 
         // Connect once Soloist says where it listens.
@@ -474,6 +538,7 @@ fn control_loop(
         if port != connected_port {
             socket = None;
             connected_port = None;
+            state.active = None;
         }
         if let Some(port) = port
             .filter(|_| socket.is_none() && last_connect_try.elapsed() > Duration::from_millis(400))
@@ -485,7 +550,10 @@ fn control_loop(
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(40)));
                         let _ = stream.set_nodelay(true);
                     }
-                    log::info!("soloist: connected to its WebSocket on port {port}");
+                    trace(
+                        &shared,
+                        &format!("connected to Soloist's WebSocket on port {port}"),
+                    );
                     socket = Some(ws);
                     connected_port = Some(port);
                 }
@@ -493,15 +561,34 @@ fn control_loop(
             }
         }
 
-        // Run what waits.
-        if !waiting.is_empty() {
+        // Run what waits, in order.
+        if !waiting.is_empty() && retry_at.is_none_or(|at| Instant::now() >= at) {
+            // Every other try asks Spotify for the device by name instead, in case the id
+            // Soloist gave is not one Spotify knows yet.
+            let hint = if misses.is_multiple_of(2) {
+                shared.lock().device.clone().or_else(|| device_file(&data))
+            } else {
+                None
+            };
             let mut keep = Vec::new();
             for command in waiting.drain(..) {
-                match run(&api, &mut socket, &mut device, &command) {
+                if !keep.is_empty() {
+                    keep.push(command);
+                    continue;
+                }
+                match run(
+                    &api,
+                    &mut socket,
+                    &mut device,
+                    hint.as_deref(),
+                    &mut state,
+                    &command,
+                    &shared,
+                ) {
                     Ok(()) => {}
-                    Err(RunError::NoDevice) => keep.push(command),
+                    Err(RunError::NotYet) => keep.push(command),
                     Err(RunError::Failed(message)) => {
-                        log::warn!("soloist: {message}");
+                        trace(&shared, &message);
                         emit(EngineEvent::Failed {
                             item: None,
                             message,
@@ -510,27 +597,89 @@ fn control_loop(
                     }
                 }
             }
-            if !keep.is_empty() {
+            if keep.is_empty() {
+                misses = 0;
+                retry_at = None;
+                told_pairing = false;
+            } else {
                 // Keep only the newest load and what came after it.
                 if let Some(last) = keep.iter().rposition(|c| matches!(c, Command::Load { .. })) {
                     keep.drain(..last);
                 }
-                if !told_pairing && !shared.lock().logged_in {
+                misses += 1;
+                retry_at =
+                    Some(Instant::now() + Duration::from_millis(500 * u64::from(misses.min(6))));
+                let logged_in = shared.lock().logged_in;
+                if !logged_in && !told_pairing {
                     told_pairing = true;
                     emit(EngineEvent::Soloist(Note::NeedsPairing));
                 }
+                if logged_in && misses == 10 {
+                    trace(&shared, "Spotify still can't find Soloist's device");
+                    emit(EngineEvent::Failed {
+                        item: None,
+                        message: "Spotify can't find Soloist yet. If nothing plays soon, restart \
+                                  Soloist in Settings → Playback."
+                            .into(),
+                        unplayable: false,
+                    });
+                }
                 waiting = keep;
-            } else {
-                told_pairing = false;
+            }
+        }
+
+        // Settings go once Soloist can take them: the volume any time, shuffle and repeat
+        // while it is Spotify's active device, as they belong to what it plays. Without the
+        // WebSocket they go through the Web API once Spotify has taken Soloist's device,
+        // after a drag on the volume slider has settled.
+        if !held.is_empty() {
+            if socket.is_some() {
+                held.retain(|command| {
+                    if state.active == Some(false) && !matches!(command, Command::Volume(_)) {
+                        return true;
+                    }
+                    !setting(&mut socket, command)
+                });
+            } else if let Some(id) = device.clone().filter(|_| inbox.is_empty()) {
+                for command in held.drain(..) {
+                    if let Err(err) = web_setting(&api, &id, &command) {
+                        trace(&shared, &format!("couldn't {}: {err}", label(&command)));
+                    }
+                }
             }
         }
 
         // Events.
+        let mut restarted = false;
         if let Some(ws) = socket.as_mut() {
             match ws.read() {
                 Ok(Message::Text(text)) => {
+                    let was = state.active;
                     for event in state.apply(text.as_str()) {
+                        match &event {
+                            EngineEvent::Failed { message, .. } => trace(&shared, message),
+                            // In case its log said nothing Psst could read.
+                            EngineEvent::Soloist(Note::Ready) => {
+                                let was_in = std::mem::replace(&mut shared.lock().logged_in, true);
+                                if !was_in {
+                                    restarted = settle_prefs(&shared, &child, &data, &emit);
+                                }
+                            }
+                            _ => {}
+                        }
                         emit(event);
+                    }
+                    if state.active != was {
+                        if let Some(active) = state.active {
+                            trace(
+                                &shared,
+                                if active {
+                                    "Soloist is Spotify's active device"
+                                } else {
+                                    "Soloist is no longer Spotify's active device"
+                                },
+                            );
+                        }
                     }
                 }
                 Ok(Message::Ping(payload)) => {
@@ -539,6 +688,7 @@ fn control_loop(
                 Ok(Message::Close(_)) => {
                     socket = None;
                     connected_port = None;
+                    state.active = None;
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(err))
@@ -547,13 +697,74 @@ fn control_loop(
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) => {}
                 Err(err) => {
-                    log::info!("soloist: WebSocket closed: {err}");
+                    trace(&shared, &format!("WebSocket closed: {err}"));
                     socket = None;
                     connected_port = None;
+                    state.active = None;
                 }
             }
-        } else if !waiting.is_empty() {
-            thread::sleep(Duration::from_millis(250));
+        }
+        if restarted {
+            socket = None;
+            connected_port = None;
+            device = None;
+            state.active = None;
+        }
+    }
+}
+
+/// Writes the quality prefs once Soloist is logged in; true when it restarts to read them.
+fn settle_prefs(
+    shared: &Arc<Mutex<Shared>>,
+    child: &Arc<Mutex<Option<Child>>>,
+    data: &Path,
+    emit: &Emit,
+) -> bool {
+    let (logged_in, (enumeration, normalize)) = {
+        let s = shared.lock();
+        (s.logged_in, s.prefs)
+    };
+    if !logged_in || !apply_prefs(data, enumeration, normalize) {
+        return false;
+    }
+    trace(shared, "restarting Soloist to apply the streaming quality");
+    emit(EngineEvent::Soloist(Note::Restarting(
+        "Applying the streaming quality".into(),
+    )));
+    restart_child(shared, child);
+    true
+}
+
+/// Volume, shuffle and repeat are states, not steps: only the newest of each matters.
+fn is_setting(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Volume(_) | Command::Shuffle(_) | Command::Repeat(_)
+    )
+}
+
+/// Keeps `command` in place of a held one of its kind.
+fn hold(held: &mut Vec<Command>, command: Command) {
+    held.retain(|c| std::mem::discriminant(c) != std::mem::discriminant(&command));
+    held.push(command);
+}
+
+/// The device id Soloist keeps in its data folder, for when its ready line carried none.
+fn device_file(data: &Path) -> Option<String> {
+    fs::read_to_string(data.join(".device_id"))
+        .ok()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
+/// Notes what Psst did in soloist.log, among what Soloist printed, for when playback goes
+/// wrong.
+fn trace(shared: &Mutex<Shared>, line: &str) {
+    log::info!("soloist: {line}");
+    let log = shared.lock().log.clone();
+    if let Some(log) = log {
+        if let Some(file) = log.lock().as_mut() {
+            let _ = writeln!(file, "psst: {line}");
         }
     }
 }
@@ -574,6 +785,9 @@ struct Live {
     position_ms: u64,
     stamp_ms: i64,
     speed: f64,
+    /// Whether Soloist is Spotify's active device, once it has said. It refuses transport
+    /// while it is not.
+    active: Option<bool>,
 }
 
 impl Live {
@@ -619,6 +833,12 @@ impl Live {
         }
     }
 
+    fn note_active(&mut self, value: &Value) {
+        if let Some(active) = value["is_active"].as_bool() {
+            self.active = Some(active);
+        }
+    }
+
     fn apply(&mut self, text: &str) -> Vec<EngineEvent> {
         let mut out = Vec::new();
         let Ok(value) = serde_json::from_str::<Value>(text) else {
@@ -626,6 +846,7 @@ impl Live {
         };
         match value["type"].as_str().unwrap_or_default() {
             "playback_state" => {
+                self.note_active(&value);
                 self.track(value["item"]["uri"].as_str(), &mut out);
                 self.playing = matches!(value["status"].as_str(), Some("playing" | "buffering"));
                 self.anchor(&value["position"]);
@@ -664,12 +885,18 @@ impl Live {
                 }
             }
             "options_changed" => out.push(options(&value["options"])),
+            "device_changed" => self.note_active(&value),
             "auth_state" => {
+                self.note_active(&value);
                 if value["logged_in"].as_bool() == Some(true) {
                     out.push(EngineEvent::Soloist(Note::Ready));
                 }
             }
             "error" => {
+                // Perhaps an activation it refused: activate again before the next command.
+                if self.active == Some(true) {
+                    self.active = None;
+                }
                 let message = value["message"].as_str().unwrap_or_default();
                 if !message.is_empty() {
                     out.push(EngineEvent::Failed {
@@ -704,15 +931,14 @@ fn epoch_ms() -> i64 {
 }
 
 enum RunError {
-    NoDevice,
+    /// Spotify can't take it yet: try again shortly.
+    NotYet,
     Failed(String),
 }
 
-fn ws_command(
-    socket: &mut Option<WebSocket<MaybeTlsStream<TcpStream>>>,
-    name: &str,
-    field: Option<(&str, Value)>,
-) -> bool {
+type Socket = Option<WebSocket<MaybeTlsStream<TcpStream>>>;
+
+fn ws_command(socket: &mut Socket, name: &str, field: Option<(&str, Value)>) -> bool {
     let Some(ws) = socket.as_mut() else {
         return false;
     };
@@ -730,65 +956,145 @@ fn ws_command(
     }
 }
 
-fn run(
-    api: &WebApi,
-    socket: &mut Option<WebSocket<MaybeTlsStream<TcpStream>>>,
-    device: &mut Option<String>,
-    command: &Command,
-) -> Result<(), RunError> {
-    // Transport goes over the WebSocket when it is up.
-    let sent = match command {
-        Command::Pause => ws_command(socket, "pause", None),
-        Command::Resume => ws_command(socket, "play", None),
-        Command::Next => ws_command(socket, "skip_next", None),
-        Command::Previous => ws_command(socket, "skip_prev", None),
-        Command::Seek(at) => ws_command(
-            socket,
-            "seek",
-            Some(("position_ms", json!(at.as_millis() as u64))),
-        ),
+fn percent(volume: f64) -> u8 {
+    (volume * 100.0).round().clamp(0.0, 100.0) as u8
+}
+
+/// Sends a held setting over the WebSocket; false when the socket is gone.
+fn setting(socket: &mut Socket, command: &Command) -> bool {
+    match command {
         Command::Volume(volume) => ws_command(
             socket,
             "set_volume",
-            Some((
-                "volume",
-                json!((volume * 100.0).round().clamp(0.0, 100.0) as u8),
-            )),
+            Some(("volume", json!(percent(*volume)))),
         ),
         Command::Shuffle(on) => ws_command(socket, "set_shuffle", Some(("enabled", json!(on)))),
         Command::Repeat(repeat) => {
-            let (context, track) = match repeat {
-                Repeat::Off => (false, false),
-                Repeat::All => (true, false),
-                Repeat::One => (false, true),
-            };
             // Turn one off before turning the other on.
-            if track {
-                ws_command(
-                    socket,
-                    "set_repeat_context",
-                    Some(("enabled", json!(false))),
-                ) && ws_command(socket, "set_repeat_track", Some(("enabled", json!(true))))
-            } else {
-                ws_command(socket, "set_repeat_track", Some(("enabled", json!(false))))
-                    && ws_command(
-                        socket,
-                        "set_repeat_context",
-                        Some(("enabled", json!(context))),
-                    )
-            }
+            let [first, then] = match repeat {
+                Repeat::Off => [("set_repeat_track", false), ("set_repeat_context", false)],
+                Repeat::All => [("set_repeat_track", false), ("set_repeat_context", true)],
+                Repeat::One => [("set_repeat_context", false), ("set_repeat_track", true)],
+            };
+            ws_command(socket, first.0, Some(("enabled", json!(first.1))))
+                && ws_command(socket, then.0, Some(("enabled", json!(then.1))))
         }
-        _ => false,
+        _ => true,
+    }
+}
+
+/// A held setting through the Web API, for when the WebSocket is down.
+fn web_setting(api: &WebApi, id: &str, command: &Command) -> Result<(), Error> {
+    let path = match command {
+        Command::Volume(volume) => format!("/volume?volume_percent={}", percent(*volume)),
+        Command::Shuffle(on) => format!("/shuffle?state={on}"),
+        Command::Repeat(repeat) => format!(
+            "/repeat?state={}",
+            match repeat {
+                Repeat::Off => "off",
+                Repeat::All => "context",
+                Repeat::One => "track",
+            }
+        ),
+        _ => return Ok(()),
     };
-    if sent {
-        return Ok(());
+    api.player_request("PUT", &format!("{path}&device_id={id}"), None)
+        .map(|_| ())
+}
+
+/// What a command is, for messages and the log.
+fn label(command: &Command) -> &'static str {
+    match command {
+        Command::Load { .. } => "start playback",
+        Command::Pause => "pause",
+        Command::Resume => "resume",
+        Command::Next => "skip",
+        Command::Previous => "go back",
+        Command::Seek(_) => "seek",
+        Command::Volume(_) => "set the volume",
+        Command::Shuffle(_) => "set shuffle",
+        Command::Repeat(_) => "set repeat",
+        Command::AddToQueue(_) => "add to the queue",
     }
-    // Everything else, or no WebSocket yet: the Web API, aimed at Soloist's device.
-    if device.is_none() {
-        *device = find_device(api);
+}
+
+/// How a transport command goes over the WebSocket.
+#[derive(Debug, PartialEq)]
+enum Wire {
+    /// Nothing to do: Soloist is not Spotify's active device, so it plays nothing.
+    Skip,
+    Send {
+        /// Make Soloist the active device first, as it refuses transport while idle.
+        activate: bool,
+        name: &'static str,
+        field: Option<(&'static str, Value)>,
+    },
+}
+
+/// `command` on the WebSocket, given whether Soloist is Spotify's active device; `None` for
+/// what only the Web API does.
+fn wire(command: &Command, active: Option<bool>) -> Option<Wire> {
+    let (name, field) = match command {
+        Command::Pause if active == Some(false) => return Some(Wire::Skip),
+        Command::Pause => {
+            return Some(Wire::Send {
+                activate: false,
+                name: "pause",
+                field: None,
+            })
+        }
+        Command::Resume => ("play", None),
+        Command::Next => ("skip_next", None),
+        Command::Previous => ("skip_prev", None),
+        Command::Seek(at) => ("seek", Some(("position_ms", json!(at.as_millis() as u64)))),
+        _ => return None,
+    };
+    Some(Wire::Send {
+        activate: active != Some(true),
+        name,
+        field,
+    })
+}
+
+/// Runs a transport command, a load or a queue addition. `device` is the id the Web API
+/// last took; `hint` the one to try when there is none.
+fn run(
+    api: &WebApi,
+    socket: &mut Socket,
+    device: &mut Option<String>,
+    hint: Option<&str>,
+    live: &mut Live,
+    command: &Command,
+    shared: &Mutex<Shared>,
+) -> Result<(), RunError> {
+    // Transport goes over the WebSocket when it is up.
+    if socket.is_some() {
+        match wire(command, live.active) {
+            Some(Wire::Skip) => return Ok(()),
+            Some(Wire::Send {
+                activate,
+                name,
+                field,
+            }) => {
+                if activate && ws_command(socket, "activate", None) {
+                    trace(shared, &format!("activated Soloist to {}", label(command)));
+                    live.active = Some(true);
+                }
+                if ws_command(socket, name, field) {
+                    return Ok(());
+                }
+            }
+            None => {}
+        }
     }
-    let Some(id) = device.clone() else {
-        return Err(RunError::NoDevice);
+    // Loads and queueing, or no WebSocket: the Web API, aimed at Soloist's device, which
+    // also makes it the active one.
+    let Some(id) = device
+        .clone()
+        .or_else(|| hint.map(String::from))
+        .or_else(|| find_device(api, shared))
+    else {
+        return Err(RunError::NotYet);
     };
     let on = format!("device_id={id}");
     let (method, path, body) = match command {
@@ -832,27 +1138,6 @@ fn run(
             format!("/seek?position_ms={}&{on}", at.as_millis()),
             None,
         ),
-        Command::Volume(volume) => (
-            "PUT",
-            format!(
-                "/volume?volume_percent={}&{on}",
-                (volume * 100.0).round().clamp(0.0, 100.0) as u8
-            ),
-            None,
-        ),
-        Command::Shuffle(on_) => ("PUT", format!("/shuffle?state={on_}&{on}"), None),
-        Command::Repeat(repeat) => (
-            "PUT",
-            format!(
-                "/repeat?state={}&{on}",
-                match repeat {
-                    Repeat::Off => "off",
-                    Repeat::All => "context",
-                    Repeat::One => "track",
-                }
-            ),
-            None,
-        ),
         Command::AddToQueue(item) => {
             let Some(item) = uri(*item) else {
                 return Ok(());
@@ -863,25 +1148,70 @@ fn run(
                 None,
             )
         }
+        // Settings wait for Soloist in the control loop.
+        Command::Volume(_) | Command::Shuffle(_) | Command::Repeat(_) => return Ok(()),
     };
+    let what = label(command);
     match api.player_request(method, &path, body) {
-        Ok(_) => Ok(()),
-        Err(Error::WebApiStatus(404)) => {
-            *device = None;
-            Err(RunError::NoDevice)
+        Ok(_) => {
+            trace(shared, &format!("asked Spotify to {what} on device {id}"));
+            *device = Some(id);
+            Ok(())
         }
-        Err(err) => Err(RunError::Failed(err.to_string())),
+        Err(Error::WebApiStatus(404)) => {
+            trace(
+                shared,
+                &format!("Spotify doesn't know device {id} yet ({what})"),
+            );
+            *device = None;
+            Err(RunError::NotYet)
+        }
+        Err(Error::WebApiStatus(403)) if matches!(command, Command::Pause) => {
+            trace(shared, "Spotify says there's nothing to pause");
+            Ok(())
+        }
+        Err(Error::WebApiStatus(code)) if code == 429 || code >= 500 => {
+            trace(
+                shared,
+                &format!("Spotify answered {code} to {what}; trying again"),
+            );
+            Err(RunError::NotYet)
+        }
+        Err(Error::WebApiStatus(code)) => Err(RunError::Failed(format!(
+            "Spotify refused to {what} on Soloist (HTTP {code})."
+        ))),
+        Err(err) => Err(RunError::Failed(format!(
+            "Couldn't reach Spotify to {what}: {err}"
+        ))),
     }
 }
 
-fn find_device(api: &WebApi) -> Option<String> {
-    let devices = api.player_request("GET", "/devices", None).ok()??;
-    let device = devices["devices"].as_array()?.iter().find(|device| {
+/// Soloist's id in Spotify's device list, found by the name Psst gives it.
+fn find_device(api: &WebApi, shared: &Mutex<Shared>) -> Option<String> {
+    let devices = match api.player_request("GET", "/devices", None) {
+        Ok(devices) => devices?,
+        Err(err) => {
+            trace(shared, &format!("couldn't list Spotify devices: {err}"));
+            return None;
+        }
+    };
+    let list = devices["devices"].as_array()?;
+    let found = list.iter().find(|device| {
         device["name"]
             .as_str()
             .is_some_and(|name| name.eq_ignore_ascii_case(DEVICE_NAME))
-    })?;
-    device["id"].as_str().map(String::from)
+    });
+    match found {
+        Some(device) => device["id"].as_str().map(String::from),
+        None => {
+            let names: Vec<&str> = list.iter().filter_map(|d| d["name"].as_str()).collect();
+            trace(
+                shared,
+                &format!("Spotify lists no {DEVICE_NAME} device, only: {names:?}"),
+            );
+            None
+        }
+    }
 }
 
 /// Writes the quality keys into every account's prefs. True when a file changed and Soloist
@@ -994,7 +1324,8 @@ fn quiet(command: &mut Process) {
 
 #[derive(Debug, PartialEq)]
 enum LogEvent {
-    Ready,
+    /// Logged in and playable, with the Connect device id when the line gave one.
+    Ready(Option<String>),
     WsListening(u16),
     WaitingForLogin,
     LoginFailed,
@@ -1027,7 +1358,11 @@ fn parse_line(line: &str) -> Option<LogEvent> {
     let text = message(line);
     let trimmed = text.trim();
     if text.contains("ready, device_name=") {
-        return Some(LogEvent::Ready);
+        let id = text.split_once("device_id=").and_then(|(_, rest)| {
+            let id = rest.split_whitespace().next()?.trim_matches([',', '"']);
+            (!id.is_empty()).then(|| id.to_string())
+        });
+        return Some(LogEvent::Ready(id));
     }
     if let Some(start) = text.find("websocket server listening on ") {
         let address = text[start + "websocket server listening on ".len()..].trim();
@@ -1228,7 +1563,20 @@ mod tests {
     fn reads_the_log_lines_it_needs() {
         assert_eq!(
             parse_line("09:50:11.277 I [/f:462   ] ready, device_name=Psst device_id=abc"),
-            Some(LogEvent::Ready)
+            Some(LogEvent::Ready(Some("abc".into())))
+        );
+        assert_eq!(
+            parse_line(
+                "2026-12-17 09:50:11.277: 09:50:11.277 I [/f:462        ] ready, \
+                 device_name=Psst device_id=5f1c2a90-3b7e-4d21-9c4a-0e8f6b2d7a13"
+            ),
+            Some(LogEvent::Ready(Some(
+                "5f1c2a90-3b7e-4d21-9c4a-0e8f6b2d7a13".into()
+            )))
+        );
+        assert_eq!(
+            parse_line("I [x] ready, device_name=Psst"),
+            Some(LogEvent::Ready(None))
         );
         assert_eq!(
             parse_line("09:50:11 I [x] api: websocket server listening on 127.0.0.1:51234"),
@@ -1255,6 +1603,227 @@ mod tests {
         assert!(merged.contains("audio.play_bitrate_enumeration=5\n"));
         assert!(merged.contains("audio.normalize_v2=false\n"));
         assert_eq!(merged.matches("audio.normalize_v2").count(), 1);
+    }
+
+    #[test]
+    fn activates_soloist_before_transport_it_would_refuse() {
+        for idle in [None, Some(false)] {
+            for (command, name) in [
+                (Command::Resume, "play"),
+                (Command::Next, "skip_next"),
+                (Command::Previous, "skip_prev"),
+            ] {
+                assert_eq!(
+                    wire(&command, idle),
+                    Some(Wire::Send {
+                        activate: true,
+                        name,
+                        field: None
+                    })
+                );
+            }
+        }
+        assert_eq!(
+            wire(&Command::Seek(Duration::from_millis(1500)), Some(true)),
+            Some(Wire::Send {
+                activate: false,
+                name: "seek",
+                field: Some(("position_ms", json!(1500)))
+            })
+        );
+        // Pausing never activates, and an idle Soloist has nothing to pause.
+        assert_eq!(
+            wire(&Command::Pause, None),
+            Some(Wire::Send {
+                activate: false,
+                name: "pause",
+                field: None
+            })
+        );
+        assert_eq!(wire(&Command::Pause, Some(false)), Some(Wire::Skip));
+        // Settings are held, loads go through the Web API.
+        assert_eq!(wire(&Command::Volume(0.5), Some(true)), None);
+    }
+
+    #[test]
+    fn tracks_whether_soloist_is_the_active_device() {
+        let mut live = Live::default();
+        assert_eq!(live.active, None);
+        live.apply(r#"{"type":"auth_state","logged_in":true,"is_active":false}"#);
+        assert_eq!(live.active, Some(false));
+        live.apply(r#"{"type":"device_changed","is_active":true}"#);
+        assert_eq!(live.active, Some(true));
+        // A state that doesn't say leaves it be.
+        live.apply(r#"{"type":"playback_state","status":"paused"}"#);
+        assert_eq!(live.active, Some(true));
+        // A refusal makes the next command activate again.
+        live.apply(r#"{"type":"error","message":"not active"}"#);
+        assert_eq!(live.active, None);
+    }
+
+    #[test]
+    fn holds_only_the_newest_setting_of_each_kind() {
+        let mut held = Vec::new();
+        hold(&mut held, Command::Volume(0.2));
+        hold(&mut held, Command::Shuffle(true));
+        hold(&mut held, Command::Volume(0.7));
+        assert_eq!(held.len(), 2);
+        assert!(matches!(held[0], Command::Shuffle(true)));
+        assert!(matches!(held[1], Command::Volume(v) if (v - 0.7).abs() < 1e-9));
+    }
+
+    /// A stand-in Soloist: what Psst sends it, in order, as `command` or `command=value`.
+    fn sent(ws: &mut WebSocket<TcpStream>, count: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        while out.len() < count {
+            let Message::Text(text) = ws.read().expect("Psst stopped sending") else {
+                continue;
+            };
+            let value: Value = serde_json::from_str(text.as_str()).unwrap();
+            let name = value["command"].as_str().unwrap().to_string();
+            out.push(
+                match ["volume", "enabled", "position_ms"]
+                    .iter()
+                    .find_map(|key| value.get(*key))
+                {
+                    Some(field) => format!("{name}={field}"),
+                    None => name,
+                },
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn drives_soloist_over_its_websocket() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let shared = Arc::new(Mutex::new(Shared {
+            port: Some(listener.local_addr().unwrap().port()),
+            logged_in: true,
+            ..Default::default()
+        }));
+        let (control, inbox) = crossbeam_channel::unbounded();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let emit: Emit = {
+            let events = events.clone();
+            Arc::new(move |event| events.lock().push(event))
+        };
+        let looping = {
+            let shared = shared.clone();
+            let data = std::env::temp_dir().join("psst-soloist-test");
+            let api = Arc::new(WebApi::new(None, None, 50));
+            thread::spawn(move || control_loop(inbox, shared, Arc::default(), emit, data, api))
+        };
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        let wait_for = |what: &dyn Fn(&EngineEvent) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !events.lock().iter().any(what) {
+                assert!(Instant::now() < deadline, "Psst never read Soloist's event");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        // Restored, logged in, not Spotify's active device.
+        ws.send(Message::text(
+            r#"{"type":"auth_state","logged_in":true,"is_active":false}"#,
+        ))
+        .unwrap();
+        wait_for(&|event| matches!(event, EngineEvent::Soloist(Note::Ready)));
+        for command in [
+            Command::Pause,
+            Command::Volume(0.3),
+            Command::Shuffle(true),
+            Command::Resume,
+        ] {
+            control.send(Ctl::Run(command)).unwrap();
+        }
+        // Nothing to pause, play activates Soloist first, and shuffle waits until it is the
+        // active device. When the volume goes depends on how the loop takes the batch.
+        let got = sent(&mut ws, 4);
+        let play = got.iter().position(|c| c == "play").expect("no play");
+        assert!(play > 0 && got[play - 1] == "activate", "{got:?}");
+        let shuffle = got.iter().position(|c| c == "set_shuffle=true");
+        assert!(shuffle.is_some_and(|at| at > play), "{got:?}");
+        assert!(got.iter().any(|c| c == "set_volume=30"), "{got:?}");
+
+        // Active and playing: transport goes straight through.
+        ws.send(Message::text(
+            r#"{"type":"playback_state","status":"playing","is_active":true}"#,
+        ))
+        .unwrap();
+        wait_for(&|event| matches!(event, EngineEvent::State { playing: true, .. }));
+        control.send(Ctl::Run(Command::Next)).unwrap();
+        control
+            .send(Ctl::Run(Command::Seek(Duration::from_millis(1500))))
+            .unwrap();
+        control
+            .send(Ctl::Run(Command::Repeat(Repeat::One)))
+            .unwrap();
+        assert_eq!(
+            sent(&mut ws, 4),
+            [
+                "skip_next",
+                "seek=1500",
+                "set_repeat_context=false",
+                "set_repeat_track=true"
+            ]
+        );
+
+        control.send(Ctl::Shutdown).unwrap();
+        looping.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_what_soloist_logs_on_either_stream() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("psst-soloist-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("soloist");
+        fs::write(
+            &exe,
+            "#!/bin/sh\n\
+             echo 'I [x] ready, device_name=Psst device_id=abc' >&2\n\
+             echo 'I [x] api: websocket server listening on 127.0.0.1:12345'\n\
+             exec sleep 30\n",
+        )
+        .unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let child: Arc<Mutex<Option<Child>>> = Arc::default();
+        let (control, _inbox) = crossbeam_channel::unbounded();
+        let supervising = {
+            let plan = Plan {
+                exe,
+                key: "key".into(),
+                dir: dir.clone(),
+                cache_mb: 1,
+                volume: 50,
+            };
+            let (shared, child) = (shared.clone(), child.clone());
+            thread::spawn(move || supervise(plan, shared, child, Arc::new(|_| {}), control))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.lock().port.is_none() || shared.lock().device.is_none() {
+            assert!(Instant::now() < deadline, "Psst missed Soloist's log");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(shared.lock().device.as_deref(), Some("abc"));
+        assert_eq!(shared.lock().port, Some(12345));
+        assert!(shared.lock().logged_in);
+
+        shared.lock().shutting_down = true;
+        if let Some(child) = child.lock().as_mut() {
+            let _ = child.kill();
+        }
+        supervising.join().unwrap();
+        let log = fs::read_to_string(dir.join("soloist.log")).unwrap();
+        assert!(log.contains("psst: ready as Spotify device abc"), "{log}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
