@@ -292,14 +292,15 @@ impl Ctx<'_> {
         legible(readable(self.ink(), self.stage, &self.pal), self.stage, 4.5)
     }
 
-    /// A colour for rhyme group `k` (1..3) that reads on the stage.
+    /// A colour for rhyme group `k` (1..3) that reads on the stage as well as the words around
+    /// it do.
     fn rhyme(&self, k: u8) -> [f32; 3] {
         let c = match k {
             1 => self.pal.hot,
             2 => self.pal.cool,
             _ => self.pal.pop,
         };
-        legible(c, self.stage, ACCENT_CONTRAST)
+        legible(c, self.stage, 4.5)
     }
 
     /// The colour a word is drawn in: its own colour if it names one, the accent if it stands

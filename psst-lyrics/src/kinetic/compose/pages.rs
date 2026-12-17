@@ -103,8 +103,10 @@ impl Composer {
                 }
                 match current {
                     Some(now) if li < now => {
+                        // Sung lines fall back. Colours lighten first, so a coloured word fades
+                        // only as far as the text around it.
                         let xf = Xf::new(at, s, 0.0, skew);
-                        self.put(&shape, anchor, &xf, Ink::new(color, 0.42));
+                        self.put(&shape, anchor, &xf, Ink::new(legible(color, c.stage, 7.0), 0.42));
                     }
                     Some(now) if li == now && lit => {
                         let mut ink = Ink::new(color, 1.0);
