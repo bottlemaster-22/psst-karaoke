@@ -270,6 +270,42 @@ impl WebApi {
         }
     }
 
+    /// A call to the Web API's Connect player, `/v1/me/player{path}`. `None` is an empty
+    /// answer, which Spotify gives when nothing plays and to most commands.
+    pub fn player_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>, Error> {
+        let url = format!("https://api.spotify.com/v1/me/player{path}");
+        let auth = format!("Bearer {}", self.access_token()?);
+        let body = body.unwrap_or_else(|| json!({}));
+        let response = match method {
+            "GET" => self.agent.get(&url).header("Authorization", &auth).call(),
+            "POST" => self
+                .agent
+                .post(&url)
+                .header("Authorization", &auth)
+                .send_json(&body),
+            _ => self
+                .agent
+                .put(&url)
+                .header("Authorization", &auth)
+                .send_json(&body),
+        };
+        let mut response = response.map_err(|err| Error::WebApiError(err.to_string()))?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(Error::WebApiStatus(status));
+        }
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|err| Error::WebApiError(err.to_string()))?;
+        Ok(serde_json::from_str(&text).ok())
+    }
+
     /// Send a request with an empty JSON object, throw away the response body.
     /// Use for POST/PUT/DELETE requests.
     fn send_empty_json(&self, request: &RequestBuilder) -> Result<(), Error> {

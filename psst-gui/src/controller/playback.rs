@@ -34,6 +34,7 @@ use crate::{
         QueueBehavior, QueueEntry, TrackId,
     },
     lyrics_window::{LyricsWindow, WindowEvent, LYRICS_WINDOW_EVENT},
+    soloist::{self, Remote, Soloist},
     ui::lyrics,
 };
 use psst_lyrics::ipc::FromWindow;
@@ -49,6 +50,8 @@ pub struct PlaybackController {
     restored: bool,
     resume_at: Option<(ItemId, Duration)>,
     lyrics_window: Option<LyricsWindow>,
+    soloist: Option<Soloist>,
+    soloist_tried: Option<(String, String)>,
     lyrics_windows_opened: u64,
 }
 fn init_scrobbler_instance(data: &AppState) -> Option<Scrobbler> {
@@ -90,6 +93,8 @@ impl PlaybackController {
             restored: false,
             resume_at: None,
             lyrics_window: None,
+            soloist: None,
+            soloist_tried: None,
             lyrics_windows_opened: 0,
         }
     }
@@ -342,7 +347,41 @@ impl PlaybackController {
         }
     }
 
+    /// Hands a command to Soloist when Psst plays through it.
+    fn remote(&self, remote: Remote) -> bool {
+        match &self.soloist {
+            Some(soloist) => {
+                soloist.send(remote);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Starts, restarts or stops Soloist to match the config.
+    fn ensure_soloist(&mut self, ctx: &mut EventCtx, data: &mut AppState) {
+        let wanted = soloist::wanted(&data.config);
+        if wanted == self.soloist_tried {
+            return;
+        }
+        self.soloist = None;
+        self.soloist_tried.clone_from(&wanted);
+        if let Some((exe, key)) = wanted {
+            match Soloist::start(&exe, &key, ctx.get_external_handle(), ctx.widget_id()) {
+                Ok(soloist) => {
+                    self.send(PlayerEvent::Command(PlayerCommand::Stop));
+                    self.soloist = Some(soloist);
+                }
+                Err(err) => data.error_alert(format!("Could not start Soloist from {exe}: {err}")),
+            }
+        }
+    }
+
     fn play(&mut self, items: &Vector<QueueEntry>, position: usize) {
+        if let Some(soloist) = &self.soloist {
+            soloist.play(items, position);
+            return;
+        }
         let playback_items = items.iter().map(|queued| PlaybackItem {
             item_id: queued.item.id(),
             norm_level: match queued.origin {
@@ -366,14 +405,23 @@ impl PlaybackController {
     }
 
     fn pause(&mut self) {
+        if self.remote(Remote::Pause) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::Pause));
     }
 
     fn resume(&mut self) {
+        if self.remote(Remote::Resume) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::Resume));
     }
 
     fn pause_or_resume(&mut self) {
+        if self.remote(Remote::Toggle) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::PauseOrResume));
     }
 
@@ -392,18 +440,30 @@ impl PlaybackController {
     }
 
     fn previous(&mut self) {
+        if self.remote(Remote::Previous) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::Previous));
     }
 
     fn next(&mut self) {
+        if self.remote(Remote::Next) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::Next));
     }
 
     fn stop(&mut self) {
+        if self.remote(Remote::Pause) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::Stop));
     }
 
     fn seek(&mut self, position: Duration) {
+        if self.remote(Remote::Seek(position.as_millis() as u64)) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::Seek { position }));
     }
 
@@ -424,6 +484,9 @@ impl PlaybackController {
     }
 
     fn set_volume(&mut self, volume: f64) {
+        if self.remote(Remote::Volume((volume * 100.0).round().clamp(0.0, 100.0) as u8)) {
+            return;
+        }
         self.send(PlayerEvent::Command(PlayerCommand::SetVolume { volume }));
     }
 
@@ -618,6 +681,7 @@ where
                 ctx.set_handled();
             }
             Event::Command(cmd) if cmd.is(cmd::PLAY_TRACKS) => {
+                self.ensure_soloist(ctx, data);
                 let payload = cmd.get_unchecked(cmd::PLAY_TRACKS);
                 data.playback.queue = payload
                     .items
@@ -636,6 +700,7 @@ where
                 ctx.set_handled();
             }
             Event::Command(cmd) if cmd.is(cmd::PLAY_RESUME) => {
+                self.ensure_soloist(ctx, data);
                 if !self.play_restored(data) {
                     self.resume();
                 }
@@ -693,6 +758,7 @@ where
             }
             // Keyboard shortcuts.
             Event::KeyDown(key) if key.code == Code::Space => {
+                self.ensure_soloist(ctx, data);
                 if !self.play_restored(data) {
                     self.pause_or_resume();
                 }

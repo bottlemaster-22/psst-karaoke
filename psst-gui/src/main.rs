@@ -7,6 +7,7 @@ mod data;
 mod delegate;
 mod error;
 mod lyrics_window;
+mod soloist;
 mod ui;
 mod webapi;
 mod widget;

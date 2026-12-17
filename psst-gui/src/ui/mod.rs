@@ -81,8 +81,8 @@ fn with_titlebar(width: f64, height: f64) -> (f64, f64) {
 pub fn preferences_window() -> WindowDesc<AppState> {
     let win = WindowDesc::new(preferences_widget())
         .title("Preferences")
-        .window_size(with_titlebar(theme::grid(50.0), theme::grid(55.0)))
-        .resizable(false)
+        .window_size(with_titlebar(theme::grid(50.0), theme::grid(75.0)))
+        .resizable(true)
         .show_title(false)
         .transparent_titlebar(true);
     if cfg!(target_os = "macos") {
@@ -95,8 +95,8 @@ pub fn preferences_window() -> WindowDesc<AppState> {
 pub fn account_setup_window() -> WindowDesc<AppState> {
     let win = WindowDesc::new(account_setup_widget())
         .title("Login")
-        .window_size(with_titlebar(theme::grid(50.0), theme::grid(45.0)))
-        .resizable(false)
+        .window_size(with_titlebar(theme::grid(50.0), theme::grid(75.0)))
+        .resizable(true)
         .show_title(false)
         .transparent_titlebar(true);
     if cfg!(target_os = "macos") {

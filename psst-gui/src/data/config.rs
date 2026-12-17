@@ -135,6 +135,10 @@ pub struct Config {
     /// User-provided Spotify Developer Client ID for Web API calls.
     /// Register one at https://developer.spotify.com/dashboard
     pub webapi_client_id: Option<String>,
+    /// Spotify Soloist API key; once set, songs play through Soloist.
+    pub soloist_key: Option<String>,
+    /// Path to the `soloist` binary; empty means next to Psst's own executable.
+    pub soloist_path: Option<String>,
     /// Cached Web API OAuth token (access + refresh + expiry).
     #[data(ignore)]
     webapi_token: Option<WebApiToken>,
@@ -174,6 +178,8 @@ impl Default for Config {
             lastfm_api_secret: None,
             lastfm_enable: false,
             webapi_client_id: None,
+            soloist_key: None,
+            soloist_path: None,
             webapi_token: None,
         }
     }
