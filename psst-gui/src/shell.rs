@@ -96,7 +96,16 @@ impl ApplicationHandler<UserEvent> for Shell {
             return;
         };
         match Running::start(event_loop, self.proxy.clone(), config) {
-            Ok(running) => self.running = Some(running),
+            Ok(mut running) => {
+                // Windows sends no redraws to a hidden window, so the first frame cannot wait
+                // for one: draw it now, then show the window whether or not it worked.
+                if running.frame() {
+                    running.app.exiting(&running.window);
+                    event_loop.exit();
+                }
+                running.show();
+                self.running = Some(running);
+            }
             Err(err) => {
                 log::error!("{err}");
                 self.failure = Some(err);
@@ -218,6 +227,23 @@ impl Running {
             .with_inner_size(LogicalSize::new(1320.0, 860.0))
             .with_window_icon(icon())
             .with_visible(false);
+        // First run: fit the screen, leaving room for a taskbar, and sit in the middle.
+        if let Some(monitor) = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next())
+        {
+            let scale = monitor.scale_factor();
+            let screen = monitor.size().to_logical::<f64>(scale);
+            let (w, h) = (
+                1320f64.min(screen.width * 0.9).max(900.0),
+                860f64.min(screen.height * 0.86).max(580.0),
+            );
+            let x = monitor.position().x + ((screen.width - w) / 2.0 * scale).max(0.0) as i32;
+            let y = monitor.position().y + ((screen.height - h) / 2.5 * scale).max(0.0) as i32;
+            attributes = attributes
+                .with_inner_size(LogicalSize::new(w, h))
+                .with_position(PhysicalPosition::new(x, y));
+        }
         if let Some([x, y, w, h]) = config.window {
             attributes = attributes.with_inner_size(LogicalSize::new(w.max(900.0), h.max(580.0)));
             let (x, y) = (x as i32, y as i32);
@@ -499,11 +525,18 @@ impl Running {
         self.gpu.queue.present(texture);
         self.free_textures(&textures);
         self.last_frame = Some(Instant::now());
+        self.show();
+        false
+    }
+
+    /// Shows the window the first time it is called; it starts hidden so it never flashes
+    /// an empty frame.
+    fn show(&mut self) {
         if !self.shown {
             self.shown = true;
             self.window.set_visible(true);
+            self.window.request_redraw();
         }
-        false
     }
 
     fn apply_textures(&mut self, textures: &egui::TexturesDelta, _drawn: bool) {
