@@ -14,7 +14,7 @@ use egui::{
 };
 use psst_lyrics::{
     kinetic::{self, Film, Kinetic},
-    Cover, LyricsPayload, Stage, StageAction, TextEngine, TrackInfo,
+    Cover, LyricsPayload, Photo, Stage, StageAction, TextEngine, TrackInfo,
 };
 
 use super::{chrome, jobs::Jobs, playback::Player, widgets, App};
@@ -37,7 +37,8 @@ pub enum LyricsView {
 enum FilmState {
     None,
     Loading,
-    Ready(Arc<Film>, Option<Arc<Cover>>),
+    /// The film and its pictures for the GPU, the cover first.
+    Ready(Arc<Film>, Arc<Vec<Photo>>),
 }
 
 pub struct Lyrics {
@@ -185,7 +186,7 @@ impl Lyrics {
             stage.set_track(info);
         }
         if let Some(kinetic) = &mut self.kinetic {
-            kinetic.set_film(None, None);
+            kinetic.set_film(None, &[]);
         }
         let (Some(track), Some(key)) = (track, key) else {
             return;
@@ -225,12 +226,22 @@ impl Lyrics {
         self.film = FilmState::Loading;
         let generation = self.generation;
         jobs.spawn(move || {
+            // The cover and the film's other pictures, decoded for the GPU in the film's
+            // order; a picture that has gone missing is stood in for by the cover.
             let loaded = Dynamic::load_from(&dir, &key).map(|loaded| {
                 let cover = loaded
                     .cover
                     .as_deref()
-                    .map(|bytes| Arc::new(psst_lyrics::decode_cover(bytes)));
-                (loaded.film, cover)
+                    .map(psst_lyrics::decode_cover)
+                    .unwrap_or_else(psst_lyrics::placeholder_cover)
+                    .photo();
+                let mut photos = Vec::with_capacity(loaded.pictures.len() + 1);
+                photos.push(cover.clone());
+                for bytes in &loaded.pictures {
+                    let photo = bytes.as_deref().and_then(psst_lyrics::decode_photo);
+                    photos.push(photo.unwrap_or_else(|| cover.clone()));
+                }
+                (loaded.film, Arc::new(photos))
             });
             Box::new(move |app: &mut App| {
                 if app.lyrics.generation != generation {
@@ -259,7 +270,7 @@ impl Lyrics {
         if self.key.as_deref() == Some(key) {
             self.film = FilmState::None;
             if let Some(kinetic) = &mut self.kinetic {
-                kinetic.set_film(None, None);
+                kinetic.set_film(None, &[]);
             }
         }
     }
@@ -420,10 +431,10 @@ impl Lyrics {
                 true
             }
             LyricsView::Dynamic => {
-                let FilmState::Ready(film, cover) = &self.film else {
+                let FilmState::Ready(film, photos) = &self.film else {
                     return false;
                 };
-                let (film, cover) = (film.clone(), cover.clone());
+                let (film, photos) = (film.clone(), photos.clone());
                 if self.kinetic.is_none() {
                     let Some(text) = self.kinetic_text.take() else {
                         return false;
@@ -442,7 +453,7 @@ impl Lyrics {
                     self.synced = None;
                 }
                 let kinetic = self.kinetic.as_mut().unwrap();
-                kinetic.set_film(Some(film), cover.as_deref());
+                kinetic.set_film(Some(film), &photos);
                 kinetic.resize(w, h);
                 self.sync(player, false);
                 self.kinetic.as_mut().unwrap().render_timed(view, timer);

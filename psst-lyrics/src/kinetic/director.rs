@@ -1,10 +1,19 @@
-//! The director: reads a song's words, timing, title and cover once, and plans a film. Chorus
-//! lines are found by repetition, emphasis by what a word is and where it sits, the look by
-//! the cover's colours and a few words in the title and lyrics.
+//! The director: reads a song's words, timing, sound, genres, title and pictures once, and
+//! plans a film.
+//!
+//! The song is cut into sections (verses, choruses, a bridge, breaks) and each section gets a
+//! scene: a backdrop, a colour tone, particles and a motif. Every sung line becomes a shot
+//! whose layout follows how fast it is sung and what it says; fast passages become pages that
+//! build up instead of flashing past. A line that comes back keeps the design it had, and a
+//! chorus that comes back keeps its whole scene.
 
 use std::collections::HashMap;
 
-use super::film::*;
+use super::{
+    film::*,
+    lexicon::{self, Idea, Voice},
+    music::{self, Analysis, Feel, HeardSection, Music, Source},
+};
 use crate::{
     cover::Cover,
     ipc::{LyricsPayload, LyricsStatus},
@@ -18,6 +27,23 @@ pub struct FilmInput<'a> {
     pub duration: f32,
     pub lyrics: &'a LyricsPayload,
     pub cover: Option<&'a Cover>,
+    /// Spotify's audio analysis of the recording, when it could be had.
+    pub analysis: Option<&'a Analysis>,
+    /// The artists' genres, as Spotify names them.
+    pub genres: &'a [String],
+    /// Pictures beside the cover.
+    pub pictures: &'a [PictureInput],
+    /// A look to use instead of the one the song suggests.
+    pub look: Option<Look>,
+}
+
+/// A picture handed to the director: what it is, where it is kept, and how it looks.
+pub struct PictureInput {
+    pub kind: PictureKind,
+    pub file: String,
+    pub luma: f32,
+    /// Width over height.
+    pub aspect: f32,
 }
 
 /// A small, fast generator; films must come out the same every time for a song.
@@ -79,85 +105,9 @@ pub fn hash(text: &str) -> u64 {
     h
 }
 
-pub(crate) const STOPWORDS: &[&str] = &[
-    "a", "an", "the", "and", "or", "but", "if", "of", "to", "in", "on", "at", "by", "for", "with",
-    "from", "up", "down", "out", "is", "am", "are", "was", "were", "be", "been", "it", "its",
-    "it's", "i", "i'm", "me", "my", "you", "your", "you're", "we", "us", "our", "they", "them",
-    "he", "she", "him", "her", "his", "this", "that", "these", "those", "so", "as", "just", "do",
-    "don't", "did", "can", "can't", "will", "would", "could", "should", "oh", "yeah", "ooh", "ah",
-    "uh", "na", "la", "da", "got", "get", "gonna", "wanna", "like", "all", "no", "not", "what",
-    "when", "where", "who", "how", "there", "here", "then", "than", "too", "into", "i'll", "i've",
-    "i'd", "we're", "they're", "ain't", "cause", "'cause", "let", "let's",
-];
-
-const STRONG: &[&str] = &[
-    "love",
-    "never",
-    "forever",
-    "always",
-    "fire",
-    "heart",
-    "dream",
-    "dreams",
-    "night",
-    "baby",
-    "heaven",
-    "hell",
-    "god",
-    "die",
-    "alive",
-    "money",
-    "kill",
-    "free",
-    "home",
-    "wild",
-    "crazy",
-    "stars",
-    "sun",
-    "moon",
-    "gone",
-    "lost",
-    "run",
-    "rain",
-    "cold",
-    "gold",
-    "high",
-    "fly",
-    "dance",
-    "light",
-    "lights",
-    "blood",
-    "time",
-    "world",
-    "goodbye",
-    "remember",
-    "again",
-    "mine",
-    "nothing",
-    "everything",
-    "tonight",
-    "summer",
-    "devil",
-    "angel",
-    "ghost",
-    "king",
-    "queen",
-];
-
-const NIGHT_WORDS: &[&str] = &[
-    "night", "midnight", "neon", "dark", "city", "lights", "moon", "stars", "late", "drive",
-    "club", "electric", "glow", "shadow", "dream",
-];
-const WARM_WORDS: &[&str] = &[
-    "summer", "sun", "love", "flower", "flowers", "garden", "sweet", "honey", "beach", "bloom",
-];
-const ZINE_WORDS: &[&str] = &[
-    "paper", "write", "letter", "notes", "punk", "school", "kid", "kids", "skate", "diary",
-];
-const BLACKLETTER_WORDS: &[&str] = &[
-    "god", "heaven", "hell", "king", "queen", "devil", "angel", "holy", "church", "sin", "pray",
-    "grave", "crown",
-];
+pub(crate) fn clean_word(word: &str) -> String {
+    lexicon::bare(word)
+}
 
 fn normalize(text: &str) -> String {
     text.chars()
@@ -169,37 +119,95 @@ fn normalize(text: &str) -> String {
         .join(" ")
 }
 
-pub(crate) fn clean_word(word: &str) -> String {
-    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
-        .to_lowercase()
-}
-
-fn syllables(word: &str) -> f32 {
+pub(crate) fn syllables(word: &str) -> f32 {
+    let lower = lexicon::bare(word);
     let mut count = 0;
     let mut previous = false;
-    for c in word.to_lowercase().chars() {
+    for c in lower.chars() {
         let vowel = matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
         if vowel && !previous {
             count += 1;
         }
         previous = vowel;
     }
-    if word.to_lowercase().ends_with('e') && count > 1 {
+    if lower.ends_with('e') && !lower.ends_with("le") && count > 1 {
         count -= 1;
     }
-    // Words without Latin vowels (other scripts) count by characters.
+    // Numbers are said in words; other scripts count by characters.
+    if lower.chars().any(|c| c.is_ascii_digit()) {
+        count = lower.chars().filter(|c| c.is_ascii_digit()).count().max(1);
+    }
     if count == 0 {
-        count = (word.chars().count() / 2).max(1);
+        count = (lower.chars().count() / 2).max(1);
     }
     count as f32
 }
 
+/// One sung line, as read from the lyrics.
 struct Line {
     start: f32,
-    end: f32,
+    /// When the next line starts (or the song ends).
+    next: f32,
     text: String,
     words: Vec<String>,
+    aside: Vec<bool>,
     key: String,
+    syllables: f32,
+    /// Seconds the line takes to sing.
+    sung: f32,
+    /// Seconds the line stays up before the next one.
+    span: f32,
+}
+
+impl Line {
+    /// Syllables per second.
+    fn pace(&self) -> f32 {
+        self.syllables / self.sung.max(0.25)
+    }
+
+    fn end(&self) -> f32 {
+        self.start + self.span
+    }
+}
+
+/// What a line means and how it is to be shown.
+#[derive(Clone)]
+struct Meaning {
+    /// Per word: the idea and the word's own pictogram.
+    ideas: Vec<Option<(Idea, Option<char>)>>,
+    /// The strongest idea of the line and its weight.
+    main: Option<(Idea, f32)>,
+    icon: Option<char>,
+    /// The word the pictogram comes from.
+    icon_at: Option<usize>,
+    shout: bool,
+}
+
+/// A stretch of the song: the lines it holds and what it is.
+#[derive(Clone)]
+struct Section {
+    start: f32,
+    end: f32,
+    lines: std::ops::Range<usize>,
+    role: Role,
+    /// Choruses with the same words share a group.
+    group: Option<usize>,
+    energy: f32,
+}
+
+/// The design a line got the first time, kept for when it comes back.
+#[derive(Clone)]
+struct Design {
+    layout: Layout,
+    seed: u32,
+    face: Face,
+    ink: Slot,
+    accent: Slot,
+    icon: Option<char>,
+    back: Option<Back>,
+    picture: u8,
+    enter: Enter,
+    times: u8,
 }
 
 pub fn direct(input: &FilmInput) -> Film {
@@ -207,277 +215,438 @@ pub fn direct(input: &FilmInput) -> Film {
     let mut rng = Rng::new(seed);
     let duration = input.duration.max(1.0);
 
-    // Lines with their real extent.
     let synced = input.lyrics.status == LyricsStatus::Synced;
-    let mut lines: Vec<Line> = Vec::new();
-    if synced {
-        let raw: Vec<_> = input
-            .lyrics
-            .lines
-            .iter()
-            .filter(|l| {
-                let t = l.text.trim();
-                !t.is_empty() && t != "♪" && !t.chars().all(|c| !c.is_alphanumeric())
-            })
-            .collect();
-        for (i, line) in raw.iter().enumerate() {
-            let start = line.start_ms as f32 / 1000.0;
-            let next = raw
-                .get(i + 1)
-                .map(|n| n.start_ms as f32 / 1000.0)
-                .unwrap_or(duration);
-            let words: Vec<String> = line.text.split_whitespace().map(String::from).collect();
-            let natural = words.len() as f32 * 0.55 + 2.2;
-            let end = if line.end_ms > line.start_ms {
-                (line.end_ms as f32 / 1000.0).min(next)
-            } else {
-                next.min(start + natural)
-            };
-            lines.push(Line {
-                start,
-                end: end.max(start + 0.4),
-                key: normalize(&line.text),
-                text: line.text.trim().to_string(),
-                words,
-            });
+    let mut lines = if synced {
+        read_lines(input.lyrics, duration)
+    } else {
+        Vec::new()
+    };
+
+    // The beat and loudness: heard, or guessed from the lines.
+    let (mut music, feel, heard) = match input.analysis {
+        Some(a) => a.hear(duration),
+        None => (Music::default(), Feel::default(), Vec::new()),
+    };
+    if music.source != Source::Audio && !lines.is_empty() {
+        let onsets: Vec<f32> = lines.iter().map(|l| l.start).collect();
+        if let Some((period, origin)) = music::guess_beat(&onsets) {
+            let (beats, downbeats) = music::grid(period, origin, duration);
+            music.source = Source::Lyrics;
+            music.tempo = 60.0 / period;
+            music.beats = beats;
+            music.downbeats = downbeats;
         }
     }
+    time_lines(&mut lines, &music);
 
-    // Repetition marks the chorus.
+    let meanings: Vec<Meaning> = lines.iter().map(meaning).collect();
+    let title_words: Vec<String> = input.title.split_whitespace().map(clean_word).collect();
+
+    // Repetition: lines that come back, and the choruses they make.
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for line in &lines {
-        if line.words.len() >= 2 {
+        if !line.key.is_empty() {
             *counts.entry(line.key.as_str()).or_default() += 1;
         }
     }
-    let chorus: Vec<bool> = lines
+    let hook: Vec<bool> = lines
         .iter()
         .map(|l| counts.get(l.key.as_str()).copied().unwrap_or(0) >= 2)
         .collect();
 
-    let all_text = format!(
-        "{} {} {}",
-        input.title,
-        input.album,
-        lines
+    let mut sections = find_sections(&lines, &hook, &heard, duration);
+    rate_sections(&mut sections, &lines, &heard, &music);
+
+    if music.energy.is_empty() {
+        music.energy = energy_from_words(&lines, &sections, duration);
+    }
+    if music.source != Source::Audio {
+        music.hits = sections
             .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
-    .to_lowercase();
-    let style = choose_style(input.cover, &all_text, &mut rng);
-    let palette = make_palette(input.cover, style, &mut rng);
-    let faces = faces_for(style);
-    let title_words: Vec<String> = input.title.split_whitespace().map(clean_word).collect();
-
-    let mut shots: Vec<Shot> = Vec::new();
-    let first_start = lines.first().map_or(duration, |l| l.start);
-
-    // The title before the first line.
-    if first_start > 2.0 || lines.is_empty() {
-        let end = if lines.is_empty() {
-            duration.min(12.0)
-        } else {
-            first_start
-        };
-        shots.push(title_shot(input, 0.0, end, style, &faces, &mut rng));
-        if lines.is_empty() {
-            // No timed words: the title and names take turns.
-            fill_without_lyrics(&mut shots, input, end, duration, style, &faces, &mut rng);
-        }
+            .filter(|s| s.role == Role::Chorus && s.lines.start < lines.len())
+            .map(|s| lines[s.lines.start].start)
+            .collect();
     }
 
-    let mut last_kind_for: HashMap<String, Kind> = HashMap::new();
-    let mut recent: Vec<Kind> = Vec::new();
-    let mut in_chorus = false;
-    let line_count = lines.len().max(1);
-    for (i, line) in lines.iter().enumerate() {
-        // A pause before this line becomes an interlude.
-        let gap_from = shots.last().map_or(0.0, |s| s.end);
-        if line.start - gap_from > 3.5 {
-            shots.push(interlude(gap_from, line.start, style, &palette, &mut rng));
-        } else if let Some(last) = shots.last_mut() {
-            // Hold the previous shot until this line starts.
-            if line.start > last.end {
-                last.end = line.start;
-            }
-        }
+    let cover_stats = input.cover.map(cover_stats);
+    let chosen = choose_look(input, &lines, &meanings, &feel, cover_stats, &mut rng);
+    let look = input.look.unwrap_or(chosen);
+    let palette = make_palette(input.cover, look, &mut rng);
+    let faces = faces_for(look, &mut rng);
+    let pictures: Vec<Picture> = input
+        .pictures
+        .iter()
+        .map(|p| Picture {
+            kind: p.kind,
+            file: p.file.clone(),
+            luma: p.luma,
+            aspect: p.aspect,
+        })
+        .collect();
+    let has_cover = input.cover.is_some();
 
-        let is_chorus = chorus[i];
-        let chorus_start = is_chorus && !in_chorus;
-        in_chorus = is_chorus;
-        let progress = i as f32 / line_count as f32;
-        let span = (line.end - line.start).max(0.4);
-        let density = (line.words.len() as f32 / span / 3.5).min(1.0);
-        let shout = line.text.contains('!')
-            || line
-                .text
-                .chars()
-                .filter(|c| c.is_alphabetic())
-                .all(|c| c.is_uppercase());
-        let energy = ((if is_chorus { 0.72 } else { 0.4 })
-            + density * 0.18
-            + progress * 0.12
-            + if shout { 0.15 } else { 0.0 })
-        .clamp(0.0, 1.0);
+    let mut director = Director {
+        look,
+        faces,
+        rng,
+        has_cover,
+        pictures: pictures.len(),
+        scenes: Vec::new(),
+        shots: Vec::new(),
+        designs: HashMap::new(),
+        chorus_scenes: HashMap::new(),
+        recent: Vec::new(),
+        next_picture: 0,
+        title_words,
+        held_last: false,
+    };
+    director.plan(input, &lines, &meanings, &sections, &music, duration);
+    director.fill_pauses(&music);
 
-        let words = time_words(line, &title_words);
-        let kind = match last_kind_for.get(&line.key) {
-            // A repeated line keeps its look, like a motif.
-            Some(kind) if is_chorus => *kind,
-            _ => choose_kind(&words, style, is_chorus, &recent, &mut rng),
-        };
-        last_kind_for.insert(line.key.clone(), kind);
-        recent.push(kind);
-        if recent.len() > 3 {
-            recent.remove(0);
-        }
-
-        let back = choose_back(style, kind, is_chorus, &mut rng);
-        let enter = if chorus_start {
-            if rng.chance(0.5) {
-                Enter::Flash
-            } else {
-                Enter::Wipe
-            }
-        } else if is_chorus && rng.chance(0.3) {
-            Enter::Shake
-        } else if rng.chance(0.25) {
-            Enter::Zoom
-        } else {
-            Enter::Cut
-        };
-        let face = face_for(kind, &faces, &words, style, &mut rng);
-        let (ink, accent) = slots_for(style, back, is_chorus, &mut rng);
-        shots.push(Shot {
-            start: line.start,
-            end: line.end,
-            kind,
-            words,
-            seed: rng.next_u64() as u32,
-            energy,
-            chorus: is_chorus,
-            back,
-            enter,
-            face,
-            ink,
-            accent,
-        });
-    }
-
-    // After the last line.
-    if let Some(last) = shots.last().map(|s| s.end) {
-        if synced && duration - last > 3.5 {
-            shots.push(interlude(last, duration, style, &palette, &mut rng));
-        } else if let Some(shot) = shots.last_mut() {
-            shot.end = shot.end.max(duration.min(shot.end + 4.0));
-        }
-    }
-
-    Film {
+    let mut film = Film {
         version: FILM_VERSION,
         track_id: input.track_id.to_string(),
         title: input.title.to_string(),
         artist: input.artist.to_string(),
         album: input.album.to_string(),
         duration,
-        style,
+        synced: synced && !lines.is_empty(),
+        look,
         palette,
         faces,
-        shots,
-        synced: synced && !lines.is_empty(),
-    }
+        music,
+        scenes: director.scenes,
+        shots: director.shots,
+        pictures,
+    };
+    tidy(&mut film);
+    film
 }
 
-/// Each word's moment, spread over the line by syllables, and which words carry weight.
-fn time_words(line: &Line, title_words: &[String]) -> Vec<Word> {
-    let span = (line.end - line.start).max(0.3);
-    let sung = (span * 0.85).min(line.words.len() as f32 * 0.42 + 0.6);
-    let weights: Vec<f32> = line.words.iter().map(|w| syllables(w) + 0.6).collect();
-    let total: f32 = weights.iter().sum::<f32>().max(0.001);
-    let mut at = line.start;
-    let mut words = Vec::with_capacity(line.words.len());
-    // Emphasis: up to two words that matter.
-    let mut scored: Vec<(usize, f32)> = line
-        .words
+/// The lines worth showing, with when each starts and how long it has.
+fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
+    let raw: Vec<_> = lyrics
+        .lines
         .iter()
-        .enumerate()
-        .map(|(i, raw)| {
-            let w = clean_word(raw);
-            let mut score = w.chars().count() as f32 * 0.6;
-            if STOPWORDS.contains(&w.as_str()) {
-                score -= 8.0;
-            }
-            if STRONG.contains(&w.as_str()) {
-                score += 3.0;
-            }
-            if title_words.contains(&w) {
-                score += 2.5;
-            }
-            if raw.chars().filter(|c| c.is_alphabetic()).count() > 1
-                && raw
-                    .chars()
-                    .filter(|c| c.is_alphabetic())
-                    .all(|c| c.is_uppercase())
-            {
-                score += 3.0;
-            }
-            if line.words.iter().filter(|o| clean_word(o) == w).count() > 1 {
-                score += 1.5;
-            }
-            // The end of a line lands.
-            if i + 1 == line.words.len() {
-                score += 1.0;
-            }
-            (i, score)
+        .filter(|l| {
+            let t = l.text.trim();
+            !t.is_empty()
+                && t != "♪"
+                && t.chars().any(|c| c.is_alphanumeric())
+                && !(t.starts_with('[') && t.ends_with(']'))
         })
         .collect();
-    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let picks = if line.words.len() >= 7 { 2 } else { 1 };
-    let emphasis: Vec<usize> = scored
-        .iter()
-        .take(picks)
-        .filter(|(_, s)| *s > 0.0)
-        .map(|(i, _)| *i)
-        .collect();
-    for (i, raw) in line.words.iter().enumerate() {
-        words.push(Word {
-            text: raw.clone(),
-            at,
-            emphasis: emphasis.contains(&i),
+    let mut lines = Vec::with_capacity(raw.len());
+    for (i, line) in raw.iter().enumerate() {
+        let start = line.start_ms as f32 / 1000.0;
+        let next = raw
+            .get(i + 1)
+            .map(|n| n.start_ms as f32 / 1000.0)
+            .unwrap_or(duration)
+            .max(start + 0.3);
+        let mut words = Vec::new();
+        let mut aside = Vec::new();
+        let mut depth = 0i32;
+        for token in line.text.split_whitespace() {
+            let opens = token.matches('(').count() as i32;
+            let closes = token.matches(')').count() as i32;
+            let inside = depth > 0 || opens > 0;
+            depth = (depth + opens - closes).max(0);
+            if token.chars().any(|c| c.is_alphanumeric() || "$#%&@".contains(c)) {
+                words.push(token.to_string());
+                aside.push(inside);
+            }
+        }
+        if words.is_empty() {
+            continue;
+        }
+        let syllables: f32 = words
+            .iter()
+            .map(|w| syllables(w) + if lexicon::drawn_out(w) { 2.0 } else { 0.0 })
+            .sum();
+        lines.push(Line {
+            start,
+            next,
+            text: line.text.trim().to_string(),
+            key: normalize(&line.text),
+            words,
+            aside,
+            syllables,
+            sung: 0.0,
+            span: 0.0,
         });
-        at += sung * weights[i] / total;
     }
-    words
+    lines
 }
 
-fn choose_style(cover: Option<&Cover>, text: &str, rng: &mut Rng) -> Style {
-    let (sat, luma) = cover.map(cover_stats).unwrap_or((0.3, 0.3));
-    let count = |list: &[&str]| {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| list.contains(w))
-            .count() as f32
+/// How long each line takes to sing and how long it stays up. Singers mostly sing until the
+/// next line, less a breath; a gap longer than the slowest singing means an instrumental follows.
+fn time_lines(lines: &mut [Line], music: &Music) {
+    // A syllable takes about an eighth note.
+    let syllable = if music.tempo > 0.0 {
+        (music.beat_len() * 0.5).clamp(0.12, 0.32)
+    } else {
+        0.21
     };
-    let night = count(NIGHT_WORDS).min(6.0);
-    let warm = count(WARM_WORDS).min(6.0);
-    let zine = count(ZINE_WORDS).min(6.0);
-    let mut weights = [
-        (Style::CoverWorld, 1.0 + warm * 0.25 + sat * 1.5),
-        (Style::TypeOnly, 0.6 + if sat < 0.15 { 2.0 } else { 0.0 }),
-        (
-            Style::NeonNight,
-            0.5 + night * 0.35 + if luma < 0.28 { 1.4 } else { 0.0 },
-        ),
-        (
-            Style::Zine,
-            0.35 + zine * 0.4 + if luma > 0.62 { 0.9 } else { 0.0 },
-        ),
-    ];
-    if cover.is_none() {
-        weights[0].1 = 0.0;
+    for line in lines.iter_mut() {
+        let gap = (line.next - line.start).max(0.3);
+        let slowest = line.syllables * 0.55 + 0.8;
+        let (sung, span) = if gap <= slowest {
+            (gap * 0.88, gap)
+        } else {
+            let sung = (line.syllables * syllable * 1.3).clamp(0.3, slowest);
+            (sung, gap.min(sung * 1.6 + 2.4))
+        };
+        line.sung = sung.min(span);
+        line.span = span;
     }
-    rng.weighted(&weights)
+}
+
+/// Each word's moment and hold, spread over the line by syllables and pulled onto the beat.
+fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
+    let weights: Vec<f32> = line
+        .words
+        .iter()
+        .map(|w| syllables(w) + if lexicon::drawn_out(w) { 2.0 } else { 0.0 } + 0.45)
+        .collect();
+    let total: f32 = weights.iter().sum::<f32>().max(0.001);
+    let mut at = line.start;
+    let mut times = Vec::with_capacity(line.words.len());
+    for w in &weights {
+        times.push(at);
+        at += line.sung * w / total;
+    }
+    // On the recording's own grid, sung words land on eighths or sixteenths.
+    if music.source == Source::Audio && music.beats.len() > 4 {
+        let fast = line.pace() > 4.5;
+        let div = if fast { 4.0 } else { 2.0 };
+        for i in 1..times.len() {
+            let t = times[i];
+            if let Some((b, _)) = music.beat_at(t) {
+                let len = music
+                    .beats
+                    .get(b + 1)
+                    .map_or(music.beat_len(), |n| n - music.beats[b]);
+                let step = len / div;
+                let k = ((t - music.beats[b]) / step).round();
+                let snapped = music.beats[b] + k * step;
+                if (snapped - t).abs() <= step * 0.45 && snapped > times[i - 1] + 0.04 {
+                    times[i] = snapped;
+                }
+            }
+        }
+    }
+    let end = line.end();
+    (0..times.len())
+        .map(|i| {
+            let next = times.get(i + 1).copied().unwrap_or(end);
+            let hold = (next - times[i]).clamp(0.05, 4.0);
+            (times[i], hold)
+        })
+        .collect()
+}
+
+fn meaning(line: &Line) -> Meaning {
+    let mut ideas: Vec<Option<(Idea, Option<char>)>> =
+        line.words.iter().map(|w| lexicon::idea(w)).collect();
+    for (i, idea, icon) in lexicon::phrase_ideas(&line.words) {
+        ideas[i] = Some((idea, icon));
+        if i + 1 < ideas.len() {
+            ideas[i + 1] = None;
+        }
+    }
+    let mut scores: HashMap<Idea, f32> = HashMap::new();
+    let mut icon = None;
+    let mut icon_at = None;
+    let mut best_icon_score = 0.0;
+    for (k, entry) in ideas.iter().enumerate() {
+        let Some((idea, own)) = entry else { continue };
+        let t = lexicon::treatment(*idea);
+        // Later words land harder; the last word of a line most.
+        let place = 0.8 + 0.4 * (k as f32 + 1.0) / line.words.len() as f32;
+        let score = t.weight * place;
+        *scores.entry(*idea).or_default() += score;
+        let pic = own.or_else(|| t.icons.first().copied());
+        if pic.is_some() && score > best_icon_score {
+            best_icon_score = score;
+            icon = pic;
+            icon_at = Some(k);
+        }
+    }
+    let main = scores
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| format!("{:?}", a.0).cmp(&format!("{:?}", b.0))));
+    let letters: Vec<char> = line.text.chars().filter(|c| c.is_alphabetic()).collect();
+    let shout = line.text.contains('!')
+        || (letters.len() > 3 && letters.iter().all(|c| c.is_uppercase()));
+    Meaning {
+        ideas,
+        main,
+        icon: if best_icon_score >= 0.55 { icon } else { None },
+        icon_at: if best_icon_score >= 0.55 { icon_at } else { None },
+        shout,
+    }
+}
+
+/// Cuts the song into sections at long pauses, where choruses begin and end, and where the
+/// recording itself changes.
+fn find_sections(
+    lines: &[Line],
+    hook: &[bool],
+    heard: &[HeardSection],
+    duration: f32,
+) -> Vec<Section> {
+    let mut sections = Vec::new();
+    if lines.is_empty() {
+        return sections;
+    }
+    let mut cuts = vec![0usize];
+    for i in 1..lines.len() {
+        let prev = &lines[i - 1];
+        let pause = lines[i].start - prev.end() > 3.0;
+        let turn = hook[i] != hook[i - 1];
+        let heard_cut = heard.iter().any(|s| {
+            s.start > prev.start + 0.5 && s.start <= lines[i].start + 0.3 && s.start > 1.0
+        });
+        if pause || turn || heard_cut {
+            cuts.push(i);
+        }
+    }
+    cuts.push(lines.len());
+    let mut ranges: Vec<std::ops::Range<usize>> =
+        cuts.windows(2).map(|w| w[0]..w[1]).filter(|r| !r.is_empty()).collect();
+
+    // Fold one-line scraps into a neighbour unless a pause sets them apart.
+    let mut i = 0;
+    while i < ranges.len() {
+        if ranges.len() > 1 && ranges[i].len() < 2 {
+            let r = ranges[i].clone();
+            let pause_before = r.start > 0 && lines[r.start].start - lines[r.start - 1].end() > 3.0;
+            let pause_after =
+                r.end < lines.len() && lines[r.end].start - lines[r.end - 1].end() > 3.0;
+            if i > 0 && !pause_before {
+                ranges[i - 1].end = r.end;
+                ranges.remove(i);
+                continue;
+            } else if i + 1 < ranges.len() && !pause_after {
+                ranges[i + 1].start = r.start;
+                ranges.remove(i);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    // Long verses split in two so the world changes now and then.
+    let mut split = Vec::new();
+    for r in ranges {
+        if r.len() > 14 {
+            let mid = r.start + r.len() / 2;
+            split.push(r.start..mid);
+            split.push(mid..r.end);
+        } else {
+            split.push(r);
+        }
+    }
+
+    // Choruses: sections made mostly of repeated lines; the same words make the same group.
+    let mut groups: Vec<String> = Vec::new();
+    for r in split {
+        let repeated = r.clone().filter(|&k| hook[k]).count();
+        let chorus = repeated * 2 > r.len();
+        let group = if chorus {
+            let signature = lines[r.start].key.clone();
+            Some(match groups.iter().position(|g| *g == signature) {
+                Some(g) => g,
+                None => {
+                    groups.push(signature);
+                    groups.len() - 1
+                }
+            })
+        } else {
+            None
+        };
+        sections.push(Section {
+            start: lines[r.start].start,
+            end: lines[r.end - 1].end(),
+            lines: r,
+            role: if chorus { Role::Chorus } else { Role::Verse },
+            group,
+            energy: 0.5,
+        });
+    }
+    // A short unrepeated stretch after the second chorus is the bridge.
+    let mut choruses = 0;
+    for s in sections.iter_mut() {
+        if s.role == Role::Chorus {
+            choruses += 1;
+        } else if choruses >= 2 && s.lines.len() <= 6 {
+            s.role = Role::Bridge;
+        }
+    }
+    // Sections run up to the next one.
+    for k in 0..sections.len() {
+        let next = sections.get(k + 1).map_or(duration, |n| n.start);
+        sections[k].end = sections[k].end.min(next).max(sections[k].start + 0.5);
+    }
+    sections
+}
+
+/// How hard each section hits: from the recording when heard, else from the words.
+fn rate_sections(sections: &mut [Section], lines: &[Line], heard: &[HeardSection], music: &Music) {
+    for s in sections.iter_mut() {
+        let pace: f32 = lines[s.lines.clone()].iter().map(|l| l.pace()).sum::<f32>()
+            / s.lines.len().max(1) as f32;
+        let mut energy = match s.role {
+            Role::Chorus => 0.75,
+            Role::Bridge => 0.42,
+            _ => 0.52,
+        } + ((pace - 3.0) / 6.0).clamp(-0.1, 0.15);
+        if music.source == Source::Audio && !music.energy.is_empty() {
+            let steps = 12;
+            let mut sum = 0.0;
+            for k in 0..steps {
+                let t = s.start + (s.end - s.start) * (k as f32 + 0.5) / steps as f32;
+                sum += music.energy_at(t);
+            }
+            energy = energy * 0.35 + (sum / steps as f32) * 0.65;
+        } else if !heard.is_empty() {
+            let louder = heard
+                .iter()
+                .filter(|h| h.start < s.end && h.end > s.start)
+                .map(|h| h.loudness)
+                .fold(f32::MIN, f32::max);
+            if louder > f32::MIN {
+                energy += (louder / 12.0).clamp(-0.2, 0.2);
+            }
+        }
+        s.energy = energy.clamp(0.05, 1.0);
+    }
+}
+
+/// Loudness from the words when the recording was not heard: fast and repeated lines are loud,
+/// pauses quiet.
+fn energy_from_words(lines: &[Line], sections: &[Section], duration: f32) -> Vec<u8> {
+    let n = (duration / music::ENERGY_STEP).ceil() as usize + 1;
+    let mut raw = vec![0.22f32; n];
+    for s in sections {
+        for line in &lines[s.lines.clone()] {
+            let level = (s.energy * 0.8 + (line.pace() / 9.0).min(0.3)).clamp(0.1, 1.0);
+            let a = (line.start / music::ENERGY_STEP) as usize;
+            let b = ((line.end() / music::ENERGY_STEP) as usize).min(n);
+            for v in raw.iter_mut().take(b).skip(a) {
+                *v = level;
+            }
+        }
+    }
+    let radius = 8usize;
+    (0..n)
+        .map(|i| {
+            let a = i.saturating_sub(radius);
+            let b = (i + radius + 1).min(n);
+            let v = raw[a..b].iter().sum::<f32>() / (b - a) as f32;
+            (v.clamp(0.0, 1.0) * 255.0) as u8
+        })
+        .collect()
 }
 
 /// Average saturation and brightness of the cover.
@@ -486,15 +655,224 @@ fn cover_stats(cover: &Cover) -> (f32, f32) {
     let mut sat: f32 = 0.0;
     let mut n: f32 = 0.0;
     for p in image.pixels() {
-        let (_, s, _) = hsv([
+        let (_, s, v) = hsv([
             p[0] as f32 / 255.0,
             p[1] as f32 / 255.0,
             p[2] as f32 / 255.0,
         ]);
-        sat += s;
+        // Near-black pixels have no real colour.
+        sat += s * v.min(0.4) / 0.4;
         n += 1.0;
     }
     ((sat / n.max(1.0)).clamp(0.0, 1.0), cover.luma)
+}
+
+const GENRES: &[(&str, &[(Look, f32)])] = &[
+    ("phonk", &[(Look::Gothic, 2.0), (Look::Street, 1.0)]),
+    ("dark trap", &[(Look::Gothic, 2.4), (Look::Street, 0.6)]),
+    ("horrorcore", &[(Look::Gothic, 2.5)]),
+    ("memphis", &[(Look::Gothic, 1.6), (Look::Street, 0.8)]),
+    ("underground hip hop", &[(Look::Gothic, 0.8), (Look::Zine, 0.6)]),
+    ("metal", &[(Look::Gothic, 2.0), (Look::Street, 0.6)]),
+    ("metalcore", &[(Look::Gothic, 1.4), (Look::Street, 1.0)]),
+    ("deathcore", &[(Look::Gothic, 2.0)]),
+    ("goth", &[(Look::Gothic, 2.0)]),
+    ("darkwave", &[(Look::Gothic, 1.4), (Look::Neon, 1.0)]),
+    ("witch house", &[(Look::Gothic, 1.8)]),
+    ("emo rap", &[(Look::Gothic, 1.2), (Look::Film, 0.6), (Look::Street, 0.6)]),
+    ("emo", &[(Look::Zine, 1.2), (Look::Gothic, 0.6)]),
+    ("cloud rap", &[(Look::Dream, 1.0), (Look::Neon, 0.8)]),
+    ("drill", &[(Look::Street, 2.0)]),
+    ("rage", &[(Look::Street, 1.6), (Look::Chrome, 0.8)]),
+    ("trap", &[(Look::Street, 1.4), (Look::Poster, 0.6)]),
+    ("hip hop", &[(Look::Street, 1.0), (Look::Poster, 1.0)]),
+    ("rap", &[(Look::Street, 1.0), (Look::Poster, 0.8)]),
+    ("grime", &[(Look::Street, 1.4), (Look::Zine, 0.5)]),
+    ("hyperpop", &[(Look::Chrome, 2.2)]),
+    ("digicore", &[(Look::Chrome, 1.8)]),
+    ("glitchcore", &[(Look::Chrome, 1.6), (Look::Street, 0.6)]),
+    ("bubblegum", &[(Look::Chrome, 1.4), (Look::Retro, 0.6)]),
+    ("k-pop", &[(Look::Chrome, 1.2), (Look::Poster, 1.0)]),
+    ("j-pop", &[(Look::Chrome, 1.0), (Look::Poster, 0.8)]),
+    ("synthwave", &[(Look::Neon, 2.2), (Look::Retro, 0.6)]),
+    ("retrowave", &[(Look::Neon, 2.0)]),
+    ("vaporwave", &[(Look::Neon, 1.2), (Look::Chrome, 1.0)]),
+    ("r&b", &[(Look::Neon, 1.2), (Look::Dream, 0.8)]),
+    ("soul", &[(Look::Retro, 1.4), (Look::Editorial, 0.6)]),
+    ("funk", &[(Look::Retro, 2.0)]),
+    ("disco", &[(Look::Retro, 2.0), (Look::Chrome, 0.5)]),
+    ("motown", &[(Look::Retro, 1.8)]),
+    ("boogie", &[(Look::Retro, 1.4)]),
+    ("city pop", &[(Look::Retro, 1.4), (Look::Neon, 0.8)]),
+    ("punk", &[(Look::Zine, 2.2)]),
+    ("pop punk", &[(Look::Zine, 1.8), (Look::Poster, 0.6)]),
+    ("garage", &[(Look::Zine, 1.2)]),
+    ("grunge", &[(Look::Zine, 1.8), (Look::Film, 0.6)]),
+    ("indie", &[(Look::Zine, 0.8), (Look::Film, 0.8), (Look::Cover, 0.6)]),
+    ("alternative", &[(Look::Zine, 0.8), (Look::Film, 0.6)]),
+    ("shoegaze", &[(Look::Dream, 2.0)]),
+    ("dream pop", &[(Look::Dream, 2.2)]),
+    ("ambient", &[(Look::Dream, 1.8), (Look::Swiss, 0.6)]),
+    ("bedroom pop", &[(Look::Dream, 1.2), (Look::Film, 0.8)]),
+    ("chillwave", &[(Look::Dream, 1.2), (Look::Neon, 0.8)]),
+    ("lo-fi", &[(Look::Film, 1.6), (Look::Dream, 0.6)]),
+    ("lofi", &[(Look::Film, 1.6), (Look::Dream, 0.6)]),
+    ("folk", &[(Look::Film, 1.8), (Look::Editorial, 0.6)]),
+    ("acoustic", &[(Look::Film, 1.4)]),
+    ("singer-songwriter", &[(Look::Film, 1.4), (Look::Editorial, 0.8)]),
+    ("country", &[(Look::Film, 1.4), (Look::Retro, 0.8)]),
+    ("americana", &[(Look::Film, 1.6)]),
+    ("bluegrass", &[(Look::Film, 1.4)]),
+    ("jazz", &[(Look::Editorial, 1.8), (Look::Retro, 0.6)]),
+    ("classical", &[(Look::Editorial, 2.2)]),
+    ("opera", &[(Look::Editorial, 2.0)]),
+    ("soundtrack", &[(Look::Editorial, 1.2), (Look::Film, 1.0)]),
+    ("orchestral", &[(Look::Editorial, 1.6)]),
+    ("piano", &[(Look::Editorial, 1.0), (Look::Film, 0.6)]),
+    ("techno", &[(Look::Swiss, 2.0)]),
+    ("house", &[(Look::Swiss, 1.2), (Look::Retro, 0.6)]),
+    ("minimal", &[(Look::Swiss, 1.6)]),
+    ("idm", &[(Look::Swiss, 1.8)]),
+    ("electronic", &[(Look::Swiss, 1.0), (Look::Chrome, 0.6)]),
+    ("electronica", &[(Look::Swiss, 1.0), (Look::Dream, 0.6)]),
+    ("edm", &[(Look::Chrome, 1.0), (Look::Poster, 0.8)]),
+    ("trance", &[(Look::Neon, 1.0), (Look::Chrome, 0.8)]),
+    ("drum and bass", &[(Look::Street, 1.0), (Look::Swiss, 0.8)]),
+    ("dubstep", &[(Look::Street, 1.4), (Look::Chrome, 0.6)]),
+    ("dance pop", &[(Look::Poster, 1.2), (Look::Chrome, 0.8)]),
+    ("electropop", &[(Look::Chrome, 1.0), (Look::Poster, 0.8)]),
+    ("pop", &[(Look::Poster, 0.8), (Look::Cover, 0.8)]),
+    ("rock", &[(Look::Zine, 1.0), (Look::Poster, 0.6)]),
+    ("hard rock", &[(Look::Zine, 1.0), (Look::Street, 0.6)]),
+    ("classic rock", &[(Look::Retro, 1.0), (Look::Zine, 0.8)]),
+    ("blues", &[(Look::Film, 1.0), (Look::Editorial, 0.6)]),
+    ("reggae", &[(Look::Retro, 1.2)]),
+    ("latin", &[(Look::Retro, 1.0), (Look::Poster, 0.8)]),
+    ("reggaeton", &[(Look::Poster, 1.2), (Look::Street, 0.6)]),
+    ("afrobeats", &[(Look::Retro, 1.0), (Look::Poster, 1.0)]),
+    ("gospel", &[(Look::Editorial, 1.2), (Look::Gothic, 0.3)]),
+];
+
+fn genre_scores(genres: &[String]) -> HashMap<Look, f32> {
+    let mut scores: HashMap<Look, f32> = HashMap::new();
+    if genres.is_empty() {
+        return scores;
+    }
+    for genre in genres {
+        let g = format!(" {} ", genre.to_lowercase());
+        // Every key the genre names counts, but a key inside a longer one that matched does
+        // not: "emo rap" counts once, as emo rap; "indie folk" counts as indie and as folk.
+        let found: Vec<(&str, &[(Look, f32)])> = GENRES
+            .iter()
+            .filter(|(key, _)| g.contains(&format!(" {key} ")) || g.contains(&format!(" {key}")) && key.len() > 4)
+            .map(|(key, looks)| (*key, *looks))
+            .collect();
+        for (key, looks) in &found {
+            if found.iter().any(|(other, _)| other.len() > key.len() && other.contains(key)) {
+                continue;
+            }
+            for (look, w) in looks.iter() {
+                *scores.entry(*look).or_default() += w;
+            }
+        }
+    }
+    let n = genres.len() as f32;
+    for v in scores.values_mut() {
+        *v /= n.sqrt();
+    }
+    scores
+}
+
+fn choose_look(
+    input: &FilmInput,
+    lines: &[Line],
+    meanings: &[Meaning],
+    feel: &Feel,
+    cover: Option<(f32, f32)>,
+    rng: &mut Rng,
+) -> Look {
+    let mut score: HashMap<Look, f32> = Look::ALL.iter().map(|&l| (l, 0.3)).collect();
+    let mut add = |look: Look, w: f32| *score.entry(look).or_default() += w;
+
+    for (look, w) in genre_scores(input.genres) {
+        add(look, w * 1.6);
+    }
+
+    // The words: every idea leans toward some looks.
+    let mut leanings: HashMap<Look, f32> = HashMap::new();
+    let mut total = 0.0;
+    for m in meanings {
+        for (idea, _) in m.ideas.iter().flatten() {
+            let t = lexicon::treatment(*idea);
+            for (look, w) in t.looks {
+                *leanings.entry(*look).or_default() += w * t.weight;
+            }
+            total += t.weight;
+        }
+    }
+    let title = format!("{} {}", input.title, input.album);
+    for word in title.split_whitespace() {
+        if let Some((idea, _)) = lexicon::idea(word) {
+            let t = lexicon::treatment(idea);
+            for (look, w) in t.looks {
+                *leanings.entry(*look).or_default() += w * 3.0;
+            }
+            total += 3.0;
+        }
+    }
+    if total > 0.0 {
+        for (look, w) in leanings {
+            add(look, w / total.sqrt() * 0.9);
+        }
+    }
+
+    // The sound.
+    if feel.heard {
+        let e = feel.energy;
+        add(Look::Street, (e - 0.55).max(0.0) * 2.0 + feel.punch * 0.4);
+        add(Look::Poster, (e - 0.45).max(0.0) * 1.2);
+        add(Look::Chrome, (feel.bright - 0.55).max(0.0) * 1.5 + (feel.tempo - 135.0).max(0.0) / 60.0);
+        add(Look::Retro, if !feel.minor && (100.0..130.0).contains(&feel.tempo) { 0.5 } else { 0.0 });
+        add(Look::Dream, (0.45 - e).max(0.0) * 2.0);
+        add(Look::Film, (0.5 - e).max(0.0) * 1.2);
+        add(Look::Editorial, (0.35 - e).max(0.0) * 1.6);
+        if feel.minor {
+            add(Look::Gothic, 0.3 + (0.45 - feel.bright).max(0.0));
+            add(Look::Neon, 0.3);
+        }
+    }
+    // How fast it is sung: rap pages read best in a few looks.
+    let fast = lines.iter().filter(|l| l.pace() > 4.6).count() as f32 / lines.len().max(1) as f32;
+    add(Look::Street, fast * 0.8);
+    add(Look::Poster, fast * 0.4);
+
+    // The cover.
+    match cover {
+        Some((sat, luma)) => {
+            add(Look::Cover, sat * 1.6);
+            add(Look::Poster, sat * 0.6);
+            add(Look::Retro, sat * 0.4 * luma);
+            add(Look::Neon, (0.3 - luma).max(0.0) * 2.0);
+            add(Look::Gothic, (0.25 - luma).max(0.0) * 1.5 + (0.15 - sat).max(0.0) * 1.5);
+            add(Look::Swiss, (0.12 - sat).max(0.0) * 3.0);
+            add(Look::Editorial, (0.12 - sat).max(0.0) * 2.0 + (luma - 0.6).max(0.0));
+            add(Look::Zine, (luma - 0.6).max(0.0) * 1.5);
+        }
+        None => {
+            score.insert(Look::Cover, 0.0);
+        }
+    }
+
+    // A little chance, so a whole album does not look the same.
+    let mut options: Vec<(Look, f32)> = score.into_iter().collect();
+    options.sort_by(|a, b| b.1.total_cmp(&a.1).then((a.0 as u8).cmp(&(b.0 as u8))));
+    let top = options[0].1;
+    let close: Vec<(Look, f32)> = options
+        .into_iter()
+        .filter(|(_, s)| *s >= top * 0.82)
+        .map(|(l, s)| (l, s * s))
+        .collect();
+    rng.weighted(&close)
 }
 
 pub fn hsv(c: [f32; 3]) -> (f32, f32, f32) {
@@ -535,13 +913,12 @@ fn hue_distance(a: f32, b: f32) -> f32 {
     d.min(360.0 - d)
 }
 
-/// Colours from the cover: a vivid one, a contrasting one, a highlight.
-fn make_palette(cover: Option<&Cover>, style: Style, rng: &mut Rng) -> Palette {
+/// Colours from the cover, bent to the look: a vivid one, a contrasting one, a highlight.
+fn make_palette(cover: Option<&Cover>, look: Look, rng: &mut Rng) -> Palette {
     let mut candidates: Vec<([f32; 3], f32)> = Vec::new();
     let mut luma = 0.3;
     if let Some(cover) = cover {
         luma = cover.luma;
-        // Bins of hue, saturation and value, weighted toward vivid colours.
         let image = cover
             .mips
             .iter()
@@ -567,8 +944,7 @@ fn make_palette(cover: Option<&Cover>, style: Style, rng: &mut Rng) -> Palette {
             entry.1 += 1.0;
         }
         for (_, (sum, n)) in bins {
-            let c = [sum[0] / n, sum[1] / n, sum[2] / n];
-            candidates.push((c, n));
+            candidates.push(([sum[0] / n, sum[1] / n, sum[2] / n], n));
         }
     }
     let vivid = |c: &[f32; 3], n: f32| {
@@ -577,24 +953,35 @@ fn make_palette(cover: Option<&Cover>, style: Style, rng: &mut Rng) -> Palette {
     };
     candidates.sort_by(|a, b| {
         vivid(&b.0, b.1)
-            .partial_cmp(&vivid(&a.0, a.1))
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .total_cmp(&vivid(&a.0, a.1))
+            .then(a.0[0].total_cmp(&b.0[0]))
     });
 
-    // Loud defaults when the cover has no colour to give.
-    let fallback = [
-        [0.94, 0.48, 0.63],
-        [0.24, 0.33, 0.88],
-        [0.88, 0.19, 0.17],
-        [0.98, 0.84, 0.25],
-    ];
+    // Each look has colours of its own for covers with none to give.
+    let fallback: &[[f32; 3]] = match look {
+        Look::Gothic => &[[0.78, 0.06, 0.09], [0.6, 0.05, 0.1]],
+        Look::Neon => &[[1.0, 0.2, 0.6], [0.2, 0.9, 1.0]],
+        Look::Dream => &[[0.95, 0.62, 0.78], [0.62, 0.7, 1.0]],
+        Look::Swiss => &[[0.95, 0.24, 0.12], [0.1, 0.35, 0.95]],
+        Look::Chrome => &[[0.55, 0.4, 1.0], [1.0, 0.35, 0.8]],
+        Look::Retro => &[[0.98, 0.5, 0.15], [0.95, 0.75, 0.2]],
+        Look::Film => &[[0.85, 0.55, 0.3], [0.5, 0.62, 0.55]],
+        Look::Street => &[[0.92, 0.12, 0.12], [0.98, 0.84, 0.1]],
+        _ => &[[0.94, 0.48, 0.63], [0.24, 0.33, 0.88], [0.88, 0.19, 0.17]],
+    };
     let mut hot = candidates
         .iter()
         .map(|c| c.0)
         .find(|c| hsv(*c).1 > 0.28 && hsv(*c).2 > 0.25)
-        .unwrap_or(fallback[rng.below(3)]);
+        .unwrap_or(fallback[rng.below(fallback.len())]);
+    if look == Look::Gothic {
+        // Gothic keeps to blood and bone whatever the cover says, unless it is red already.
+        let (h, s, _) = hsv(hot);
+        if hue_distance(h, 0.0) > 30.0 || s < 0.4 {
+            hot = [0.8, 0.07, 0.1];
+        }
+    }
     let (hh, hs, hv) = hsv(hot);
-    // Push it to read well as a flat colour.
     hot = from_hsv(hh, hs.clamp(0.62, 0.95), hv.max(0.78));
     let cool = candidates
         .iter()
@@ -608,40 +995,47 @@ fn make_palette(cover: Option<&Cover>, style: Style, rng: &mut Rng) -> Palette {
             from_hsv(h, s.max(0.55), v.max(0.7))
         })
         .unwrap_or_else(|| from_hsv(hh + 165.0 + rng.range(-20.0, 20.0), 0.7, 0.85));
-    let pop = if hue_distance(hh, 52.0) > 40.0 {
-        from_hsv(52.0 + rng.range(-8.0, 6.0), 0.78, 1.0)
-    } else {
-        from_hsv(hh + 180.0, 0.5, 1.0)
+    let pop = match look {
+        Look::Neon | Look::Chrome => from_hsv(hh + 150.0, 0.65, 1.0),
+        Look::Gothic => [0.95, 0.93, 0.88],
+        _ if hue_distance(hh, 52.0) > 40.0 => from_hsv(52.0 + rng.range(-8.0, 6.0), 0.78, 1.0),
+        _ => from_hsv(hh + 180.0, 0.5, 1.0),
     };
+    let deep = from_hsv(hh, (hs + 0.1).min(0.9), 0.3);
     let darkest = candidates
         .iter()
         .map(|c| c.0)
-        .min_by(|a, b| {
-            hsv(*a)
-                .2
-                .partial_cmp(&hsv(*b).2)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
+        .min_by(|a, b| hsv(*a).2.total_cmp(&hsv(*b).2))
         .unwrap_or([0.04, 0.04, 0.05]);
-    let (bg, ink, paper) = match style {
-        Style::Zine => ([0.93, 0.9, 0.84], [0.07, 0.07, 0.08], [0.98, 0.96, 0.9]),
-        Style::TypeOnly => ([0.035, 0.035, 0.04], [0.97, 0.96, 0.94], [0.97, 0.96, 0.94]),
-        Style::NeonNight => {
-            let (h, s, _) = hsv(darkest);
-            (
-                from_hsv(h, (s * 0.6).min(0.5), 0.07),
-                [0.97, 0.96, 0.95],
-                [0.97, 0.95, 0.9],
-            )
+    let (dh, ds, _) = hsv(darkest);
+    let (bg, ink, paper) = match look {
+        Look::Zine => ([0.93, 0.9, 0.84], [0.07, 0.07, 0.08], [0.98, 0.96, 0.9]),
+        Look::Editorial => ([0.95, 0.93, 0.89], [0.08, 0.08, 0.09], [0.99, 0.98, 0.96]),
+        Look::Swiss => ([0.94, 0.94, 0.92], [0.06, 0.06, 0.07], [0.99, 0.99, 0.98]),
+        Look::Gothic => ([0.03, 0.025, 0.03], [0.93, 0.91, 0.86], [0.93, 0.91, 0.86]),
+        Look::Poster | Look::Street => {
+            ([0.035, 0.035, 0.04], [0.97, 0.96, 0.94], [0.97, 0.96, 0.94])
         }
-        Style::CoverWorld => {
-            let (h, s, _) = hsv(darkest);
-            (
-                from_hsv(h, s.min(0.6), 0.1),
-                [0.98, 0.97, 0.95],
-                [0.97, 0.95, 0.88],
-            )
-        }
+        Look::Dream => (
+            from_hsv(dh, (ds * 0.5).min(0.35), 0.16),
+            [0.98, 0.97, 0.98],
+            [0.98, 0.95, 0.96],
+        ),
+        Look::Retro => (
+            from_hsv(hh + 20.0, 0.45, 0.16),
+            [0.99, 0.95, 0.86],
+            [0.99, 0.93, 0.8],
+        ),
+        Look::Film => (
+            from_hsv(dh, ds.min(0.3), 0.08),
+            [0.96, 0.93, 0.86],
+            [0.95, 0.92, 0.84],
+        ),
+        _ => (
+            from_hsv(dh, ds.min(0.6), 0.08),
+            [0.98, 0.97, 0.95],
+            [0.97, 0.95, 0.88],
+        ),
     };
     Palette {
         bg,
@@ -650,340 +1044,1401 @@ fn make_palette(cover: Option<&Cover>, style: Style, rng: &mut Rng) -> Palette {
         hot,
         cool,
         pop,
+        deep,
         luma,
     }
 }
 
-fn faces_for(style: Style) -> Faces {
-    match style {
-        Style::CoverWorld => Faces {
-            display: Face::Anton,
-            label: Face::ArchivoBlack,
-            script: Face::Pacifico,
-            serif: Face::DmSerifItalic,
-            mono: Face::SpaceMono,
+fn faces_for(look: Look, rng: &mut Rng) -> Faces {
+    use Face::*;
+    let pick = |rng: &mut Rng, options: &[Face]| options[rng.below(options.len())];
+    match look {
+        Look::Poster => Faces {
+            display: pick(rng, &[Anton, ArchivoBlack, Anton]),
+            label: ArchivoBlack,
+            script: Pacifico,
+            serif: Abril,
+            mono: SpaceMono,
+            shout: Bangers,
         },
-        Style::TypeOnly => Faces {
-            display: Face::Poppins,
-            label: Face::RubikMono,
-            script: Face::Sacramento,
-            serif: Face::DmSerif,
-            mono: Face::SpaceMono,
+        Look::Neon => Faces {
+            display: BarlowCondensed,
+            label: Anton,
+            script: Sacramento,
+            serif: DmSerifItalic,
+            mono: SpaceMono,
+            shout: Monoton,
         },
-        Style::NeonNight => Faces {
-            display: Face::BarlowCondensed,
-            label: Face::Anton,
-            script: Face::Sacramento,
-            serif: Face::DmSerifItalic,
-            mono: Face::SpaceMono,
+        Look::Zine => Faces {
+            display: pick(rng, &[Anton, ArchivoBlack]),
+            label: SpecialElite,
+            script: PermanentMarker,
+            serif: YoungSerif,
+            mono: SpecialElite,
+            shout: PermanentMarker,
         },
-        Style::Zine => Faces {
-            display: Face::Anton,
-            label: Face::PermanentMarker,
-            script: Face::PermanentMarker,
-            serif: Face::YoungSerif,
-            mono: Face::SpaceMono,
+        Look::Gothic => Faces {
+            display: pick(rng, &[Pirata, Anton]),
+            label: Anton,
+            script: Fraktur,
+            serif: Cinzel,
+            mono: SpecialElite,
+            shout: RubikWet,
+        },
+        Look::Dream => Faces {
+            display: pick(rng, &[Playfair, DmSerifItalic]),
+            label: DmSerif,
+            script: Sacramento,
+            serif: DmSerifItalic,
+            mono: SpaceMono,
+            shout: Playfair,
+        },
+        Look::Swiss => Faces {
+            display: pick(rng, &[Inter, Syne]),
+            label: RubikMono,
+            script: Syne,
+            serif: DmSerif,
+            mono: SpaceMono,
+            shout: Unbounded,
+        },
+        Look::Chrome => Faces {
+            display: pick(rng, &[Unbounded, RubikMono]),
+            label: RubikMono,
+            script: Pacifico,
+            serif: Playfair,
+            mono: Vt323,
+            shout: RubikGlitch,
+        },
+        Look::Retro => Faces {
+            display: Shrikhand,
+            label: Poppins,
+            script: Pacifico,
+            serif: DmSerifItalic,
+            mono: SpaceMono,
+            shout: Shrikhand,
+        },
+        Look::Film => Faces {
+            display: pick(rng, &[DmSerif, YoungSerif]),
+            label: SpecialElite,
+            script: Caveat,
+            serif: YoungSerif,
+            mono: SpecialElite,
+            shout: Abril,
+        },
+        Look::Street => Faces {
+            display: pick(rng, &[Anton, Anton, Unbounded]),
+            label: ArchivoBlack,
+            script: PermanentMarker,
+            serif: Abril,
+            mono: SpaceMono,
+            shout: RubikGlitch,
+        },
+        Look::Cover => Faces {
+            display: Anton,
+            label: ArchivoBlack,
+            script: Pacifico,
+            serif: DmSerifItalic,
+            mono: SpaceMono,
+            shout: Bangers,
+        },
+        Look::Editorial => Faces {
+            display: Playfair,
+            label: DmSerif,
+            script: Sacramento,
+            serif: YoungSerif,
+            mono: SpaceMono,
+            shout: Abril,
         },
     }
 }
 
-fn choose_kind(words: &[Word], style: Style, chorus: bool, recent: &[Kind], rng: &mut Rng) -> Kind {
-    let n = words.len();
-    let chars: usize = words.iter().map(|w| w.text.chars().count()).sum();
-    let mut options: Vec<(Kind, f32)> = match n {
-        0..=2 => vec![(Kind::Giant, 3.0), (Kind::Burst, 1.6), (Kind::Echo, 1.6)],
-        3..=5 => vec![
-            (Kind::Labels, 2.2),
-            (Kind::Scatter, 1.8),
-            (Kind::Echo, 1.4),
-            (Kind::Giant, if chorus { 1.8 } else { 0.9 }),
-            (Kind::Arc, if chars <= 22 { 1.3 } else { 0.0 }),
-            (Kind::Neon, 1.0),
-            (Kind::Blocks, if chorus { 1.6 } else { 0.5 }),
-            (Kind::Burst, if chorus { 1.0 } else { 0.3 }),
-            (Kind::Stack, 0.8),
-        ],
-        6..=9 => vec![
-            (Kind::Stack, 2.2),
-            (Kind::Labels, 1.4),
-            (Kind::Typewriter, if chorus { 0.4 } else { 1.4 }),
-            (Kind::Tile, if chorus { 2.0 } else { 0.3 }),
-            (Kind::Scatter, 1.0),
-            (Kind::Giant, if chorus { 1.0 } else { 0.4 }),
-            (Kind::Neon, 0.6),
-        ],
-        _ => vec![
-            (Kind::Stack, 2.4),
-            (Kind::Typewriter, 1.6),
-            (Kind::Tile, if chorus { 1.0 } else { 0.0 }),
-        ],
+/// The typeface a voice speaks in under a look.
+fn voice_face(voice: Voice, look: Look, faces: &Faces) -> Face {
+    match voice {
+        Voice::Gothic => match look {
+            Look::Editorial | Look::Dream => Face::Cinzel,
+            Look::Gothic => Face::Fraktur,
+            _ => Face::Pirata,
+        },
+        Voice::Script => faces.script,
+        Voice::Mono => faces.mono,
+        Voice::Shout => faces.shout,
+        Voice::Glitch => Face::RubikGlitch,
+        Voice::Drip => Face::RubikWet,
+        Voice::Screen => Face::Vt323,
+    }
+}
+
+/// Backdrops a look uses for verses and for choruses, with weights.
+fn backs_for(look: Look, chorus: bool) -> &'static [(Back, f32)] {
+    use Back::*;
+    match (look, chorus) {
+        (Look::Poster, false) => &[(Solid, 2.0), (Split, 1.2), (Image, 0.8), (Halftone, 0.8), (Stripes, 0.6)],
+        (Look::Poster, true) => &[(Solid, 1.0), (Halftone, 1.2), (Rays, 1.0), (Split, 1.0), (Stripes, 0.8)],
+        (Look::Neon, false) => &[(Blur, 2.0), (Smoke, 1.0), (Stars, 0.8), (Grid, 0.6)],
+        (Look::Neon, true) => &[(Blur, 1.0), (Tunnel, 1.0), (Stars, 0.6), (Screen, 0.6), (Grid, 0.8)],
+        (Look::Zine, false) => &[(Paper, 2.0), (Xerox, 1.4), (Halftone, 1.0), (Collage, 0.8)],
+        (Look::Zine, true) => &[(Halftone, 1.4), (Xerox, 1.0), (Collage, 1.0), (Paper, 0.8)],
+        (Look::Gothic, false) => &[(Xerox, 1.4), (Smoke, 1.4), (Blur, 1.0), (Solid, 0.6)],
+        (Look::Gothic, true) => &[(Xerox, 1.0), (Smoke, 1.0), (Screen, 0.8), (Duotone, 1.0)],
+        (Look::Dream, false) => &[(Aura, 2.0), (Blur, 1.4), (Image, 0.6), (Stars, 0.5)],
+        (Look::Dream, true) => &[(Aura, 1.4), (Image, 1.0), (Duotone, 0.8), (Rays, 0.4)],
+        (Look::Swiss, false) => &[(Solid, 1.6), (Grid, 1.6), (Split, 0.6), (Duotone, 0.6)],
+        (Look::Swiss, true) => &[(Solid, 1.0), (Grid, 1.0), (Stripes, 1.0), (Checker, 0.5)],
+        (Look::Chrome, false) => &[(Aura, 1.0), (Tunnel, 0.8), (Stars, 1.0), (Blur, 0.8), (Checker, 0.5)],
+        (Look::Chrome, true) => &[(Tunnel, 1.2), (Rays, 1.0), (Stars, 0.8), (Duotone, 0.8)],
+        (Look::Retro, false) => &[(Rays, 1.2), (Stripes, 1.2), (Duotone, 1.0), (Poster, 0.8), (Solid, 0.6)],
+        (Look::Retro, true) => &[(Rays, 1.6), (Stripes, 1.0), (Checker, 0.8), (Poster, 1.0)],
+        (Look::Film, false) => &[(Image, 1.6), (Blur, 1.0), (Duotone, 0.8), (Collage, 0.6)],
+        (Look::Film, true) => &[(Image, 1.0), (Poster, 0.6), (Halftone, 0.6), (Blur, 0.8)],
+        (Look::Street, false) => &[(Xerox, 1.0), (Blur, 1.0), (Solid, 0.8), (Screen, 0.8), (Smoke, 0.8)],
+        (Look::Street, true) => &[(Halftone, 1.0), (Duotone, 1.0), (Tunnel, 0.8), (Screen, 1.0), (Solid, 0.8)],
+        (Look::Cover, false) => &[(Image, 2.0), (Duotone, 1.0), (Split, 1.0), (Blur, 0.6)],
+        (Look::Cover, true) => &[(Halftone, 1.4), (Split, 1.0), (Duotone, 1.0), (Poster, 1.0), (Rays, 0.6)],
+        (Look::Editorial, false) => &[(Solid, 1.6), (Paper, 1.0), (Image, 0.8), (Duotone, 0.6)],
+        (Look::Editorial, true) => &[(Solid, 1.0), (Duotone, 1.0), (Image, 0.6)],
+    }
+}
+
+/// How a look feels about each layout: above 1 it likes it, below 1 it avoids it.
+fn layout_bias(look: Look, layout: Layout) -> f32 {
+    use Layout::*;
+    let (likes, avoids): (&[Layout], &[Layout]) = match look {
+        Look::Poster => (&[Labels, Blocks, Giant, Split, Burst, Stack, Cutout], &[Typewriter, Neon]),
+        Look::Neon => (&[Neon, Echo, Giant, Stack, Marquee], &[Labels, Ransom, Blocks, Grid]),
+        Look::Zine => (&[Ransom, Scatter, Labels, Typewriter, Stack], &[Neon, Arc]),
+        Look::Gothic => (&[Stack, Echo, Giant, Typewriter, Cutout, Neon], &[Labels, Bubbles, Burst, Blocks]),
+        Look::Dream => (&[Neon, Echo, Stack, Typewriter, Arc], &[Blocks, Burst, Ransom, Labels, Grid]),
+        Look::Swiss => (&[Grid, Stack, Marquee, Split, Giant], &[Scatter, Ransom, Neon, Burst]),
+        Look::Chrome => (&[Giant, Echo, Arc, Burst, Tile, Labels], &[Typewriter, Ransom]),
+        Look::Retro => (&[Arc, Labels, Blocks, Burst, Tile, Stack], &[Typewriter, Grid]),
+        Look::Film => (&[Typewriter, Stack, Poster, Marquee, Echo], &[Burst, Blocks, Ransom, Labels]),
+        Look::Street => (&[Giant, Blocks, Split, Burst, Scatter, Tile], &[Neon, Typewriter, Arc]),
+        Look::Cover => (&[Labels, Giant, Scatter, Echo, Burst, Cutout, Poster], &[Grid]),
+        Look::Editorial => (&[Stack, Typewriter, Marquee, Split, Cutout], &[Burst, Scatter, Labels, Ransom]),
     };
-    for (kind, weight) in options.iter_mut() {
-        let favoured = match style {
-            Style::CoverWorld => matches!(
-                kind,
-                Kind::Labels | Kind::Giant | Kind::Scatter | Kind::Echo | Kind::Burst
-            ),
-            Style::TypeOnly => matches!(
-                kind,
-                Kind::Labels | Kind::Tile | Kind::Arc | Kind::Blocks | Kind::Giant
-            ),
-            Style::NeonNight => matches!(kind, Kind::Neon | Kind::Giant | Kind::Echo | Kind::Stack),
-            Style::Zine => matches!(
-                kind,
-                Kind::Scatter | Kind::Typewriter | Kind::Labels | Kind::Stack
-            ),
-        };
-        if favoured {
-            *weight *= 1.8;
-        }
-        // Variety: the last few looks are less likely.
-        if let Some(pos) = recent.iter().rev().position(|k| k == kind) {
-            *weight *= [0.08, 0.35, 0.7][pos.min(2)];
-        }
-    }
-    rng.weighted(&options)
-}
-
-fn choose_back(style: Style, kind: Kind, chorus: bool, rng: &mut Rng) -> Back {
-    if kind == Kind::Neon {
-        return Back::Night;
-    }
-    let options: Vec<(Back, f32)> = match style {
-        Style::CoverWorld => {
-            if chorus {
-                vec![
-                    (Back::Halftone, 1.5),
-                    (Back::Split, 1.0),
-                    (Back::Solid, 0.8),
-                    (Back::Duotone, 1.2),
-                ]
-            } else {
-                vec![(Back::Cover, 2.0), (Back::Duotone, 1.2), (Back::Solid, 0.5)]
-            }
-        }
-        Style::TypeOnly => {
-            if chorus {
-                vec![
-                    (Back::Solid, 1.6),
-                    (Back::Split, 1.0),
-                    (Back::Halftone, 0.4),
-                ]
-            } else {
-                vec![(Back::Solid, 3.0), (Back::Split, 0.4)]
-            }
-        }
-        Style::NeonNight => {
-            if chorus {
-                vec![
-                    (Back::Night, 1.0),
-                    (Back::Duotone, 1.0),
-                    (Back::Halftone, 0.6),
-                    (Back::Split, 0.4),
-                ]
-            } else {
-                vec![(Back::Night, 2.0), (Back::Cover, 0.9), (Back::Solid, 0.5)]
-            }
-        }
-        Style::Zine => {
-            if chorus {
-                vec![
-                    (Back::Halftone, 1.4),
-                    (Back::Paper, 1.0),
-                    (Back::Split, 0.6),
-                ]
-            } else {
-                vec![(Back::Paper, 2.4), (Back::Halftone, 0.6)]
-            }
-        }
-    };
-    rng.weighted(&options)
-}
-
-fn face_for(kind: Kind, faces: &Faces, words: &[Word], style: Style, rng: &mut Rng) -> Face {
-    let gothic = words
-        .iter()
-        .any(|w| w.emphasis && BLACKLETTER_WORDS.contains(&clean_word(&w.text).as_str()));
-    if gothic
-        && matches!(style, Style::Zine | Style::NeonNight | Style::CoverWorld)
-        && rng.chance(0.7)
-    {
-        return Face::Fraktur;
-    }
-    match kind {
-        Kind::Giant | Kind::Echo | Kind::Burst | Kind::Blocks | Kind::Tile | Kind::Title => {
-            faces.display
-        }
-        Kind::Labels | Kind::Arc => faces.label,
-        Kind::Neon => faces.script,
-        Kind::Typewriter => faces.mono,
-        Kind::Scatter => {
-            if rng.chance(0.5) {
-                faces.label
-            } else {
-                faces.display
-            }
-        }
-        Kind::Stack => {
-            if rng.chance(0.6) {
-                faces.display
-            } else {
-                faces.serif
-            }
-        }
-        Kind::Interlude => faces.display,
-    }
-}
-
-fn slots_for(style: Style, back: Back, chorus: bool, rng: &mut Rng) -> (Slot, Slot) {
-    let light_back = matches!(back, Back::Paper);
-    // Paper is light in every style; only the Zine's own ink is dark already.
-    let ink = if light_back && !matches!(style, Style::Zine) {
-        Slot::Bg
+    if likes.contains(&layout) {
+        1.8
+    } else if avoids.contains(&layout) {
+        0.3
     } else {
-        Slot::Ink
-    };
-    let accent = match style {
-        Style::TypeOnly => *[Slot::Hot, Slot::Cool, Slot::Pop]
-            .get(rng.below(3))
-            .unwrap_or(&Slot::Hot),
-        Style::NeonNight => {
-            if rng.chance(0.5) {
-                Slot::Hot
-            } else {
-                Slot::Cool
-            }
-        }
-        _ => {
-            if chorus && rng.chance(0.4) {
-                Slot::Pop
-            } else if rng.chance(0.6) {
-                Slot::Hot
-            } else {
-                Slot::Cool
-            }
-        }
-    };
-    (ink, accent)
-}
-
-fn title_shot(
-    input: &FilmInput,
-    start: f32,
-    end: f32,
-    style: Style,
-    faces: &Faces,
-    rng: &mut Rng,
-) -> Shot {
-    let words: Vec<Word> = input
-        .title
-        .split_whitespace()
-        .enumerate()
-        .map(|(i, w)| Word {
-            text: w.to_string(),
-            at: start + 0.35 + i as f32 * 0.18,
-            emphasis: i == 0,
-        })
-        .collect();
-    Shot {
-        start,
-        end,
-        kind: Kind::Title,
-        words,
-        seed: rng.next_u64() as u32,
-        energy: 0.35,
-        chorus: false,
-        back: match style {
-            Style::CoverWorld => Back::Cover,
-            Style::NeonNight => Back::Night,
-            Style::Zine => Back::Paper,
-            Style::TypeOnly => Back::Solid,
-        },
-        enter: Enter::Cut,
-        face: faces.display,
-        ink: Slot::Ink,
-        accent: Slot::Hot,
+        1.0
     }
 }
 
-fn interlude(start: f32, end: f32, style: Style, _palette: &Palette, rng: &mut Rng) -> Shot {
-    Shot {
-        start,
-        end,
-        kind: Kind::Interlude,
-        words: Vec::new(),
-        seed: rng.next_u64() as u32,
-        energy: 0.3,
-        chorus: false,
-        back: match style {
-            Style::CoverWorld => Back::Cover,
-            Style::NeonNight => Back::Night,
-            Style::Zine => Back::Halftone,
-            Style::TypeOnly => Back::Solid,
-        },
-        enter: Enter::Cut,
-        face: Face::Anton,
-        ink: Slot::Ink,
-        accent: Slot::Pop,
-    }
+struct Director {
+    look: Look,
+    faces: Faces,
+    rng: Rng,
+    has_cover: bool,
+    pictures: usize,
+    scenes: Vec<Scene>,
+    shots: Vec<Shot>,
+    /// A line's design, by its words.
+    designs: HashMap<String, Design>,
+    /// A chorus's scene, by its group.
+    chorus_scenes: HashMap<usize, Scene>,
+    recent: Vec<Layout>,
+    next_picture: usize,
+    title_words: Vec<String>,
+    /// The last line laid out ended on a held, stretched word.
+    held_last: bool,
 }
 
-/// Without timed lyrics: the title, artist and album take turns over the song.
-fn fill_without_lyrics(
-    shots: &mut Vec<Shot>,
-    input: &FilmInput,
-    from: f32,
-    duration: f32,
-    style: Style,
-    faces: &Faces,
-    rng: &mut Rng,
-) {
-    let names = [input.title, input.artist, input.album, input.title];
-    let kinds = [
-        Kind::Giant,
-        Kind::Labels,
-        Kind::Arc,
-        Kind::Echo,
-        Kind::Burst,
-        Kind::Stack,
-    ];
-    let mut t = from;
-    let mut i = 0;
-    while t < duration - 1.0 {
-        let span = rng.range(7.0, 11.0).min(duration - t);
-        let text = names[i % names.len()];
-        let words: Vec<Word> = text
-            .split_whitespace()
-            .enumerate()
-            .map(|(k, w)| Word {
-                text: w.to_string(),
-                at: t + 0.3 + k as f32 * 0.4,
-                emphasis: k == 0,
-            })
-            .collect();
-        if words.is_empty() {
-            break;
+impl Director {
+    fn plan(
+        &mut self,
+        input: &FilmInput,
+        lines: &[Line],
+        meanings: &[Meaning],
+        sections: &[Section],
+        music: &Music,
+        duration: f32,
+    ) {
+        let first = lines.first().map_or(duration, |l| l.start);
+
+        // Before the first line: the title, then the world waiting.
+        if lines.is_empty() {
+            let scene = self.scene_for(Role::Intro, 0.0, duration, 0.4, None, &[], None);
+            self.scenes.push(scene);
+            let end = duration.min(12.0);
+            self.title(input, 0.0, end);
+            self.without_lyrics(input, end, duration);
+            return;
         }
-        let kind = kinds[rng.below(kinds.len())];
-        let back = choose_back(style, kind, i % 3 == 2, rng);
-        let face = face_for(kind, faces, &words, style, rng);
-        let (ink, accent) = slots_for(style, back, false, rng);
-        shots.push(Shot {
-            start: t,
-            end: t + span,
-            kind,
-            words,
-            seed: rng.next_u64() as u32,
-            energy: 0.45,
-            chorus: i % 3 == 2,
+        if first > 1.0 {
+            let scene = self.scene_for(Role::Intro, 0.0, first, 0.35, None, &[], None);
+            self.scenes.push(scene);
+            if first > 2.0 {
+                let title_end = if first > 16.0 { 9.0 } else { first };
+                self.title(input, 0.0, title_end);
+                if title_end < first {
+                    self.interlude(title_end, first, 0.3);
+                }
+            }
+        }
+
+        for (k, section) in sections.iter().enumerate() {
+            // A long pause before the section is a break of its own.
+            let previous_end = if k == 0 {
+                first
+            } else {
+                lines[sections[k - 1].lines.end - 1].end()
+            };
+            if section.start - previous_end > 6.0 {
+                let scene =
+                    self.scene_for(Role::Break, previous_end, section.start, 0.35, None, &[], None);
+                self.scenes.push(scene);
+                self.interlude(previous_end, section.start, 0.35);
+            }
+            let section_meanings = &meanings[section.lines.clone()];
+            let main = dominant(section_meanings);
+            let scene = self.scene_for(
+                section.role,
+                section.start,
+                section.end,
+                section.energy,
+                section.group,
+                section_meanings,
+                main,
+            );
+            self.scenes.push(scene);
+            self.section_shots(section, lines, meanings, music);
+        }
+
+        // After the last line.
+        let last_end = lines.last().map_or(0.0, |l| l.end());
+        if duration - last_end > 3.5 {
+            let scene = self.scene_for(Role::Outro, last_end, duration, 0.3, None, &[], None);
+            self.scenes.push(scene);
+            let credits = (duration - last_end).min(10.0);
+            if duration - last_end > 14.0 {
+                self.interlude(last_end, duration - credits, 0.3);
+            }
+            self.outro(input, duration - credits, duration);
+        }
+    }
+
+    /// A pause of more than a few seconds between sung lines becomes an interlude rather than
+    /// the last line left standing.
+    fn fill_pauses(&mut self, music: &Music) {
+        self.shots.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut pauses = Vec::new();
+        for pair in self.shots.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if b.start - a.end >= 3.5 && !matches!(a.layout, Layout::Interlude | Layout::Title) {
+                pauses.push((a.end, b.start));
+            }
+        }
+        for (start, end) in pauses {
+            let energy = music.energy_at((start + end) * 0.5).clamp(0.2, 0.6);
+            self.interlude(start, end, energy);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene_for(
+        &mut self,
+        role: Role,
+        start: f32,
+        end: f32,
+        energy: f32,
+        group: Option<usize>,
+        meanings: &[Meaning],
+        main: Option<(Idea, f32)>,
+    ) -> Scene {
+        // A chorus that comes back comes back as it was, a little louder.
+        if let (Role::Chorus, Some(g)) = (role, group) {
+            if let Some(scene) = self.chorus_scenes.get_mut(&g) {
+                scene.repeat = scene.repeat.saturating_add(1);
+                let mut again = scene.clone();
+                again.start = start;
+                again.end = end;
+                again.energy = (energy + 0.05 * again.repeat as f32).min(1.0);
+                return again;
+            }
+        }
+        let look = self.look;
+        let chorus = role == Role::Chorus;
+        let mut options: Vec<(Back, f32)> = backs_for(look, chorus).to_vec();
+        if matches!(role, Role::Break | Role::Intro | Role::Outro) {
+            options.extend_from_slice(&[(Back::Tunnel, 0.5), (Back::Collage, 0.5)]);
+        }
+        // What the section is about can call for its own world.
+        if let Some((idea, weight)) = main {
+            if let Some(back) = lexicon::treatment(idea).back {
+                options.push((back, 1.2 * weight.min(2.0)));
+            }
+        }
+        let has_picture = self.has_cover || self.pictures > 0;
+        options.retain(|(b, _)| has_picture || !b.pictured());
+        if options.is_empty() {
+            options.push((Back::Solid, 1.0));
+        }
+        // Avoid repeating the scene just before.
+        if let Some(prev) = self.scenes.last() {
+            for (b, w) in options.iter_mut() {
+                if *b == prev.back {
+                    *w *= 0.25;
+                }
+            }
+        }
+        let back = self.rng.weighted(&options);
+        let picture = if back.pictured() && self.pictures > 0 {
+            let photo_looks = matches!(
+                look,
+                Look::Poster | Look::Street | Look::Gothic | Look::Film | Look::Zine | Look::Neon
+            );
+            let use_photo = match role {
+                Role::Verse | Role::Bridge => photo_looks && self.rng.chance(0.55),
+                Role::Break | Role::Outro => self.rng.chance(0.6),
+                _ => photo_looks && self.rng.chance(0.25),
+            };
+            if use_photo || !self.has_cover {
+                self.next_picture = self.next_picture % self.pictures + 1;
+                self.next_picture as u8
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let tone = match (role, look) {
+            (Role::Chorus, Look::Poster | Look::Street | Look::Swiss) => {
+                self.rng.weighted(&[(Tone::Hot, 1.4), (Tone::Base, 1.0), (Tone::Deep, 0.6)])
+            }
+            (Role::Chorus, Look::Zine | Look::Editorial) => {
+                self.rng.weighted(&[(Tone::Inverse, 1.0), (Tone::Base, 1.0), (Tone::Hot, 0.6)])
+            }
+            (Role::Chorus, Look::Gothic) => {
+                self.rng.weighted(&[(Tone::Deep, 1.0), (Tone::Mono, 1.0), (Tone::Base, 0.6)])
+            }
+            (Role::Chorus, _) => {
+                self.rng.weighted(&[(Tone::Base, 1.0), (Tone::Deep, 0.7), (Tone::Cool, 0.5)])
+            }
+            (Role::Bridge, _) => {
+                self.rng.weighted(&[(Tone::Mono, 1.0), (Tone::Cool, 0.8), (Tone::Inverse, 0.6)])
+            }
+            _ => Tone::Base,
+        };
+        // Particles: what the words call for, else what the look likes.
+        let mut particles = Particles::None;
+        let mut motif = None;
+        if let Some((idea, weight)) = main {
+            let t = lexicon::treatment(idea);
+            if weight >= 0.9 && t.particles != Particles::None {
+                particles = t.particles;
+            }
+            if weight >= 0.8 {
+                motif = meanings.iter().rev().find_map(|m| match m.main {
+                    Some((i, _)) if i == idea => m.icon,
+                    _ => None,
+                });
+                motif = motif.or_else(|| t.icons.first().copied());
+            }
+        }
+        if particles == Particles::None {
+            particles = match (look, role) {
+                (Look::Gothic, _) => Particles::Ash,
+                (Look::Dream, _) | (Look::Film, _) | (Look::Neon, _) => Particles::Dust,
+                (Look::Chrome, Role::Chorus) => Particles::Sparkles,
+                (Look::Retro, Role::Chorus) | (Look::Poster, Role::Chorus) => Particles::Confetti,
+                (Look::Street, Role::Chorus) => Particles::Embers,
+                _ => Particles::None,
+            };
+        }
+        if particles == Particles::Icons && motif.is_none() {
+            particles = Particles::Sparkles;
+        }
+        let enter = match role {
+            Role::Intro => Transition::Cut,
+            Role::Chorus => self.rng.weighted(match look {
+                Look::Gothic | Look::Street => &[(Transition::Glitch, 1.4), (Transition::Flash, 1.0), (Transition::Zoom, 0.6)],
+                Look::Swiss => &[(Transition::Blinds, 1.2), (Transition::Push, 1.0), (Transition::Wipe, 0.6)],
+                Look::Retro => &[(Transition::Iris, 1.2), (Transition::Wipe, 1.0), (Transition::Blinds, 0.6)],
+                Look::Zine => &[(Transition::Dots, 1.2), (Transition::Wipe, 1.0), (Transition::Push, 0.6)],
+                Look::Dream | Look::Editorial => &[(Transition::Dots, 1.0), (Transition::Iris, 1.0)],
+                Look::Film => &[(Transition::Flash, 1.0), (Transition::Cut, 1.0)],
+                _ => &[(Transition::Wipe, 1.0), (Transition::Flash, 1.0), (Transition::Zoom, 0.8), (Transition::Iris, 0.5)],
+            }),
+            _ => self.rng.weighted(match look {
+                Look::Swiss => &[(Transition::Push, 1.0), (Transition::Blinds, 0.8), (Transition::Cut, 0.6)],
+                Look::Dream | Look::Editorial | Look::Film => &[(Transition::Dots, 0.8), (Transition::Cut, 1.0)],
+                Look::Gothic | Look::Street => &[(Transition::Glitch, 1.0), (Transition::Cut, 1.0)],
+                _ => &[(Transition::Cut, 1.0), (Transition::Push, 0.6), (Transition::Wipe, 0.6), (Transition::Dots, 0.5)],
+            }),
+        };
+        let scene = Scene {
+            start,
+            end,
+            role,
             back,
-            enter: if i % 2 == 0 { Enter::Zoom } else { Enter::Wipe },
+            picture,
+            tone,
+            particles,
+            motif,
+            energy,
+            seed: self.rng.next_u64() as u32,
+            enter,
+            repeat: 0,
+        };
+        if let (Role::Chorus, Some(g)) = (role, group) {
+            self.chorus_scenes.insert(g, scene.clone());
+        }
+        scene
+    }
+
+    fn section_shots(&mut self, section: &Section, lines: &[Line], meanings: &[Meaning], music: &Music) {
+        // Each section starts fresh, so a chorus comes out the same every time.
+        self.held_last = false;
+        let range = section.lines.clone();
+        let section_lines = &lines[range.clone()];
+        let mut paces: Vec<f32> = section_lines.iter().map(|l| l.pace()).collect();
+        paces.sort_by(f32::total_cmp);
+        let median = paces[paces.len() / 2];
+        let wordy = section_lines.iter().map(|l| l.words.len()).sum::<usize>() as f32
+            / section_lines.len() as f32;
+        // Fast and wordy: pages that build up rather than a new look every line.
+        let paged = median >= 4.6 || (wordy >= 9.0 && median >= 3.8);
+        if paged {
+            self.pages(section, lines, meanings, music);
+            return;
+        }
+        let mut i = range.start;
+        while i < range.end {
+            let j = short_run(lines, i, range.end);
+            if j - i >= 2 {
+                self.group_shot(section, lines, meanings, music, i..j);
+            } else {
+                self.line_shot(section, i, &lines[i], &meanings[i], music, false);
+            }
+            i = j;
+        }
+    }
+
+    /// Short lines sung in quick succession, shown together one under another, each coming in
+    /// as it is sung: a hook keeps one screen instead of flashing past a word at a time, and
+    /// keeps the same screen each time it comes back.
+    fn group_shot(
+        &mut self,
+        section: &Section,
+        lines: &[Line],
+        meanings: &[Meaning],
+        music: &Music,
+        range: std::ops::Range<usize>,
+    ) {
+        let chorus = section.role == Role::Chorus;
+        let group = &lines[range.clone()];
+        let key = group.iter().map(|l| l.key.as_str()).collect::<Vec<_>>().join("/");
+        let shout = meanings[range.clone()].iter().any(|m| m.shout);
+        let energy = (section.energy + if shout { 0.15 } else { 0.0 }).min(1.0);
+        let design = match self.designs.get_mut(&key) {
+            Some(design) => {
+                design.times = design.times.saturating_add(1);
+                design.clone()
+            }
+            None => {
+                let short = group.iter().all(|l| l.words.len() <= 2);
+                let design = self.group_design(chorus, energy, short, &meanings[range.clone()]);
+                self.designs.insert(key, design.clone());
+                design
+            }
+        };
+        let mut words = Vec::new();
+        let mut breaks = Vec::new();
+        for k in range.clone() {
+            if k > range.start {
+                breaks.push(words.len() as u16);
+            }
+            words.extend(self.words_of(&lines[k], &meanings[k], music, design.layout));
+        }
+        let enter = if range.start == section.lines.start {
+            Enter::Cut
+        } else {
+            design.enter
+        };
+        self.recent.push(design.layout);
+        if self.recent.len() > 4 {
+            self.recent.remove(0);
+        }
+        self.shots.push(Shot {
+            start: group[0].start,
+            end: group[group.len() - 1].end(),
+            layout: design.layout,
+            words,
+            breaks,
+            seed: design.seed,
+            energy,
+            chorus,
+            repeat: design.times,
+            enter,
+            face: design.face,
+            ink: design.ink,
+            accent: design.accent,
+            icon: design.icon,
+            back: design.back,
+            picture: design.picture,
+        });
+    }
+
+    /// A screen for a run of short lines sung as one: bands, a stack or a wall, with a word
+    /// a line. A chant of single words is nearly always bands, a word to a band.
+    fn group_design(&mut self, chorus: bool, energy: f32, short: bool, meanings: &[Meaning]) -> Design {
+        use Layout::*;
+        let look = self.look;
+        let blocks = match (short, energy > 0.6) {
+            (true, _) => 12.0,
+            (false, true) => 5.0,
+            (false, false) => 3.0,
+        };
+        let mut options = vec![
+            (Blocks, blocks),
+            (Stack, 1.2),
+            (Wall, if matches!(look, Look::Poster | Look::Street | Look::Swiss) { 1.6 } else { 0.6 }),
+            (Grid, if look == Look::Swiss { 2.5 } else { 0.4 }),
+        ];
+        for (layout, w) in options.iter_mut() {
+            *w *= layout_bias(look, *layout);
+            if short && *layout == Blocks {
+                continue;
+            }
+            if let Some(pos) = self.recent.iter().rev().position(|k| k == layout) {
+                *w *= [0.3, 0.6, 0.85, 0.95][pos.min(3)];
+            }
+        }
+        options.retain(|(_, w)| *w > 0.0);
+        let layout = if options.is_empty() {
+            Blocks
+        } else {
+            self.rng.weighted(&options)
+        };
+        let faces = self.faces;
+        let loud = faces.shout;
+        let face = match layout {
+            Blocks if energy > 0.7 && !loud.delicate() && !loud.ornate() => loud,
+            Grid => faces.label,
+            _ => faces.display,
+        };
+        let (ink, accent) = self.slots(chorus);
+        let main = dominant(meanings);
+        let icon = meanings
+            .iter()
+            .find_map(|m| m.icon)
+            .filter(|_| main.is_some_and(|m| m.1 >= 0.75));
+        let enter = if energy > 0.7 {
+            self.rng
+                .weighted(&[(Enter::Cut, 1.0), (Enter::Punch, 0.8), (Enter::Shake, 0.5)])
+        } else {
+            Enter::Cut
+        };
+        Design {
+            layout,
+            seed: self.rng.next_u64() as u32,
             face,
             ink,
             accent,
+            icon,
+            back: None,
+            picture: 0,
+            enter,
+            times: 0,
+        }
+    }
+
+    /// A typeface that reads at length, for pages of lines.
+    fn reading_face(&self) -> Face {
+        let f = self.faces;
+        let reads = |face: Face| !face.ornate() && !face.wide() && !face.script();
+        let order = match self.look {
+            Look::Dream | Look::Editorial | Look::Film => [f.serif, f.label, f.display],
+            _ => [f.display, f.label, f.serif],
+        };
+        order.into_iter().find(|&face| reads(face)).unwrap_or(Face::Inter)
+    }
+
+    /// Pages of fast lines: up to three lines each, as few pages as the limits allow, with the
+    /// lines shared out evenly between them.
+    fn pages(&mut self, section: &Section, lines: &[Line], meanings: &[Meaning], music: &Music) {
+        let look = self.look;
+        let wall = matches!(look, Look::Swiss | Look::Street | Look::Poster) && self.rng.chance(0.35);
+        let layout = if wall { Layout::Wall } else { Layout::Flow };
+        // A line heard before keeps its own design, even inside a fast verse.
+        let own = |director: &Self, k: usize| {
+            director
+                .designs
+                .get(&lines[k].key)
+                .is_some_and(|d| d.layout != Layout::Flow && d.layout != Layout::Wall)
+        };
+        let fits = |a: usize, b: usize| {
+            let words: usize = lines[a..b].iter().map(|l| l.words.len()).sum();
+            b - a == 1 || (b - a <= 3 && words <= 30 && lines[b - 1].end() - lines[a].start <= 8.0)
+        };
+        let mut i = section.lines.start;
+        while i < section.lines.end {
+            if own(self, i) {
+                self.line_shot(section, i, &lines[i], &meanings[i], music, true);
+                i += 1;
+                continue;
+            }
+            let mut end = i + 1;
+            while end < section.lines.end && !own(self, end) {
+                end += 1;
+            }
+            let mut count = 0;
+            let mut k = i;
+            while k < end {
+                let mut j = k + 1;
+                while j < end && fits(k, j + 1) {
+                    j += 1;
+                }
+                count += 1;
+                k = j;
+            }
+            let per = (end - i).div_ceil(count.max(1));
+            let mut k = i;
+            while k < end {
+                let mut j = k + 1;
+                while j < end && j - k < per && fits(k, j + 1) {
+                    j += 1;
+                }
+                self.page(section, lines, meanings, music, k..j, layout);
+                k = j;
+            }
+            i = end;
+        }
+    }
+
+    fn page(
+        &mut self,
+        section: &Section,
+        lines: &[Line],
+        meanings: &[Meaning],
+        music: &Music,
+        range: std::ops::Range<usize>,
+        layout: Layout,
+    ) {
+        let (i, j) = (range.start, range.end);
+        let start = lines[i].start;
+        let end = lines[j - 1].end();
+        let mut all = Vec::new();
+        let mut breaks = Vec::new();
+        for k in i..j {
+            if k > i {
+                breaks.push(all.len() as u16);
+            }
+            all.extend(self.words_of(&lines[k], &meanings[k], music, layout));
+        }
+        rhyme(&mut all, &breaks);
+        let energy = section.energy;
+        let main = dominant(&meanings[i..j]);
+        let icon = meanings[i..j].iter().find_map(|m| m.icon);
+        let face = self.reading_face();
+        let (ink, accent) = self.slots(section.role == Role::Chorus);
+        let enter = if i == section.lines.start {
+            Enter::Cut
+        } else if energy > 0.7 && self.rng.chance(0.3) {
+            Enter::Punch
+        } else {
+            Enter::Cut
+        };
+        let shot = Shot {
+            start,
+            end,
+            layout,
+            words: all,
+            breaks,
+            seed: self.rng.next_u64() as u32,
+            energy,
+            chorus: section.role == Role::Chorus,
+            repeat: 0,
+            enter,
+            face,
+            ink,
+            accent,
+            icon: icon.filter(|_| main.is_some_and(|m| m.1 >= 0.8)),
+            back: None,
+            picture: 0,
+        };
+        for line in &lines[i..j] {
+            self.designs.entry(line.key.clone()).or_insert(Design {
+                layout,
+                seed: shot.seed,
+                face,
+                ink,
+                accent,
+                icon: shot.icon,
+                back: None,
+                picture: 0,
+                enter: Enter::Cut,
+                times: 0,
+            });
+        }
+        self.recent.push(layout);
+        if self.recent.len() > 4 {
+            self.recent.remove(0);
+        }
+        self.shots.push(shot);
+    }
+
+    fn line_shot(
+        &mut self,
+        section: &Section,
+        index: usize,
+        line: &Line,
+        meaning: &Meaning,
+        music: &Music,
+        in_page: bool,
+    ) {
+        let chorus = section.role == Role::Chorus;
+        let energy = (section.energy + if meaning.shout { 0.15 } else { 0.0 }).min(1.0);
+        let first_in_section = index == section.lines.start;
+
+        let design = match self.designs.get_mut(&line.key) {
+            Some(design) if !line.key.is_empty() => {
+                design.times = design.times.saturating_add(1);
+                design.clone()
+            }
+            _ => {
+                let design = self.design(line, meaning, chorus, energy, in_page);
+                if !line.key.is_empty() {
+                    self.designs.insert(line.key.clone(), design.clone());
+                }
+                design
+            }
+        };
+        let mut words = self.words_of(line, meaning, music, design.layout);
+        if design.layout == Layout::Flow {
+            rhyme(&mut words, &[]);
+        }
+        let enter = if first_in_section {
+            Enter::Cut
+        } else {
+            design.enter
+        };
+        self.recent.push(design.layout);
+        if self.recent.len() > 4 {
+            self.recent.remove(0);
+        }
+        self.shots.push(Shot {
+            start: line.start,
+            end: line.end(),
+            layout: design.layout,
+            words,
+            breaks: Vec::new(),
+            seed: design.seed,
+            energy,
+            chorus,
+            repeat: design.times,
+            enter,
+            face: design.face,
+            ink: design.ink,
+            accent: design.accent,
+            icon: design.icon,
+            back: design.back,
+            picture: design.picture,
         });
-        t += span;
-        i += 1;
+    }
+
+    /// A fresh design for a line: its layout, typeface, colours and extras.
+    fn design(&mut self, line: &Line, meaning: &Meaning, chorus: bool, energy: f32, in_page: bool) -> Design {
+        let look = self.look;
+        let n = line.words.len();
+        let chars: usize = line.words.iter().map(|w| w.chars().count()).sum();
+        let per_word = line.sung / n.max(1) as f32;
+        let slow = per_word >= 0.32;
+        let pictured = self.has_cover || self.pictures > 0;
+        use Layout::*;
+        let mut options: Vec<(Layout, f32)> = match n {
+            0..=2 => vec![
+                (Giant, 3.0),
+                (Neon, 1.2),
+                (Echo, 1.2),
+                (Burst, if meaning.shout { 1.6 } else { 0.6 }),
+                (Cutout, if pictured { 1.4 } else { 0.0 }),
+                (Stack, 0.4),
+            ],
+            3..=5 => vec![
+                (Labels, 2.0),
+                (Scatter, 1.3),
+                (Echo, 1.0),
+                (Giant, if slow { 1.4 } else { 0.4 }),
+                (Arc, if chars <= 22 { 1.0 } else { 0.0 }),
+                (Neon, 1.0),
+                (Blocks, 1.6),
+                (Burst, if meaning.shout { 1.2 } else { 0.4 }),
+                (Stack, 1.0),
+                (Split, 1.2),
+                (Cutout, if pictured && chars <= 18 { 1.0 } else { 0.0 }),
+                (Ransom, if matches!(look, Look::Zine | Look::Gothic) { 1.4 } else { 0.2 }),
+                (Grid, if look == Look::Swiss { 1.6 } else { 0.3 }),
+                (Poster, if pictured { 0.8 } else { 0.0 }),
+            ],
+            6..=9 => vec![
+                (Stack, 2.0),
+                (Labels, 1.1),
+                (Typewriter, 1.2),
+                (Tile, if chorus { 1.4 } else { 0.2 }),
+                (Scatter, 0.8),
+                (Blocks, 1.4),
+                (Split, 1.3),
+                (Marquee, 1.0),
+                (Poster, if pictured { 1.0 } else { 0.0 }),
+                (Grid, if look == Look::Swiss { 1.2 } else { 0.2 }),
+                (Echo, 0.5),
+                (Neon, 0.6),
+                (Flow, 0.6),
+            ],
+            _ => vec![
+                (Stack, 2.0),
+                (Typewriter, 1.5),
+                (Marquee, 1.2),
+                (Flow, 2.2),
+                (Blocks, 0.7),
+                (Poster, if pictured { 0.7 } else { 0.0 }),
+            ],
+        };
+        // Words that ask for a layout get it more often than not.
+        if let Some((idea, weight)) = meaning.main {
+            if let Some(layout) = lexicon::treatment(idea).layout {
+                let fits = match layout {
+                    Burst | Giant => n <= 5,
+                    Arc => chars <= 24,
+                    Tile => n <= 9,
+                    _ => true,
+                };
+                if fits {
+                    match options.iter_mut().find(|(l, _)| *l == layout) {
+                        Some(o) => o.1 += 3.0 * weight.min(1.5),
+                        None => options.push((layout, 3.0 * weight.min(1.5))),
+                    }
+                }
+            }
+        }
+        for (layout, w) in options.iter_mut() {
+            *w *= layout_bias(look, *layout);
+            // Typing out and word-at-a-time need time per word.
+            if matches!(layout, Typewriter) && line.sung / chars.max(1) as f32 * 1.0 < 0.035 {
+                *w *= 0.2;
+            }
+            if matches!(layout, Giant) && !slow {
+                *w *= 0.35;
+            }
+            // Loud moments get loud layouts.
+            if energy > 0.7 && matches!(layout, Blocks | Burst | Giant | Split | Tile) {
+                *w *= 1.4;
+            }
+            if energy < 0.4 && matches!(layout, Neon | Typewriter | Stack | Echo) {
+                *w *= 1.3;
+            }
+            if let Some(pos) = self.recent.iter().rev().position(|k| k == layout) {
+                *w *= [0.06, 0.3, 0.65, 0.85][pos.min(3)];
+            }
+            if in_page && !matches!(layout, Flow | Stack | Blocks | Giant | Split | Tile) {
+                *w *= 0.4;
+            }
+        }
+        options.retain(|(_, w)| *w > 0.0);
+        let layout = if options.is_empty() {
+            Stack
+        } else {
+            self.rng.weighted(&options)
+        };
+
+        let face = self.face_for(layout, line, meaning);
+        let (ink, accent) = self.slots(chorus);
+        let icon = meaning.icon.filter(|_| {
+            meaning.main.is_some_and(|(_, w)| w >= 0.75)
+                && !matches!(layout, Typewriter | Marquee | Wall)
+        });
+        let picture = if matches!(layout, Poster | Cutout) {
+            if self.pictures > 0 && (self.rng.chance(0.6) || !self.has_cover) {
+                self.next_picture = self.next_picture % self.pictures + 1;
+                self.next_picture as u8
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let enter = if energy > 0.75 {
+            self.rng.weighted(&[(Enter::Cut, 1.0), (Enter::Punch, 0.6), (Enter::Shake, 0.4), (Enter::Flash, 0.25)])
+        } else if energy > 0.5 {
+            self.rng.weighted(&[(Enter::Cut, 1.5), (Enter::Zoom, 0.5), (Enter::Whip, 0.3)])
+        } else {
+            self.rng.weighted(&[(Enter::Cut, 2.0), (Enter::Zoom, 0.4)])
+        };
+        Design {
+            layout,
+            seed: self.rng.next_u64() as u32,
+            face,
+            ink,
+            accent,
+            icon,
+            back: None,
+            picture,
+            enter,
+            times: 0,
+        }
+    }
+
+    fn face_for(&mut self, layout: Layout, line: &Line, meaning: &Meaning) -> Face {
+        let faces = self.faces;
+        let look = self.look;
+        // A voice the words call for, when the line is short enough to carry it.
+        let voiced = meaning
+            .main
+            .filter(|(_, w)| *w >= 0.9)
+            .and_then(|(idea, _)| lexicon::treatment(idea).voice)
+            .map(|v| voice_face(v, look, &faces));
+        let chars: usize = line.words.iter().map(|w| w.chars().count()).sum();
+        if let Some(face) = voiced {
+            let fits = if face.ornate() { chars <= 26 } else { chars <= 48 };
+            if fits && self.rng.chance(0.7) && !matches!(layout, Typewriter | Bubbles | Grid) {
+                return face;
+            }
+        }
+        use Layout::*;
+        match layout {
+            Giant | Echo | Blocks | Tile | Split | Cutout | Marquee | Wall => faces.display,
+            Flow => self.reading_face(),
+            Burst => {
+                if meaning.main.is_some_and(|(i, _)| matches!(i, Idea::Sound | Idea::Explode)) {
+                    faces.shout
+                } else {
+                    faces.display
+                }
+            }
+            Labels | Arc | Grid => faces.label,
+            Neon => {
+                if chars > 30 && faces.script.ornate() {
+                    faces.serif
+                } else {
+                    faces.script
+                }
+            }
+            Typewriter | Bubbles => faces.mono,
+            Scatter | Ransom => faces.label,
+            Stack | Poster => {
+                if self.rng.chance(0.6) {
+                    faces.display
+                } else {
+                    faces.serif
+                }
+            }
+            Title | Interlude | Outro => faces.display,
+        }
+    }
+
+    fn slots(&mut self, chorus: bool) -> (Slot, Slot) {
+        let accent = match self.look {
+            Look::Swiss | Look::Editorial | Look::Zine => Slot::Hot,
+            Look::Gothic => {
+                if self.rng.chance(0.8) {
+                    Slot::Hot
+                } else {
+                    Slot::Pop
+                }
+            }
+            Look::Neon | Look::Chrome => {
+                if self.rng.chance(0.5) {
+                    Slot::Pop
+                } else {
+                    Slot::Cool
+                }
+            }
+            _ => {
+                if chorus && self.rng.chance(0.4) {
+                    Slot::Pop
+                } else if self.rng.chance(0.6) {
+                    Slot::Hot
+                } else {
+                    Slot::Cool
+                }
+            }
+        };
+        (Slot::Ink, accent)
+    }
+
+    /// The words of a line with their moments, weight, effects and colours.
+    fn words_of(&mut self, line: &Line, meaning: &Meaning, music: &Music, layout: Layout) -> Vec<Word> {
+        let times = time_words(line, music);
+        let n = line.words.len();
+        // Emphasis: the words that matter, by what they are and where they sit.
+        let mut scored: Vec<(usize, f32)> = line
+            .words
+            .iter()
+            .enumerate()
+            .map(|(i, raw)| {
+                let w = clean_word(raw);
+                let mut score = w.chars().count() as f32 * 0.5;
+                if lexicon::is_stopword(raw) {
+                    score -= 8.0;
+                }
+                if let Some((idea, _)) = meaning.ideas[i] {
+                    score += 2.5 * lexicon::treatment(idea).weight;
+                }
+                if self.title_words.contains(&w) {
+                    score += 2.5;
+                }
+                let letters: Vec<char> = raw.chars().filter(|c| c.is_alphabetic()).collect();
+                if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
+                    score += 3.0;
+                }
+                if line.words.iter().filter(|o| clean_word(o) == w).count() > 1 {
+                    score += 1.5;
+                }
+                if i + 1 == n {
+                    score += 1.0;
+                }
+                if line.aside[i] {
+                    score -= 4.0;
+                }
+                (i, score)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let picks = if n >= 7 { 2 } else { 1 };
+        let emphasis: Vec<usize> = scored
+            .iter()
+            .take(picks)
+            .filter(|(_, s)| *s > 0.0)
+            .map(|(i, _)| *i)
+            .collect();
+
+        // At most two words do something of their own, the strongest first.
+        let mut fx_slots = if matches!(layout, Layout::Wall) { 1 } else { 2 };
+        let mut fx = vec![Fx::None; n];
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| {
+            let wa = meaning.ideas[a].map_or(0.0, |(i, _)| lexicon::treatment(i).weight);
+            let wb = meaning.ideas[b].map_or(0.0, |(i, _)| lexicon::treatment(i).weight);
+            wb.total_cmp(&wa).then(a.cmp(&b))
+        });
+        for i in order {
+            if fx_slots == 0 {
+                break;
+            }
+            let raw = &line.words[i];
+            // A last word that hangs on into a rest is held; not two lines running, or the
+            // effect stops meaning anything.
+            let slack = line.next - (line.start + line.sung);
+            let held = i + 1 == n && times[i].1 > 1.2 && slack > 0.7 && !self.held_last;
+            let effect = if lexicon::drawn_out(raw) || held {
+                Fx::Stretch
+            } else if let Some((idea, _)) = meaning.ideas[i] {
+                let t = lexicon::treatment(idea);
+                if t.weight >= 0.55 && !lexicon::is_stopword(raw) {
+                    t.fx
+                } else {
+                    Fx::None
+                }
+            } else {
+                Fx::None
+            };
+            if effect != Fx::None {
+                fx[i] = effect;
+                fx_slots -= 1;
+            }
+        }
+        self.held_last = n > 0 && fx[n - 1] == Fx::Stretch && !lexicon::drawn_out(&line.words[n - 1]);
+
+        line.words
+            .iter()
+            .enumerate()
+            .map(|(i, raw)| Word {
+                text: raw.clone(),
+                at: times[i].0,
+                hold: times[i].1,
+                emphasis: emphasis.contains(&i),
+                fx: fx[i],
+                tint: lexicon::tint(raw),
+                aside: line.aside[i],
+                rhyme: 0,
+                icon: meaning.icon.is_some() && meaning.icon_at == Some(i),
+            })
+            .collect()
+    }
+
+    fn title(&mut self, input: &FilmInput, start: f32, end: f32) {
+        let words: Vec<Word> = input
+            .title
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, w)| Word {
+                text: w.to_string(),
+                at: start + 0.35 + i as f32 * 0.18,
+                hold: 0.5,
+                emphasis: i == 0,
+                fx: Fx::None,
+                tint: None,
+                aside: false,
+                rhyme: 0,
+                icon: false,
+            })
+            .collect();
+        let seed = self.rng.next_u64() as u32;
+        self.shots.push(Shot {
+            start,
+            end,
+            layout: Layout::Title,
+            words,
+            breaks: Vec::new(),
+            seed,
+            energy: 0.35,
+            chorus: false,
+            repeat: 0,
+            enter: Enter::Cut,
+            face: self.faces.display,
+            ink: Slot::Ink,
+            accent: Slot::Hot,
+            icon: None,
+            back: None,
+            picture: 0,
+        });
+    }
+
+    fn interlude(&mut self, start: f32, end: f32, energy: f32) {
+        if end - start < 0.5 {
+            return;
+        }
+        let seed = self.rng.next_u64() as u32;
+        let picture = if self.pictures > 0 && self.rng.chance(0.5) {
+            self.next_picture = self.next_picture % self.pictures + 1;
+            self.next_picture as u8
+        } else {
+            0
+        };
+        self.shots.push(Shot {
+            start,
+            end,
+            layout: Layout::Interlude,
+            words: Vec::new(),
+            breaks: Vec::new(),
+            seed,
+            energy,
+            chorus: false,
+            repeat: 0,
+            enter: Enter::Cut,
+            face: self.faces.display,
+            ink: Slot::Ink,
+            accent: Slot::Pop,
+            icon: None,
+            back: None,
+            picture,
+        });
+    }
+
+    fn outro(&mut self, input: &FilmInput, start: f32, end: f32) {
+        let words: Vec<Word> = input
+            .title
+            .split_whitespace()
+            .map(|w| Word {
+                text: w.to_string(),
+                at: start + 0.4,
+                hold: 1.0,
+                emphasis: false,
+                fx: Fx::None,
+                tint: None,
+                aside: false,
+                rhyme: 0,
+                icon: false,
+            })
+            .collect();
+        let seed = self.rng.next_u64() as u32;
+        self.shots.push(Shot {
+            start,
+            end,
+            layout: Layout::Outro,
+            words,
+            breaks: Vec::new(),
+            seed,
+            energy: 0.3,
+            chorus: false,
+            repeat: 0,
+            enter: Enter::Cut,
+            face: self.faces.display,
+            ink: Slot::Ink,
+            accent: Slot::Hot,
+            icon: None,
+            back: None,
+            picture: 0,
+        });
+    }
+
+    /// Without timed lyrics: the title, artist and album take turns over the song.
+    fn without_lyrics(&mut self, input: &FilmInput, from: f32, duration: f32) {
+        let names = [input.title, input.artist, input.album, input.title];
+        let kinds = [
+            Layout::Giant,
+            Layout::Labels,
+            Layout::Arc,
+            Layout::Echo,
+            Layout::Burst,
+            Layout::Stack,
+            Layout::Cutout,
+            Layout::Marquee,
+        ];
+        let mut t = from;
+        let mut i = 0;
+        while t < duration - 1.0 {
+            let span = self.rng.range(7.0, 11.0).min(duration - t);
+            let text = names[i % names.len()];
+            let words: Vec<Word> = text
+                .split_whitespace()
+                .enumerate()
+                .map(|(k, w)| Word {
+                    text: w.to_string(),
+                    at: t + 0.3 + k as f32 * 0.4,
+                    hold: 0.4,
+                    emphasis: k == 0,
+                    fx: Fx::None,
+                    tint: None,
+                    aside: false,
+                    rhyme: 0,
+                    icon: false,
+                })
+                .collect();
+            if words.is_empty() {
+                break;
+            }
+            let layout = kinds[self.rng.below(kinds.len())];
+            let face = match layout {
+                Layout::Labels | Layout::Arc => self.faces.label,
+                _ => self.faces.display,
+            };
+            let (ink, accent) = self.slots(i % 3 == 2);
+            let seed = self.rng.next_u64() as u32;
+            self.shots.push(Shot {
+                start: t,
+                end: t + span,
+                layout,
+                words,
+                breaks: Vec::new(),
+                seed,
+                energy: 0.45,
+                chorus: i % 3 == 2,
+                repeat: 0,
+                enter: if i % 2 == 0 { Enter::Zoom } else { Enter::Cut },
+                face,
+                ink,
+                accent,
+                icon: None,
+                back: None,
+                picture: 0,
+            });
+            t += span;
+            i += 1;
+        }
+    }
+}
+
+/// The idea a group of lines is most about.
+fn dominant(meanings: &[Meaning]) -> Option<(Idea, f32)> {
+    let mut scores: HashMap<Idea, f32> = HashMap::new();
+    for m in meanings {
+        if let Some((idea, w)) = m.main {
+            *scores.entry(idea).or_default() += w;
+        }
+    }
+    scores
+        .into_iter()
+        .filter(|(idea, _)| !matches!(idea, Idea::Number | Idea::Small | Idea::Up | Idea::Down))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| format!("{:?}", b.0).cmp(&format!("{:?}", a.0))))
+}
+
+/// Gives rhyming line endings (and strong words) the same group, so a page can colour them.
+fn rhyme(words: &mut [Word], breaks: &[u16]) {
+    let mut ends: Vec<usize> = breaks
+        .iter()
+        .filter_map(|&b| (b as usize).checked_sub(1))
+        .collect();
+    if !words.is_empty() {
+        ends.push(words.len() - 1);
+    }
+    let mut candidates: Vec<usize> = ends.clone();
+    for (i, w) in words.iter().enumerate() {
+        if w.emphasis && !candidates.contains(&i) {
+            candidates.push(i);
+        }
+    }
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for &i in &candidates {
+        if let Some(key) = lexicon::rhyme_key(&words[i].text) {
+            groups.entry(key).or_default().push(i);
+        }
+    }
+    let mut keyed: Vec<(String, Vec<usize>)> =
+        groups.into_iter().filter(|(_, v)| v.len() >= 2).collect();
+    keyed.sort_by(|a, b| a.1[0].cmp(&b.1[0]));
+    for (g, (_, members)) in keyed.into_iter().enumerate() {
+        for i in members {
+            words[i].rhyme = (g % 3) as u8 + 1;
+        }
+    }
+}
+
+/// Shots in order, never overlapping, words inside their shots; scenes cover the song.
+/// Where a run of short lines sung in quick succession, starting at line `i`, ends; `i + 1`
+/// when there is no such run.
+fn short_run(lines: &[Line], i: usize, end: usize) -> usize {
+    let short = |l: &Line| (1..=3).contains(&l.words.len());
+    if !short(&lines[i]) {
+        return i + 1;
+    }
+    let mut j = i + 1;
+    let mut words = lines[i].words.len();
+    while j < end
+        && j - i < 6
+        && short(&lines[j])
+        && lines[j].start - lines[j - 1].start <= 1.8
+        && words + lines[j].words.len() <= 12
+    {
+        words += lines[j].words.len();
+        j += 1;
+    }
+    j
+}
+
+fn tidy(film: &mut Film) {
+    film.shots.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let duration = film.duration;
+    let n = film.shots.len();
+    for i in 0..n {
+        let next = film.shots.get(i + 1).map_or(duration, |s| s.start);
+        let shot = &mut film.shots[i];
+        // Hold each shot until the next unless a gap is meant for an interlude.
+        if next - shot.end < 3.5 || i + 1 == n {
+            shot.end = next.max(shot.end.min(next));
+        }
+        shot.end = shot.end.min(next).max(shot.start + 0.05);
+        for w in shot.words.iter_mut() {
+            w.at = w.at.clamp(shot.start, shot.end);
+        }
+    }
+    film.scenes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    if let Some(first) = film.scenes.first_mut() {
+        first.start = 0.0;
+    }
+    let m = film.scenes.len();
+    for i in 0..m {
+        let next = film.scenes.get(i + 1).map_or(duration, |s| s.start);
+        film.scenes[i].end = next.max(film.scenes[i].start);
+    }
+    if film.scenes.is_empty() {
+        film.scenes.push(Scene {
+            start: 0.0,
+            end: duration,
+            role: Role::Intro,
+            back: Back::Solid,
+            picture: 0,
+            tone: Tone::Base,
+            particles: Particles::None,
+            motif: None,
+            energy: 0.4,
+            seed: 1,
+            enter: Transition::Cut,
+            repeat: 0,
+        });
     }
 }
 
@@ -1007,6 +2462,22 @@ mod tests {
         }
     }
 
+    fn input<'a>(lyrics: &'a LyricsPayload, duration: f32) -> FilmInput<'a> {
+        FilmInput {
+            track_id: "abc",
+            title: "Love Me Now",
+            artist: "Somebody",
+            album: "Album",
+            duration,
+            lyrics,
+            cover: None,
+            analysis: None,
+            genres: &[],
+            pictures: &[],
+            look: None,
+        }
+    }
+
     #[test]
     fn plans_a_film_with_chorus_title_and_interludes() {
         let lyrics = payload(&[
@@ -1017,46 +2488,94 @@ mod tests {
             (40_000, "Every night I think about you"),
             (43_000, "Love me now"),
         ]);
-        let input = FilmInput {
-            track_id: "abc",
-            title: "Love Me Now",
-            artist: "Somebody",
-            album: "Album",
-            duration: 60.0,
-            lyrics: &lyrics,
-            cover: None,
-        };
-        let film = direct(&input);
+        let film = direct(&input(&lyrics, 60.0));
         assert_eq!(film.version, FILM_VERSION);
         assert!(film.synced);
-        assert_eq!(film.shots[0].kind, Kind::Title);
-        assert!(film.shots.iter().any(|s| s.kind == Kind::Interlude));
-        let chorus: Vec<_> = film.shots.iter().filter(|s| s.chorus).collect();
+        assert_eq!(film.shots[0].layout, Layout::Title);
+        assert!(film.shots.iter().any(|s| s.layout == Layout::Interlude));
+        let chorus: Vec<_> = film
+            .shots
+            .iter()
+            .filter(|s| s.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>() == ["Love", "me", "now"])
+            .collect();
         assert_eq!(chorus.len(), 3);
-        // A repeated line keeps its look.
-        assert!(chorus.windows(2).all(|w| w[0].kind == w[1].kind));
-        // Shots are in order and do not overlap.
+        // A repeated line keeps its design.
+        assert!(chorus.windows(2).all(|w| w[0].layout == w[1].layout && w[0].seed == w[1].seed));
+        assert_eq!(chorus[2].repeat, 2);
+        // Shots are in order and do not overlap; words are timed inside their shots.
         for w in film.shots.windows(2) {
             assert!(w[0].start <= w[1].start);
-            assert!(
-                w[0].end <= w[1].start + 0.001,
-                "{:?} {:?}",
-                w[0].end,
-                w[1].start
-            );
+            assert!(w[0].end <= w[1].start + 0.001, "{:?} {:?}", w[0].end, w[1].start);
         }
-        // Words are timed inside their line.
         for shot in &film.shots {
             for word in &shot.words {
                 assert!(word.at >= shot.start - 0.001 && word.at <= shot.end + 0.001);
             }
         }
+        // Scenes cover the song.
+        assert_eq!(film.scenes[0].start, 0.0);
+        assert!((film.scenes.last().unwrap().end - 60.0).abs() < 1e-3);
         // Deterministic.
-        let again = direct(&input);
+        let again = direct(&input(&lyrics, 60.0));
         assert_eq!(
             serde_json::to_string(&film).unwrap(),
             serde_json::to_string(&again).unwrap()
         );
+    }
+
+    #[test]
+    fn fast_verses_become_pages_and_choruses_keep_their_scene() {
+        let mut lines = Vec::new();
+        let verses = [
+            [
+                "I been movin through the city with the fire in my chest and a monster on my back",
+                "Every second on the clock is a reminder that the money never sleeps and neither do I",
+                "Ten toes on the pavement and I'm racing every shadow that I ever left behind",
+                "Pull up with the thunder in the trunk and the lightning in the rearview mirror",
+            ],
+            [
+                "Second verse and I'm still standing on the corner where they told me I would fall",
+                "Counting every single blessing like a gambler with a pocket full of dice and a prayer",
+                "Midnight on the freeway and the radio is playing every record that we made",
+                "Never looking back because the past is just a ghost that only whispers when I'm tired",
+            ],
+        ];
+        let mut t = 5_000u64;
+        for (round, verse) in verses.iter().enumerate() {
+            for &line in verse {
+                lines.push((t, line));
+                t += 3_000;
+            }
+            for _ in 0..2 {
+                lines.push((t, "Fire, monster, fire, thunder"));
+                t += 2_500;
+                lines.push((t, "Burn it down tonight"));
+                t += 2_500;
+            }
+            t += 1_000 * round as u64;
+        }
+        let lyrics = payload(&lines);
+        let film = direct(&input(&lyrics, t as f32 / 1000.0 + 10.0));
+        let pages: Vec<_> = film
+            .shots
+            .iter()
+            .filter(|s| matches!(s.layout, Layout::Flow | Layout::Wall))
+            .collect();
+        assert!(!pages.is_empty(), "fast lines make pages");
+        assert!(pages.iter().any(|p| !p.breaks.is_empty()), "pages hold several lines");
+        // The chorus scene comes back as it was.
+        let choruses: Vec<_> = film.scenes.iter().filter(|s| s.role == Role::Chorus).collect();
+        assert!(choruses.len() >= 2);
+        assert_eq!(choruses[0].back, choruses[1].back);
+        assert_eq!(choruses[0].seed, choruses[1].seed);
+        assert_eq!(choruses[1].repeat, 1);
+        // The fire line brought a pictogram along.
+        let hook = film
+            .shots
+            .iter()
+            .find(|s| s.words.first().is_some_and(|w| w.text.starts_with("Fire")))
+            .unwrap();
+        assert!(hook.words.iter().any(|w| w.fx != Fx::None));
     }
 
     #[test]
@@ -1066,16 +2585,40 @@ mod tests {
             status: LyricsStatus::Missing,
             lines: Vec::new(),
         };
-        let film = direct(&FilmInput {
-            track_id: "abc",
-            title: "Instrumental",
-            artist: "Somebody",
-            album: "Album",
-            duration: 90.0,
-            lyrics: &lyrics,
-            cover: None,
-        });
+        let film = direct(&input(&lyrics, 90.0));
         assert!(!film.synced);
         assert!(film.shots.last().unwrap().end > 80.0);
+        assert!(!film.scenes.is_empty());
+    }
+
+    #[test]
+    fn genres_steer_the_look() {
+        let lyrics = payload(&[(5_000, "Grave digger in the dark")]);
+        let genres = vec!["dark trap".to_string(), "underground hip hop".to_string()];
+        let mut gothic = 0;
+        for id in 0..12 {
+            let id = format!("track{id}");
+            let film = direct(&FilmInput {
+                track_id: &id,
+                genres: &genres,
+                ..input(&lyrics, 30.0)
+            });
+            if film.look == Look::Gothic {
+                gothic += 1;
+            }
+        }
+        assert!(gothic >= 9, "{gothic}");
+    }
+
+    #[test]
+    fn asides_and_word_timing() {
+        let lyrics = payload(&[(1_000, "Run it back (run it back) one more time"), (6_000, "end")]);
+        let film = direct(&input(&lyrics, 10.0));
+        let shot = film.shots.iter().find(|s| s.words.len() == 9).unwrap();
+        let asides: Vec<bool> = shot.words.iter().map(|w| w.aside).collect();
+        assert_eq!(asides, [false, false, false, true, true, true, false, false, false]);
+        for w in shot.words.windows(2) {
+            assert!(w[1].at > w[0].at);
+        }
     }
 }

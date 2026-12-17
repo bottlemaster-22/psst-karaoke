@@ -2,11 +2,13 @@
 //! shader turns into any amount of blur, and a soft halo for the glow. All made once per glyph,
 //! so per-frame effects cost nothing on the CPU.
 
-const FAR: f64 = 1e10;
+/// Reach of the fine distance in the alpha channel, in pixels: close to the outline, where a
+/// magnified glyph's edge is decided, it is stored with eight times the precision.
+pub const FINE: f32 = 4.0;
 
 /// Builds an RGBA tile with `pad` pixels of margin around a `width`×`height` coverage mask:
 /// R = coverage, G = signed distance (0.5 at the edge, ±`spread` px reach 1.0 and 0.0),
-/// B = blurred coverage for glow, A = 255.
+/// B = blurred coverage for glow, A = the signed distance again with a reach of [`FINE`].
 pub fn glyph_tile(
     mask: &[u8],
     width: usize,
@@ -23,99 +25,162 @@ pub fn glyph_tile(
         let row = (y + pad) * tw + pad;
         coverage[row..row + width].copy_from_slice(src);
     }
-
-    let mut to_inside: Vec<f64> = coverage
-        .iter()
-        .map(|&c| if c >= 128 { 0.0 } else { FAR })
-        .collect();
-    let mut to_outside: Vec<f64> = coverage
-        .iter()
-        .map(|&c| if c >= 128 { FAR } else { 0.0 })
-        .collect();
-    squared_distances(&mut to_inside, tw, th);
-    squared_distances(&mut to_outside, tw, th);
-
+    let signed = signed_distances(&coverage, tw, th);
     let glow = gaussian_blur(&coverage, tw, th, glow_sigma);
-
+    let encode = |d: f32, reach: f32| ((0.5 + d / (2.0 * reach)).clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut tile = vec![0u8; tw * th * 4];
     for i in 0..tw * th {
-        let c = coverage[i];
-        let signed = if c > 0 && c < 255 {
-            // Anti-aliased edge pixels know the edge to a fraction of a pixel.
-            c as f32 / 255.0 - 0.5
-        } else if c >= 128 {
-            to_outside[i].sqrt() as f32 - 0.5
-        } else {
-            -(to_inside[i].sqrt() as f32 - 0.5)
-        };
-        let distance = (0.5 + signed / (2.0 * spread)).clamp(0.0, 1.0);
-        tile[i * 4] = c;
-        tile[i * 4 + 1] = (distance * 255.0).round() as u8;
+        tile[i * 4] = coverage[i];
+        tile[i * 4 + 1] = encode(signed[i], spread);
         tile[i * 4 + 2] = glow[i];
-        tile[i * 4 + 3] = 255;
+        tile[i * 4 + 3] = encode(signed[i], FINE);
     }
     (tw, th, tile)
 }
 
-/// Exact squared Euclidean distance transform (Felzenszwalb and Huttenlocher), in place: zeros
-/// are the sources, `FAR` everything else.
-fn squared_distances(grid: &mut [f64], width: usize, height: usize) {
-    let n = width.max(height);
-    let mut f = vec![0.0; n];
-    let mut d = vec![0.0; n];
-    let mut v = vec![0usize; n];
-    let mut z = vec![0.0; n + 1];
-    for x in 0..width {
-        for y in 0..height {
-            f[y] = grid[y * width + x];
-        }
-        transform_1d(&f[..height], &mut d[..height], &mut v, &mut z);
-        for y in 0..height {
-            grid[y * width + x] = d[y];
-        }
+/// The signed distance from the centre of a pixel with coverage `a` to the outline crossing
+/// it, positive inside, for an outline that is straight across the pixel with unit normal
+/// (`nx`, `ny`) pointing inward.
+///
+/// Sweeping a straight edge across a unit square, the covered area grows as a triangle while
+/// the edge cuts one corner, linearly while it crosses the middle, and as the complement of a
+/// triangle at the far corner. Inverting those three pieces gives the edge's offset.
+fn edge_offset(nx: f32, ny: f32, a: f32) -> f32 {
+    let (mut gx, mut gy) = (nx.abs(), ny.abs());
+    if gx < gy {
+        std::mem::swap(&mut gx, &mut gy);
     }
-    for y in 0..height {
-        let row = &mut grid[y * width..(y + 1) * width];
-        f[..width].copy_from_slice(row);
-        transform_1d(&f[..width], &mut d[..width], &mut v, &mut z);
-        row.copy_from_slice(&d[..width]);
+    if gy < 1e-4 {
+        return (a - 0.5) * gx;
+    }
+    let corner = 0.5 * gy / gx;
+    if a < corner {
+        (2.0 * gx * gy * a).sqrt() - 0.5 * (gx + gy)
+    } else if a <= 1.0 - corner {
+        (a - 0.5) * gx
+    } else {
+        0.5 * (gx + gy) - (2.0 * gx * gy * (1.0 - a)).sqrt()
     }
 }
 
-fn transform_1d(f: &[f64], d: &mut [f64], v: &mut [usize], z: &mut [f64]) {
-    let n = f.len();
-    if n == 0 {
-        return;
-    }
-    let mut k = 0usize;
-    v[0] = 0;
-    z[0] = f64::NEG_INFINITY;
-    z[1] = f64::INFINITY;
-    for q in 1..n {
-        let qf = q as f64;
-        let intersection = |p: usize| {
-            let pf = p as f64;
-            ((f[q] + qf * qf) - (f[p] + pf * pf)) / (2.0 * qf - 2.0 * pf)
-        };
-        let mut s = intersection(v[k]);
-        while s <= z[k] {
-            k -= 1;
-            s = intersection(v[k]);
+/// Half the length of the piece of outline each pixel holds.
+const PIECE: f32 = 0.6;
+
+/// Signed distance from each pixel's centre to the outline, positive inside, good to a small
+/// fraction of a pixel. Each anti-aliased pixel places a short straight piece of the outline
+/// from its coverage and the slope of the coverage around it; where a filled pixel meets an
+/// empty one, the piece runs between them. Every other pixel then takes the nearest of those
+/// pieces, passed along from its neighbours in sweeps over the tile.
+fn signed_distances(coverage: &[u8], w: usize, h: usize) -> Vec<f32> {
+    let n = w * h;
+    let at = |x: isize, y: isize| -> f32 {
+        if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
+            0.0
+        } else {
+            coverage[y as usize * w + x as usize] as f32 / 255.0
         }
-        k += 1;
-        v[k] = q;
-        z[k] = s;
-        z[k + 1] = f64::INFINITY;
-    }
-    k = 0;
-    for (q, out) in d.iter_mut().enumerate() {
-        let qf = q as f64;
-        while z[k + 1] < qf {
-            k += 1;
+    };
+    // The nearest piece so far: its middle and its direction.
+    let mut near = vec![[f32::NAN; 4]; n];
+    let mut dist2 = vec![f32::INFINITY; n];
+    let mut own = vec![f32::NAN; n];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (xi, yi) = (x as isize, y as isize);
+            let (xf, yf) = (x as f32, y as f32);
+            let c = coverage[i];
+            if c > 0 && c < 255 {
+                // The coverage rises toward the inside.
+                let gx = at(xi + 1, yi - 1) + 2.0 * at(xi + 1, yi) + at(xi + 1, yi + 1)
+                    - at(xi - 1, yi - 1)
+                    - 2.0 * at(xi - 1, yi)
+                    - at(xi - 1, yi + 1);
+                let gy = at(xi - 1, yi + 1) + 2.0 * at(xi, yi + 1) + at(xi + 1, yi + 1)
+                    - at(xi - 1, yi - 1)
+                    - 2.0 * at(xi, yi - 1)
+                    - at(xi + 1, yi - 1);
+                let len = (gx * gx + gy * gy).sqrt();
+                let (nx, ny) = if len > 1e-6 { (gx / len, gy / len) } else { (1.0, 0.0) };
+                let d = edge_offset(nx, ny, c as f32 / 255.0);
+                near[i] = [xf - nx * d, yf - ny * d, -ny, nx];
+                dist2[i] = d * d;
+                own[i] = d;
+            } else {
+                let other = if c == 255 { 0.0 } else { 1.0 };
+                for (dx, dy) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
+                    if at(xi + dx, yi + dy) == other && dist2[i] > 0.25 {
+                        near[i] = [xf + dx as f32 * 0.5, yf + dy as f32 * 0.5, -dy as f32, dx as f32];
+                        dist2[i] = 0.25;
+                    }
+                }
+            }
         }
-        let p = v[k] as f64;
-        *out = (qf - p) * (qf - p) + f[v[k]];
     }
+    let mut offer = |i: usize, j: usize, x: f32, y: f32| {
+        let p = near[j];
+        if p[0].is_nan() {
+            return;
+        }
+        let (dx, dy) = (x - p[0], y - p[1]);
+        let along = (dx * p[2] + dy * p[3]).clamp(-PIECE, PIECE);
+        let (ex, ey) = (dx - p[2] * along, dy - p[3] * along);
+        let d2 = ex * ex + ey * ey;
+        if d2 < dist2[i] {
+            dist2[i] = d2;
+            near[i] = p;
+        }
+    };
+    for _ in 0..2 {
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let (xf, yf) = (x as f32, y as f32);
+                if x > 0 {
+                    offer(i, i - 1, xf, yf);
+                }
+                if y > 0 {
+                    offer(i, i - w, xf, yf);
+                    if x > 0 {
+                        offer(i, i - w - 1, xf, yf);
+                    }
+                    if x + 1 < w {
+                        offer(i, i - w + 1, xf, yf);
+                    }
+                }
+            }
+        }
+        for y in (0..h).rev() {
+            for x in (0..w).rev() {
+                let i = y * w + x;
+                let (xf, yf) = (x as f32, y as f32);
+                if x + 1 < w {
+                    offer(i, i + 1, xf, yf);
+                }
+                if y + 1 < h {
+                    offer(i, i + w, xf, yf);
+                    if x + 1 < w {
+                        offer(i, i + w + 1, xf, yf);
+                    }
+                    if x > 0 {
+                        offer(i, i + w - 1, xf, yf);
+                    }
+                }
+            }
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let mag = dist2[i].sqrt().min(1e4);
+            if !own[i].is_nan() {
+                mag.copysign(own[i])
+            } else if coverage[i] >= 128 {
+                mag
+            } else {
+                -mag
+            }
+        })
+        .collect()
 }
 
 /// A Gaussian blur approximated by three box blurs, each a running sum: the cost does not
@@ -202,26 +267,68 @@ fn box_columns(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius
 mod tests {
     use super::*;
 
-    #[test]
-    fn distances_match_brute_force() {
-        let (w, h) = (13, 9);
-        let sources = [(2usize, 3usize), (10, 7), (6, 0)];
-        let mut grid = vec![FAR; w * h];
-        for &(x, y) in &sources {
-            grid[y * w + x] = 0.0;
-        }
-        squared_distances(&mut grid, w, h);
+    /// Coverage of a disc of radius `r` about (`cx`, `cy`), sampled 16×16 per pixel.
+    fn disc(w: usize, h: usize, cx: f32, cy: f32, r: f32) -> Vec<u8> {
+        let mut mask = vec![0u8; w * h];
         for y in 0..h {
             for x in 0..w {
-                let brute = sources
-                    .iter()
-                    .map(|&(sx, sy)| {
-                        let dx = x as f64 - sx as f64;
-                        let dy = y as f64 - sy as f64;
-                        dx * dx + dy * dy
-                    })
-                    .fold(f64::INFINITY, f64::min);
-                assert!((grid[y * w + x] - brute).abs() < 1e-6, "{x},{y}");
+                let mut hits = 0;
+                for sy in 0..16 {
+                    for sx in 0..16 {
+                        let px = x as f32 + (sx as f32 + 0.5) / 16.0 - 0.5;
+                        let py = y as f32 + (sy as f32 + 0.5) / 16.0 - 0.5;
+                        if (px - cx).hypot(py - cy) <= r {
+                            hits += 1;
+                        }
+                    }
+                }
+                mask[y * w + x] = ((hits as f32 / 256.0) * 255.0).round() as u8;
+            }
+        }
+        mask
+    }
+
+    #[test]
+    fn distances_find_the_outline_to_a_fraction_of_a_pixel() {
+        let (w, h) = (48, 48);
+        let (cx, cy, r) = (23.3, 24.6, 14.7);
+        let mask = disc(w, h, cx, cy, r);
+        let signed = signed_distances(&mask, w, h);
+        let mut worst = 0.0f32;
+        for y in 0..h {
+            for x in 0..w {
+                let truth = r - (x as f32 - cx).hypot(y as f32 - cy);
+                if truth.abs() < FINE {
+                    worst = worst.max((signed[y * w + x] - truth).abs());
+                }
+            }
+        }
+        assert!(worst < 0.12, "{worst}");
+    }
+
+    #[test]
+    fn straight_edges_land_where_the_coverage_says() {
+        // Half-planes at a few slopes.
+        for angle in [0.0f32, 0.3, 0.7, 0.785, 1.2] {
+            let (nx, ny) = (angle.cos(), angle.sin());
+            for k in 0..=20 {
+                let d = -0.6 + k as f32 * 0.06;
+                // Coverage of the unit square about the origin where nx*x + ny*y + d >= 0.
+                let mut hits = 0;
+                for sy in 0..64 {
+                    for sx in 0..64 {
+                        let px = (sx as f32 + 0.5) / 64.0 - 0.5;
+                        let py = (sy as f32 + 0.5) / 64.0 - 0.5;
+                        if nx * px + ny * py + d >= 0.0 {
+                            hits += 1;
+                        }
+                    }
+                }
+                let a = hits as f32 / 4096.0;
+                if a > 0.0 && a < 1.0 {
+                    let got = edge_offset(nx, ny, a);
+                    assert!((got - d).abs() < 0.03, "angle {angle} d {d} a {a} got {got}");
+                }
             }
         }
     }

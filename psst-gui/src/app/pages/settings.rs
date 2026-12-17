@@ -115,8 +115,10 @@ impl SettingsUi {
                 entry.size = dir_size(&dir.join(entry.id.0.to_base62()));
             }
             entries.sort_by_key(|e| std::cmp::Reverse(e.size));
-            let dynamic_total =
-                entries.iter().map(|e| e.size).sum::<u64>() + dir_size(&dir.join("index.json"));
+            // The songs' folders, the index, and the artists' pictures they share.
+            let dynamic_total = entries.iter().map(|e| e.size).sum::<u64>()
+                + dir_size(&dir.join("index.json"))
+                + dir_size(&dir.join("artists"));
             let (audio_cache, metadata_cache) = match &cache {
                 Some(base) => {
                     let audio = ["audio", "key", "track", "episode"]

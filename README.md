@@ -217,5 +217,6 @@ This project would not exist without the following:
   - Psst is using HTTPS-based CDN audio file retrieval, similar to the official Web client or [`librespot-java`](https://github.com/librespot-org/librespot-java), instead of the channel-based approach in `librespot`.
 - [`druid`](https://github.com/linebender/druid) native GUI library for Rust.
 - [`wgpu`](https://github.com/gfx-rs/wgpu), [`winit`](https://github.com/rust-windowing/winit), and [`cosmic-text`](https://github.com/pop-os/cosmic-text), which the lyrics window is built on, and the [Inter](https://rsms.me/inter/) typeface it uses (SIL Open Font License).
+- The typefaces Dynamic Lyrics sets words in, all from [Google Fonts](https://fonts.google.com), among them Anton, Bangers, Monoton, Pirata One, Rubik Glitch, Special Elite, Unbounded, VT323 and Noto Emoji. Each one's licence (SIL Open Font License or Apache License 2.0) sits next to it in `psst-lyrics/assets/fonts/dynamic`.
 - [`ncspot`](https://github.com/hrkfdn/ncspot) cross-platform ncurses Spotify client written in Rust, using `librespot`.
 - ...and of course other libraries and projects.

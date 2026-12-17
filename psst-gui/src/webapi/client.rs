@@ -1018,6 +1018,9 @@ impl ReleaseDate {
     }
 }
 
+/// The cache bucket holding whole `queryArtistOverview` responses.
+const ARTIST_OVERVIEW: &str = "artist-overview-v2";
+
 /// Artist endpoints.
 impl WebApi {
     // https://developer.spotify.com/documentation/web-api/reference/get-artist/
@@ -1251,29 +1254,10 @@ impl WebApi {
             name: Arc<str>,
         }
 
-        let json = json!({
-            "extensions": {
-                "persistedQuery": {
-                    "version": 1,
-                    "sha256Hash": "1ac33ddab5d39a3a9c27802774e6d78b9405cc188c6f75aed007df2a32737c72"
-                }
-            },
-            "operationName": "queryArtistOverview",
-            "variables": {
-                "locale": "",
-                "uri": format!("spotify:artist:{id}"),
-            },
-        });
-        let request =
-            &RequestBuilder::new("pathfinder/v2/query".to_string(), Method::Post, Some(json))
-                .set_base_uri("api-partner.spotify.com")
-                .header("User-Agent", Self::user_agent())
-                // `api-partner` rejects the Web API OAuth token with a 403; it
-                // needs the first-party Login5 bearer + client-token.
-                .partner_auth();
+        let request = &Self::artist_overview_request(id);
         // The cache has no versioning, so the bucket name is effectively the
         // schema version: changing the shape parsed here needs a new one.
-        let result: Cached<Welcome> = self.load_cached(request, "artist-overview-v2", id)?;
+        let result: Cached<Welcome> = self.load_cached(request, ARTIST_OVERVIEW, id)?;
         Ok(result.map(|welcome| {
             let union = welcome.data.artist_union;
 
@@ -1394,6 +1378,30 @@ impl WebApi {
         self.load(request)
     }
 
+    /// The pathfinder `queryArtistOverview` request; its response is cached whole under
+    /// [`ARTIST_OVERVIEW`] and read by the artist page and by Dynamic Lyrics.
+    fn artist_overview_request(id: &str) -> RequestBuilder {
+        let json = json!({
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": "1ac33ddab5d39a3a9c27802774e6d78b9405cc188c6f75aed007df2a32737c72"
+                }
+            },
+            "operationName": "queryArtistOverview",
+            "variables": {
+                "locale": "",
+                "uri": format!("spotify:artist:{id}"),
+            },
+        });
+        RequestBuilder::new("pathfinder/v2/query".to_string(), Method::Post, Some(json))
+            .set_base_uri("api-partner.spotify.com")
+            .header("User-Agent", Self::user_agent())
+            // `api-partner` rejects the Web API OAuth token with a 403; it
+            // needs the first-party Login5 bearer + client-token.
+            .partner_auth()
+    }
+
     pub fn get_track_lyrics(&self, track_id: String) -> Result<TrackLyrics, Error> {
         #[cfg(feature = "demo")]
         if crate::demo::active() {
@@ -1420,6 +1428,129 @@ impl WebApi {
 
         let lyrics: Cached<Root> = self.load_cached(request, "lyrics", &track_id)?;
         Ok(lyrics.data.lyrics)
+    }
+}
+
+/// What Dynamic Lyrics asks of Spotify besides the lyrics.
+impl WebApi {
+    /// Spotify's analysis of a recording (its beats, bars, sections and loudness) as the raw
+    /// JSON: from the client service, else from the Web API.
+    pub fn get_audio_analysis(&self, track_id: &str) -> Result<Vec<u8>, Error> {
+        #[cfg(feature = "demo")]
+        if crate::demo::active() {
+            return Err(Error::WebApiError("No audio analysis in the demo".into()));
+        }
+        let spclient = RequestBuilder::new(
+            format!("audio-attributes/v1/audio-analysis/{track_id}"),
+            Method::Get,
+            None,
+        )
+        .set_base_uri("spclient.wg.spotify.com")
+        .partner_auth()
+        .query("format", "json");
+        match self.load_raw(&spclient) {
+            Ok(bytes) => Ok(bytes),
+            Err(first) => {
+                let web = RequestBuilder::new(format!("v1/audio-analysis/{track_id}"), Method::Get, None);
+                self.load_raw(&web).map_err(|second| {
+                    Error::WebApiError(format!("client service: {first}; Web API: {second}"))
+                })
+            }
+        }
+    }
+
+    /// An artist's genres, as Spotify names them. Read from the same cached response as
+    /// [`Self::get_artist`]; asked with the first-party token when the Web API one fails.
+    pub fn get_artist_genres(&self, id: &str) -> Result<Vec<String>, Error> {
+        #[cfg(feature = "demo")]
+        if crate::demo::active() {
+            return Ok(Vec::new());
+        }
+        #[derive(Clone, Deserialize)]
+        struct Genres {
+            #[serde(default)]
+            genres: Vec<String>,
+        }
+        let request = RequestBuilder::new(format!("v1/artists/{id}"), Method::Get, None);
+        let result: Result<Cached<Genres>, Error> = self.load_cached(&request, "artist", id);
+        match result {
+            Ok(found) => Ok(found.data.genres),
+            Err(_) => {
+                let found: Cached<Genres> = self.load_cached(&request.partner_auth(), "artist", id)?;
+                Ok(found.data.genres)
+            }
+        }
+    }
+
+    /// Pictures of an artist, best first: their portrait, then their page's header and gallery,
+    /// each at its largest size.
+    pub fn get_artist_photos(&self, id: &str) -> Result<Vec<Arc<str>>, Error> {
+        #[cfg(feature = "demo")]
+        if crate::demo::active() {
+            return Ok(Vec::new());
+        }
+        #[derive(Clone, Deserialize)]
+        struct Welcome {
+            data: WelcomeData,
+        }
+        #[derive(Clone, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WelcomeData {
+            artist_union: ArtistUnion,
+        }
+        #[derive(Clone, Deserialize)]
+        struct ArtistUnion {
+            visuals: Option<Visuals>,
+        }
+        #[derive(Clone, Default, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Visuals {
+            avatar_image: Option<Sources>,
+            header_image: Option<Sources>,
+            gallery: Option<Gallery>,
+        }
+        #[derive(Clone, Default, Deserialize)]
+        struct Gallery {
+            #[serde(default)]
+            items: Vec<Sources>,
+        }
+        #[derive(Clone, Default, Deserialize)]
+        struct Sources {
+            #[serde(default)]
+            sources: Vec<Image>,
+        }
+        fn largest(sources: &Sources) -> Option<Arc<str>> {
+            sources
+                .sources
+                .iter()
+                .max_by_key(|image| image.width.unwrap_or(0) * image.height.unwrap_or(1).max(1))
+                .map(|image| image.url.clone())
+        }
+        let request = Self::artist_overview_request(id);
+        let result: Cached<Welcome> = self.load_cached(&request, ARTIST_OVERVIEW, id)?;
+        let visuals = result.data.data.artist_union.visuals.unwrap_or_default();
+        let mut urls: Vec<Arc<str>> = Vec::new();
+        let gallery = visuals.gallery.unwrap_or_default();
+        let found = visuals
+            .avatar_image
+            .iter()
+            .chain(visuals.header_image.iter())
+            .chain(gallery.items.iter())
+            .filter_map(largest);
+        for url in found {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+        Ok(urls)
+    }
+
+    /// The body of a response, uncached.
+    fn load_raw(&self, request: &RequestBuilder) -> Result<Vec<u8>, Error> {
+        let response = Self::with_retry(|| self.request(request))?;
+        let mut body = Vec::new();
+        response.into_body().into_reader().read_to_end(&mut body)?;
+        Ok(body)
     }
 }
 

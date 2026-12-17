@@ -303,17 +303,37 @@ fn read_back(
     image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| "bad frame size".to_string())
 }
 
-/// Dynamic Lyrics without a window: a contact sheet of frames from the demo song's film.
+/// Dynamic Lyrics without a window: a contact sheet of frames from a song's film.
 #[derive(Debug, Clone)]
 pub struct FilmShot {
     pub width: u32,
     pub height: u32,
+    /// Which demo song, when no lyrics file is given.
     pub track: usize,
-    /// Cycle every look and background through the shots, to see them all.
+    /// Give the sung shots every layout, backdrop and word effect in turn, to see them all.
     pub all_kinds: bool,
     pub frames: usize,
     /// Seconds into each shot to show; negative picks a moment near the shot's middle.
     pub into: f32,
+    /// A song of your own: timed lyrics in LRC form.
+    pub lrc: Option<PathBuf>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub genres: Vec<String>,
+    /// The cover, instead of a painted one.
+    pub cover: Option<PathBuf>,
+    /// Photos of the artist.
+    pub photos: Vec<PathBuf>,
+    /// Spotify's audio analysis of the song, as JSON.
+    pub analysis: Option<PathBuf>,
+    /// A steady beat at this tempo, standing in for Spotify's analysis.
+    pub bpm: Option<f32>,
+    /// A look to use instead of the one the song suggests.
+    pub look: Option<kinetic::Look>,
+    /// Song times to show, instead of one frame per shot.
+    pub at: Vec<f32>,
+    /// Frames across the sheet.
+    pub columns: u32,
 }
 
 impl Default for FilmShot {
@@ -325,80 +345,272 @@ impl Default for FilmShot {
             all_kinds: false,
             frames: 12,
             into: -1.0,
+            lrc: None,
+            title: None,
+            artist: None,
+            genres: Vec::new(),
+            cover: None,
+            photos: Vec::new(),
+            analysis: None,
+            bpm: None,
+            look: None,
+            at: Vec::new(),
+            columns: 3,
         }
     }
 }
 
-fn demo_film(shot: &FilmShot) -> (kinetic::Film, cover::Cover) {
-    let track = &demo::tracks()[shot.track % 2];
-    let art = cover::from_image(demo::cover(shot.track));
-    let lyrics = track.lyrics();
+/// Reads timed lyrics in LRC form: `[mm:ss.xx] words`, one or more times to a line.
+pub fn parse_lrc(text: &str) -> Vec<crate::ipc::LyricLine> {
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let mut rest = raw.trim();
+        let mut stamps = Vec::new();
+        while let Some(inner) = rest.strip_prefix('[') {
+            let Some(end) = inner.find(']') else { break };
+            if let Some(ms) = lrc_time(&inner[..end]) {
+                stamps.push(ms);
+            }
+            rest = inner[end + 1..].trim_start();
+        }
+        for ms in stamps {
+            lines.push(crate::ipc::LyricLine {
+                start_ms: ms,
+                end_ms: 0,
+                text: rest.to_string(),
+            });
+        }
+    }
+    lines.sort_by_key(|l| l.start_ms);
+    lines
+}
+
+fn lrc_time(tag: &str) -> Option<u64> {
+    let (m, s) = tag.split_once(':')?;
+    let m: u64 = m.trim().parse().ok()?;
+    let s: f64 = s.trim().parse().ok()?;
+    Some(m * 60_000 + (s * 1000.0).round() as u64)
+}
+
+/// A beat that never drifts, bars of four, and nothing else heard.
+fn steady_beat(bpm: f32, duration: f32) -> kinetic::music::Analysis {
+    let period = 60.0 / bpm.clamp(40.0, 240.0);
+    let beats: Vec<f32> = (0..)
+        .map(|i| i as f32 * period)
+        .take_while(|&t| t < duration)
+        .collect();
+    let bars = beats.iter().step_by(4).copied().collect();
+    kinetic::music::Analysis {
+        duration,
+        tempo: bpm,
+        loudness: -8.0,
+        beats,
+        bars,
+        ..Default::default()
+    }
+}
+
+fn open_image(path: &PathBuf) -> Result<image::RgbaImage, String> {
+    image::open(path)
+        .map(|i| i.to_rgba8())
+        .map_err(|err| format!("cannot open {}: {err}", path.display()))
+}
+
+/// The film for the song the shot names, and the pictures it draws from, the cover first.
+fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), String> {
+    use crate::ipc::{LyricsPayload, LyricsStatus};
+    let tracks = demo::tracks();
+    let track = &tracks[shot.track % tracks.len()];
+    let (lyrics, id, mut title, mut artist, album, duration) = match &shot.lrc {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+            let lines = parse_lrc(&text);
+            let end = lines.last().map_or(0, |l| l.start_ms) as f32 / 1000.0 + 10.0;
+            let name = path
+                .file_stem()
+                .map_or("Untitled".into(), |s| s.to_string_lossy().replace(['-', '_'], " "));
+            let id = format!("lrc:{}", path.display());
+            let payload = LyricsPayload {
+                track_id: id.clone(),
+                status: LyricsStatus::Synced,
+                lines,
+            };
+            (payload, id, name, "Test Artist".to_string(), String::new(), end)
+        }
+        None => (
+            track.lyrics(),
+            track.info.id.clone(),
+            track.info.title.clone(),
+            track.info.artist.clone(),
+            track.info.album.clone(),
+            track.info.duration_ms as f32 / 1000.0,
+        ),
+    };
+    if let Some(t) = &shot.title {
+        title = t.clone();
+    }
+    if let Some(a) = &shot.artist {
+        artist = a.clone();
+    }
+    let art = match &shot.cover {
+        Some(path) => cover::from_image(open_image(path)?),
+        None => cover::from_image(demo::cover(shot.track)),
+    };
+    let mut photos = vec![art.photo()];
+    let mut pictures = Vec::new();
+    for path in &shot.photos {
+        let photo = cover::photo(&open_image(path)?);
+        pictures.push(kinetic::PictureInput {
+            kind: kinetic::PictureKind::Artist,
+            file: path.display().to_string(),
+            luma: photo.luma,
+            aspect: photo.aspect,
+        });
+        photos.push(photo);
+    }
+    let analysis = match (&shot.analysis, shot.bpm) {
+        (Some(path), _) => {
+            let bytes = std::fs::read(path)
+                .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+            Some(
+                kinetic::music::Analysis::from_json(&bytes)
+                    .ok_or_else(|| format!("{} is not an audio analysis", path.display()))?,
+            )
+        }
+        (None, Some(bpm)) => Some(steady_beat(bpm, duration)),
+        (None, None) => None,
+    };
     let input = kinetic::FilmInput {
-        track_id: &track.info.id,
-        title: &track.info.title,
-        artist: &track.info.artist,
-        album: &track.info.album,
-        duration: track.info.duration_ms as f32 / 1000.0,
+        track_id: &id,
+        title: &title,
+        artist: &artist,
+        album: &album,
+        duration,
         lyrics: &lyrics,
         cover: Some(&art),
+        analysis: analysis.as_ref(),
+        genres: &shot.genres,
+        pictures: &pictures,
+        look: shot.look,
     };
     let mut film = kinetic::direct(&input);
     if shot.all_kinds {
-        use kinetic::{Back, Kind};
-        let kinds = [
-            Kind::Labels,
-            Kind::Giant,
-            Kind::Scatter,
-            Kind::Echo,
-            Kind::Arc,
-            Kind::Neon,
-            Kind::Tile,
-            Kind::Typewriter,
-            Kind::Burst,
-            Kind::Blocks,
-            Kind::Stack,
-        ];
-        let backs = [
-            Back::Cover,
-            Back::Solid,
-            Back::Duotone,
-            Back::Halftone,
-            Back::Split,
-            Back::Paper,
-        ];
-        let mut k = 0;
-        for s in film.shots.iter_mut() {
-            if matches!(s.kind, Kind::Title | Kind::Interlude) || s.words.is_empty() {
-                continue;
-            }
-            s.kind = kinds[k % kinds.len()];
-            s.back = if s.kind == Kind::Neon {
-                Back::Night
-            } else {
-                backs[k % backs.len()]
-            };
-            s.face = match s.kind {
-                Kind::Labels | Kind::Arc => film.faces.label,
-                Kind::Neon => film.faces.script,
-                Kind::Typewriter => film.faces.mono,
-                _ => film.faces.display,
-            };
-            k += 1;
-        }
+        every_kind(&mut film);
     }
-    (film, art)
+    Ok((film, photos))
 }
 
-/// Saves a grid of frames, one per shot, as a PNG.
+/// Gives the sung shots every layout, backdrop and word effect in turn.
+fn every_kind(film: &mut kinetic::Film) {
+    use kinetic::{Back, Fx, Layout};
+    const BACKS: [Back; 19] = [
+        Back::Image,
+        Back::Solid,
+        Back::Duotone,
+        Back::Halftone,
+        Back::Xerox,
+        Back::Poster,
+        Back::Blur,
+        Back::Split,
+        Back::Paper,
+        Back::Rays,
+        Back::Aura,
+        Back::Stripes,
+        Back::Grid,
+        Back::Stars,
+        Back::Checker,
+        Back::Collage,
+        Back::Tunnel,
+        Back::Screen,
+        Back::Smoke,
+    ];
+    const FXS: [Fx; 15] = [
+        Fx::Fall,
+        Fx::Rise,
+        Fx::Shake,
+        Fx::Spin,
+        Fx::Stretch,
+        Fx::Glitch,
+        Fx::Flicker,
+        Fx::Melt,
+        Fx::Burn,
+        Fx::Freeze,
+        Fx::Explode,
+        Fx::Wave,
+        Fx::Big,
+        Fx::Small,
+        Fx::Echo,
+    ];
+    let faces = film.faces;
+    let mut k = 0;
+    for s in film.shots.iter_mut() {
+        if !Layout::SUNG.contains(&s.layout) || s.words.is_empty() {
+            continue;
+        }
+        s.layout = Layout::SUNG[k % Layout::SUNG.len()];
+        s.back = Some(BACKS[k % BACKS.len()]);
+        s.face = match s.layout {
+            Layout::Labels | Layout::Arc | Layout::Grid | Layout::Bubbles => faces.label,
+            Layout::Neon => faces.script,
+            Layout::Typewriter => faces.mono,
+            Layout::Stack | Layout::Flow => faces.serif,
+            _ => faces.display,
+        };
+        if let Some(w) = s.words.iter_mut().rev().find(|w| w.text.chars().count() > 3) {
+            w.fx = FXS[k % FXS.len()];
+            w.emphasis = true;
+        }
+        k += 1;
+    }
+}
+
+/// Saves a grid of frames, one per shot or one per time asked for, as a PNG.
 pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
     let (device, queue) = gpu()?;
-    let (film, art) = demo_film(shot);
+    let (film, photos) = demo_film(shot)?;
     eprintln!(
-        "film: {:?}, {} shots, faces {:?}",
-        film.style,
+        "film: {:?}, beat {:?} at {:.0} bpm, {} scenes, {} shots, faces {:?}",
+        film.look,
+        film.music.source,
+        film.music.tempo,
+        film.scenes.len(),
         film.shots.len(),
         film.faces
     );
+    for s in &film.scenes {
+        eprintln!(
+            "  scene {:6.2}–{:6.2} {:?} {:?} {:?} {:?} motif {:?} repeat {}",
+            s.start, s.end, s.role, s.back, s.tone, s.particles, s.motif, s.repeat
+        );
+    }
+    for s in &film.shots {
+        // Each word, `*` when it carries the line, its effect in brackets.
+        let words: Vec<String> = s
+            .words
+            .iter()
+            .map(|w| {
+                let mut t = w.text.clone();
+                if w.emphasis {
+                    t.push('*');
+                }
+                if w.fx != kinetic::film::Fx::None {
+                    t.push_str(&format!("[{:?}]", w.fx));
+                }
+                t
+            })
+            .collect();
+        eprintln!(
+            "  shot {:6.2}–{:6.2} {:?} {:?} {:?}{} “{}”",
+            s.start,
+            s.end,
+            s.layout,
+            s.face,
+            s.enter,
+            if s.chorus { " chorus" } else { "" },
+            words.join(" ")
+        );
+    }
     let (texture, view) = target(&device, shot.width, shot.height);
     let mut player = Kinetic::new(
         device.clone(),
@@ -408,27 +620,50 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         shot.height,
         Kinetic::text_engine(),
     );
-    let times: Vec<(f64, String)> = film
-        .shots
-        .iter()
-        .take(shot.frames)
-        .map(|s| {
-            let len = s.end - s.start;
-            let into = if shot.into >= 0.0 {
-                shot.into.min(len - 0.05)
-            } else {
-                (len * 0.6).min(2.2)
-            };
-            (
-                (s.start + into) as f64,
-                format!("{:?}/{:?}", s.kind, s.back),
-            )
-        })
-        .collect();
-    player.set_film(Some(Arc::new(film)), Some(&art));
-    let cols = 3u32;
+    let label = |s: &kinetic::Shot, t: f32| {
+        let words: Vec<&str> = s.words.iter().map(|w| w.text.as_str()).collect();
+        let back = s
+            .back
+            .unwrap_or_else(|| film.scenes[film.scene_at(t)].back);
+        let mut line = words.join(" ");
+        if line.chars().count() > 48 {
+            line = line.chars().take(47).collect::<String>() + "…";
+        }
+        format!("{:?}/{:?}/{:?} “{line}”", s.layout, back, s.face)
+    };
+    let times: Vec<(f64, String)> = if shot.at.is_empty() {
+        film.shots
+            .iter()
+            .take(shot.frames)
+            .map(|s| {
+                let len = s.end - s.start;
+                let into = if shot.into >= 0.0 {
+                    shot.into.min(len - 0.05)
+                } else {
+                    (len * 0.6).min(2.2)
+                };
+                let t = s.start + into;
+                (t as f64, label(s, t))
+            })
+            .collect()
+    } else {
+        shot.at
+            .iter()
+            .map(|&t| {
+                let s = &film.shots[kinetic::current_shot(&film.shots, t)];
+                (t as f64, label(s, t))
+            })
+            .collect()
+    };
+    player.set_film(Some(Arc::new(film)), &photos);
+    let cols = shot.columns.max(1);
     let rows = (times.len() as u32).div_ceil(cols);
-    let (tw, th) = (shot.width / 2, shot.height / 2);
+    // One frame is kept at full size.
+    let (tw, th) = if times.len() == 1 {
+        (shot.width, shot.height)
+    } else {
+        (shot.width / 2, shot.height / 2)
+    };
     let mut sheet = image::RgbaImage::new(tw * cols, th * rows.max(1));
     for (i, (t, label)) in times.iter().enumerate() {
         player.sync(*t, false);
@@ -453,7 +688,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
 /// The CPU cost of Dynamic Lyrics frames: composing, uploading and recording.
 pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let (device, queue) = gpu()?;
-    let (film, art) = demo_film(shot);
+    let (film, photos) = demo_film(shot)?;
     let (_texture, view) = target(&device, shot.width, shot.height);
     let mut player = Kinetic::new(
         device.clone(),
@@ -464,11 +699,12 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
         Kinetic::text_engine(),
     );
     let start = film.shots.get(1).map_or(0.0, |s| s.start as f64);
-    player.set_film(Some(Arc::new(film)), Some(&art));
-    let mut t = start;
+    let end = film.duration as f64;
+    player.set_film(Some(Arc::new(film)), &photos);
     // Warm up the words of the whole song, as a long session would have.
     let warm = Instant::now();
-    for _ in 0..(60 * 20) {
+    let mut t = 0.0;
+    while t < end {
         player.sync(t, false);
         player.render(&view);
         t += 0.25;
@@ -479,24 +715,50 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
         .map_err(|err| err.to_string())?;
     let mut t = start;
     let mut samples = Vec::with_capacity(frames);
+    let mut built = Vec::with_capacity(frames);
+    let mut quads = 0usize;
+    let (mut cover, mut cover_max) = (0.0f64, 0.0f32);
     for frame in 0..frames {
         player.sync(t, false);
         let started = Instant::now();
-        player.render(&view);
+        let next = player.build_frame();
+        let laid = Instant::now();
+        player.draw_frame(&view, next, None);
         samples.push(started.elapsed().as_secs_f64() * 1e6);
+        built.push(laid.duration_since(started).as_secs_f64() * 1e6);
+        quads = quads.max(player.quads());
+        let covered = player.coverage();
+        cover += covered as f64;
+        cover_max = cover_max.max(covered);
         if frame % 4 == 3 {
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .map_err(|err| err.to_string())?;
         }
         t += 1.0 / 60.0;
+        if t >= end {
+            t = start;
+        }
     }
-    samples.sort_by(f64::total_cmp);
-    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    let summary = |samples: &mut Vec<f64>| {
+        samples.sort_by(f64::total_cmp);
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        format!(
+            "mean {mean:.0} µs, median {:.0} µs, p99 {:.0} µs, max {:.0} µs",
+            samples[samples.len() / 2],
+            samples[(samples.len() * 99) / 100],
+            samples[samples.len() - 1]
+        )
+    };
     Ok(format!(
-        "{frames} frames: mean {mean:.0} µs, median {:.0} µs, p99 {:.0} µs (warm-up of the whole song {:.0} ms)",
-        samples[samples.len() / 2],
-        samples[(samples.len() * 99) / 100],
-        warm.as_secs_f64() * 1e3
+        "{frames} frames, at most {quads} quads (warm-up of the whole song {:.0} ms)\n  \
+         pixels shaded: {:.1}× the screen on average, {:.1}× at most\n  \
+         building the frame (layout, effects, quads): {}\n  \
+         whole frame with upload and submit: {}",
+        warm.as_secs_f64() * 1e3,
+        cover / frames as f64,
+        cover_max,
+        summary(&mut built),
+        summary(&mut samples),
     ))
 }

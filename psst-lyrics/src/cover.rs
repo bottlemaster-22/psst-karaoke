@@ -57,6 +57,95 @@ pub fn from_image(image: RgbaImage) -> Cover {
     }
 }
 
+/// Side of the square textures Dynamic Lyrics keeps its pictures in.
+pub const PHOTO_SIDE: u32 = 512;
+
+/// A picture for Dynamic Lyrics, squeezed into a square with every mip down to one pixel.
+/// `aspect` (width over height) says how to unsqueeze it when drawn.
+#[derive(Clone)]
+pub struct Photo {
+    pub mips: Vec<RgbaImage>,
+    pub aspect: f32,
+    pub luma: f32,
+}
+
+pub fn photo(image: &RgbaImage) -> Photo {
+    let (w, h) = image.dimensions();
+    let aspect = w.max(1) as f32 / h.max(1) as f32;
+    let base = if (w, h) == (PHOTO_SIDE, PHOTO_SIDE) {
+        image.clone()
+    } else {
+        imageops::resize(image, PHOTO_SIDE, PHOTO_SIDE, FilterType::Triangle)
+    };
+    let mut mips = vec![base];
+    while mips.last().is_some_and(|m| m.width() > 1) {
+        let last = mips.last().unwrap();
+        let side = (last.width() / 2).max(1);
+        mips.push(imageops::resize(last, side, side, FilterType::Triangle));
+    }
+    let small = mips.iter().find(|m| m.width() <= 32).unwrap_or(&mips[0]);
+    let (_, luma) = colors(small);
+    Photo { mips, aspect, luma }
+}
+
+impl Cover {
+    pub fn photo(&self) -> Photo {
+        photo(&self.mips[0])
+    }
+}
+
+/// A picture for Dynamic Lyrics from an image file's bytes.
+pub fn decode_photo(bytes: &[u8]) -> Option<Photo> {
+    match image::load_from_memory(bytes) {
+        Ok(image) => Some(photo(&image.to_rgba8())),
+        Err(err) => {
+            log::warn!("dynamic lyrics: cannot decode a picture: {err}");
+            None
+        }
+    }
+}
+
+/// A picture made ready to keep for Dynamic Lyrics: as JPEG with no side longer than
+/// [`PHOTO_SIDE`], and what the director needs to know of it.
+pub struct KeptPhoto {
+    pub jpeg: Vec<u8>,
+    pub luma: f32,
+    /// Width over height.
+    pub aspect: f32,
+}
+
+/// Shrinks a downloaded picture for keeping. Pictures too small to fill a screen are refused.
+pub fn keep_photo(bytes: &[u8]) -> Option<KeptPhoto> {
+    let image = image::load_from_memory(bytes).ok()?.to_rgb8();
+    let (w, h) = image.dimensions();
+    if w.min(h) < 160 {
+        return None;
+    }
+    let long = w.max(h);
+    let image = if long > PHOTO_SIDE {
+        let f = PHOTO_SIDE as f32 / long as f32;
+        let (nw, nh) = (((w as f32 * f).round() as u32).max(1), ((h as f32 * f).round() as u32).max(1));
+        imageops::resize(&image, nw, nh, FilterType::Triangle)
+    } else {
+        image
+    };
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88)
+        .encode_image(&image)
+        .ok()?;
+    let small = imageops::resize(&image, 32, 32, FilterType::Triangle);
+    let rgba = RgbaImage::from_fn(32, 32, |x, y| {
+        let p = small.get_pixel(x, y).0;
+        Rgba([p[0], p[1], p[2], 255])
+    });
+    let (_, luma) = colors(&rgba);
+    Some(KeptPhoto {
+        jpeg,
+        luma,
+        aspect: w as f32 / h as f32,
+    })
+}
+
 /// Shown while a track has no art: a deep, slowly shifting gradient.
 pub fn placeholder() -> Cover {
     let size = 256;

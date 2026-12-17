@@ -55,10 +55,31 @@ pub struct Entry {
     pub size: u64,
 }
 
-/// What a lyrics view needs to play a film.
+/// What a lyrics view needs to play a film: the film, its cover, and the files of the other
+/// pictures it shows, in the film's order (`None` where one has gone missing).
 pub struct Loaded {
     pub film: Arc<Film>,
     pub cover: Option<Vec<u8>>,
+    pub pictures: Vec<Option<Vec<u8>>>,
+}
+
+/// Where the pictures of the artists are kept, shared by all their songs.
+const ARTISTS: &str = "artists";
+
+/// Pictures kept of one artist, with what the director needs to know of each.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    photos: Vec<KeptEntry>,
+    /// Seconds since 1970 when they were fetched.
+    fetched: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct KeptEntry {
+    file: String,
+    luma: f32,
+    aspect: f32,
 }
 
 pub struct Dynamic {
@@ -122,15 +143,21 @@ impl Dynamic {
         }
     }
 
+    /// A film made by this version of the director is saved for the song. Films from an
+    /// older one count as missing, so they are made again.
     pub fn has(&self, id: &TrackId) -> bool {
         self.index
             .tracks
             .get(&id.0.to_base62())
-            .is_some_and(|r| r.film)
+            .is_some_and(|r| r.film && r.version == kinetic::FILM_VERSION)
     }
 
     pub fn count(&self) -> usize {
-        self.index.tracks.values().filter(|r| r.film).count()
+        self.index
+            .tracks
+            .values()
+            .filter(|r| r.film && r.version == kinetic::FILM_VERSION)
+            .count()
     }
 
     pub fn is_queued(&self, id: &TrackId) -> bool {
@@ -183,9 +210,15 @@ impl Dynamic {
         if film.version != kinetic::FILM_VERSION {
             return None;
         }
+        let pictures = film
+            .pictures
+            .iter()
+            .map(|p| safe_path(dir, &p.file).and_then(|path| fs::read(path).ok()))
+            .collect();
         Some(Loaded {
             film: Arc::new(film),
             cover: fs::read(folder.join("cover.jpg")).ok(),
+            pictures,
         })
     }
 
@@ -206,6 +239,7 @@ impl Dynamic {
         for key in keys {
             let _ = fs::remove_dir_all(self.dir.join(&key));
         }
+        let _ = fs::remove_dir_all(self.dir.join(ARTISTS));
         self.index.tracks.retain(|_, r| r.offset_ms != 0);
         for record in self.index.tracks.values_mut() {
             record.film = false;
@@ -300,6 +334,43 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
     let cover_bytes = cover_url.and_then(|url| api.get_image_bytes(url).ok());
     let cover = cover_bytes.as_deref().map(psst_lyrics::decode_cover);
 
+    // The artists' genres and pictures: several of the main artist, one of each other.
+    let mut genres: Vec<String> = Vec::new();
+    let mut pictures: Vec<kinetic::PictureInput> = Vec::new();
+    for (n, artist) in track.artists.iter().take(3).enumerate() {
+        match api.get_artist_genres(&artist.id) {
+            Ok(found) => {
+                for genre in found {
+                    if !genres.contains(&genre) {
+                        genres.push(genre);
+                    }
+                }
+            }
+            Err(err) => log::info!("dynamic lyrics: no genres for {}: {err}", artist.name),
+        }
+        let wanted = if n == 0 { 4 } else { 1 };
+        for (k, kept) in artist_pictures(dir, &api, &artist.id, wanted).into_iter().enumerate() {
+            pictures.push(kinetic::PictureInput {
+                kind: if n == 0 && k > 0 {
+                    kinetic::PictureKind::Gallery
+                } else {
+                    kinetic::PictureKind::Artist
+                },
+                file: kept.file,
+                luma: kept.luma,
+                aspect: kept.aspect,
+            });
+        }
+    }
+    // The recording's beats, bars and loudness, when Spotify will give them.
+    let analysis = match api.get_audio_analysis(&id) {
+        Ok(bytes) => kinetic::music::Analysis::from_json(&bytes),
+        Err(err) => {
+            log::info!("dynamic lyrics: no audio analysis for {}: {err}", track.name);
+            None
+        }
+    };
+
     let film = kinetic::direct(&kinetic::FilmInput {
         track_id: &id,
         title: &track.name,
@@ -308,6 +379,10 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
         duration: track.duration.as_secs_f32(),
         lyrics: &payload,
         cover: cover.as_ref(),
+        analysis: analysis.as_ref(),
+        genres: &genres,
+        pictures: &pictures,
+        look: None,
     });
 
     let folder = dir.join(&id);
@@ -334,6 +409,77 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
         version: kinetic::FILM_VERSION,
         offset_ms: 0,
     })
+}
+
+/// Up to `wanted` pictures of an artist, fetched once and kept under `artists/<id>/` as small
+/// JPEGs; paths are relative to the Dynamic Lyrics folder.
+fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> Vec<KeptEntry> {
+    if artist_id.is_empty() || !artist_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Vec::new();
+    }
+    let folder = dir.join(ARTISTS).join(artist_id);
+    let list = folder.join("pictures.json");
+    let mut kept: Kept = fs::read(&list)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    kept.photos.retain(|p| safe_path(dir, &p.file).is_some_and(|path| path.is_file()));
+    // Each fetch keeps up to four, so what was fetched in the last month is all there is.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let fresh = kept.fetched > 0 && now.saturating_sub(kept.fetched) < 30 * 24 * 3600;
+    if fresh || kept.photos.len() >= wanted {
+        kept.photos.truncate(wanted);
+        return kept.photos;
+    }
+    let urls = match api.get_artist_photos(artist_id) {
+        Ok(urls) => urls,
+        Err(err) => {
+            log::info!("dynamic lyrics: no pictures of artist {artist_id}: {err}");
+            kept.photos.truncate(wanted);
+            return kept.photos;
+        }
+    };
+    if fs::create_dir_all(&folder).is_err() {
+        return Vec::new();
+    }
+    let mut photos = Vec::new();
+    for (k, url) in urls.into_iter().enumerate() {
+        if photos.len() >= wanted.max(4) {
+            break;
+        }
+        let Ok(bytes) = api.get_image_bytes(url) else { continue };
+        let Some(photo) = psst_lyrics::keep_photo(&bytes) else { continue };
+        let name = format!("{k}.jpg");
+        if fs::write(folder.join(&name), &photo.jpeg).is_err() {
+            continue;
+        }
+        photos.push(KeptEntry {
+            file: format!("{ARTISTS}/{artist_id}/{name}"),
+            luma: photo.luma,
+            aspect: photo.aspect,
+        });
+    }
+    let record = Kept {
+        photos: photos.clone(),
+        fetched: now,
+    };
+    if let Ok(json) = serde_json::to_vec_pretty(&record) {
+        let _ = fs::write(&list, json);
+    }
+    photos.truncate(wanted);
+    photos
+}
+
+/// A kept file's path, if `file` stays inside the Dynamic Lyrics folder.
+fn safe_path(dir: &Path, file: &str) -> Option<PathBuf> {
+    let relative = Path::new(file);
+    let plain = relative
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    plain.then(|| dir.join(relative))
 }
 
 /// Spotify's lyrics as the lyrics view takes them.

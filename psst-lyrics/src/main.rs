@@ -13,8 +13,12 @@ psst-lyrics --render OUT.png   save one demo frame; with --at SECONDS --size WxH
                                --track N --paused --help-overlay --idle --pointer X,Y
 psst-lyrics --bench FRAMES     measure the CPU cost of a frame (takes the --render options)
 psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH --track N
-                               --frames N --into SECONDS --all-kinds
-psst-lyrics --film-bench N     measure the CPU cost of a Dynamic Lyrics frame";
+                               --frames N --into SECONDS --all-kinds --times T1,T2,..
+                               --columns N, and for a song of your own --lrc FILE --title T
+                               --artist A --genres G1,G2 --cover IMAGE --photo IMAGE
+                               --analysis JSON --bpm N --look NAME
+psst-lyrics --film-bench N     measure the CPU cost of a Dynamic Lyrics frame (takes the
+                               --film options)";
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -92,6 +96,43 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "--into needs seconds")?
             }
             "--all-kinds" => film_shot.all_kinds = true,
+            "--lrc" => film_shot.lrc = Some(PathBuf::from(value("--lrc")?)),
+            "--title" => film_shot.title = Some(value("--title")?),
+            "--artist" => film_shot.artist = Some(value("--artist")?),
+            "--genres" => {
+                film_shot.genres = value("--genres")?
+                    .split(',')
+                    .map(|g| g.trim().to_string())
+                    .filter(|g| !g.is_empty())
+                    .collect()
+            }
+            "--cover" => film_shot.cover = Some(PathBuf::from(value("--cover")?)),
+            "--photo" => film_shot.photos.push(PathBuf::from(value("--photo")?)),
+            "--analysis" => film_shot.analysis = Some(PathBuf::from(value("--analysis")?)),
+            "--bpm" => {
+                film_shot.bpm = Some(value("--bpm")?.parse().map_err(|_| "--bpm needs a number")?)
+            }
+            "--look" => {
+                let name = value("--look")?;
+                film_shot.look = Some(
+                    psst_lyrics::kinetic::Look::ALL
+                        .into_iter()
+                        .find(|l| format!("{l:?}").eq_ignore_ascii_case(&name))
+                        .ok_or(format!("no look called {name}"))?,
+                )
+            }
+            "--times" => {
+                film_shot.at = value("--times")?
+                    .split(',')
+                    .map(|t| t.trim().parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "--times looks like 12.5,30,41")?
+            }
+            "--columns" => {
+                film_shot.columns = value("--columns")?
+                    .parse()
+                    .map_err(|_| "--columns needs a number")?
+            }
             "--paused" => shot.paused = true,
             "--help-overlay" => shot.help = true,
             "--idle" => shot.idle = true,

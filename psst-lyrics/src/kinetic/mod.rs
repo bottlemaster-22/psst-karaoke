@@ -4,6 +4,8 @@
 mod compose;
 pub mod director;
 pub mod film;
+mod lexicon;
+pub mod music;
 mod render;
 
 use std::{
@@ -11,11 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use compose::Options;
-pub use director::{direct, FilmInput};
+pub use compose::{current_shot, Options};
+pub use director::{direct, FilmInput, PictureInput};
 pub use film::*;
 
-use crate::{clock::Clock, cover::Cover, text::TextEngine};
+use crate::{
+    clock::Clock,
+    cover::Photo,
+    text::TextEngine,
+};
 
 /// Time each frame may spend laying out the words of the shots ahead.
 const PREFETCH_BUDGET: Duration = Duration::from_micros(1500);
@@ -88,8 +94,9 @@ impl Kinetic {
         }
     }
 
-    /// The film to play and the cover it was made from.
-    pub fn set_film(&mut self, film: Option<Arc<Film>>, cover: Option<&Cover>) {
+    /// The film to play and its pictures: the cover first, then the film's own pictures in
+    /// order. With none, the film runs on a placeholder cover.
+    pub fn set_film(&mut self, film: Option<Arc<Film>>, photos: &[Photo]) {
         let same = match (&self.film, &film) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -98,12 +105,36 @@ impl Kinetic {
         if same {
             return;
         }
-        match cover {
-            Some(cover) => self.renderer.set_cover(cover),
-            None => self.renderer.set_cover(&crate::cover::placeholder()),
+        if photos.is_empty() {
+            self.renderer.set_photos(&[crate::cover::placeholder().photo()]);
+        } else {
+            self.renderer.set_photos(photos);
         }
         self.film = film;
         self.dirty = true;
+    }
+
+    /// How many quads the last frame drew.
+    pub fn quads(&self) -> usize {
+        self.composer.instances.len()
+    }
+
+    /// The pixels the last frame's quads cover on screen, as a multiple of the screen: the
+    /// fragment work it asked of the GPU.
+    pub(crate) fn coverage(&self) -> f32 {
+        let (w, h) = (self.width as f32, self.height as f32);
+        let mut covered = 0.0;
+        for q in &self.composer.instances {
+            let (sin, cos) = q.xform[0].sin_cos();
+            let (sin, cos) = (sin.abs(), cos.abs());
+            let hx = (cos * q.size[0] + sin * q.size[1]) * 0.5;
+            let hy = (sin * q.size[0] + cos * q.size[1]) * 0.5;
+            let x = ((q.center[0] + hx).min(w) - (q.center[0] - hx).max(0.0)).max(0.0);
+            let y = ((q.center[1] + hy).min(h) - (q.center[1] - hy).max(0.0)).max(0.0);
+            // A turned quad fills only part of its box.
+            covered += x * y * (q.size[0] * q.size[1]) / (4.0 * hx * hy).max(1e-6);
+        }
+        covered / (w * h).max(1.0)
     }
 
     pub fn film(&self) -> Option<&Arc<Film>> {
@@ -172,14 +203,21 @@ impl Kinetic {
 
     /// [`Self::render`], timing its passes on the GPU with `timer`.
     pub fn render_timed(&mut self, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
+        let frame = self.build_frame();
+        self.draw_frame(target, frame, timer);
+    }
+
+    /// The CPU half of a frame: lays out the words at the clock's time and builds the quads.
+    /// Returns that time and the colour to clear to.
+    pub(crate) fn build_frame(&mut self) -> (f32, [f32; 3]) {
         self.last_render = Some(Instant::now());
         self.dirty = false;
         let size = [self.width as f32, self.height as f32];
         let t = self.clock.now() as f32;
         let Some(film) = self.film.clone() else {
-            self.renderer
-                .render(target, size, t, [0.047, 0.047, 0.051], &[], timer);
-            return;
+            self.composer.instances.clear();
+            self.composer.runs.clear();
+            return (t, [0.047, 0.047, 0.051]);
         };
         self.composer
             .prefetch(&film, &mut self.text, t, PREFETCH_BUDGET);
@@ -193,9 +231,27 @@ impl Kinetic {
                 .composer
                 .compose(&film, &mut self.text, t, size, &self.options);
         }
+        (t, clear)
+    }
+
+    /// The GPU half: uploads what changed and records and submits the passes.
+    pub(crate) fn draw_frame(
+        &mut self,
+        target: &wgpu::TextureView,
+        (t, clear): (f32, [f32; 3]),
+        timer: Option<&crate::GpuTimer>,
+    ) {
+        let size = [self.width as f32, self.height as f32];
         self.renderer.sync_atlas(&mut self.text.atlas);
-        self.renderer
-            .render(target, size, t, clear, &self.composer.instances, timer);
+        self.renderer.render(
+            target,
+            size,
+            t,
+            clear,
+            &self.composer.instances,
+            &self.composer.runs,
+            timer,
+        );
     }
 
     /// When the next frame is due: at the frame cap while playing, otherwise only after a
