@@ -1,4 +1,6 @@
-# Psst
+# Psst Karaoke
+
+A fork of [Psst](https://github.com/jpochyla/psst) with a [karaoke lyrics window](#karaoke-lyrics-window): lyrics that fill in word by word, drawn on the GPU so the window stays light enough to keep open next to a game.
 
 A fast Spotify client with a native GUI written in Rust, without Electron.
 Psst is still very early in development, lacking in features, stability, and general user experience.
@@ -9,7 +11,7 @@ Contributions are welcome!
 
 > **ℹ️ As of February 2026, Spotify [changed developer access](https://developer.spotify.com/blog/2026-02-06-update-on-developer-access-and-platform-security), and Psst now requires your own Spotify Developer Client ID for Web API features (search, library, playlists).** Register an app at the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) (redirect URI: `http://127.0.0.1:8888/login` and enable Web API), then enter its Client ID on Psst's sign-in screen.
 
-[![Build](https://github.com/jpochyla/psst/actions/workflows/build.yml/badge.svg)](https://github.com/jpochyla/psst/actions)
+[![Build](https://github.com/bottlemaster-22/psst-karaoke/actions/workflows/build.yml/badge.svg)](https://github.com/bottlemaster-22/psst-karaoke/actions)
 
 ![Screenshot](./psst-gui/assets/screenshot.png)
 
@@ -48,16 +50,16 @@ To try it without Spotify, `cargo run --release -p psst-lyrics` plays two built-
 ## Download
 
 GitHub Actions automatically builds and releases new versions when changes are pushed to the `main` branch.
-You can download the latest release for Windows, Linux, and macOS from the [GitHub Releases page](https://github.com/jpochyla/psst/releases/latest).
+You can download the latest release for Windows, Linux, and macOS from the [GitHub Releases page](https://github.com/bottlemaster-22/psst-karaoke/releases/latest).
 
 | Platform               | Download Link                                                                            |
 | ---------------------- | ---------------------------------------------------------------------------------------- |
-| Linux (x86_64)         | [Download](https://github.com/jpochyla/psst/releases/latest/download/psst-linux-x86_64)  |
-| Linux (aarch64)        | [Download](https://github.com/jpochyla/psst/releases/latest/download/psst-linux-aarch64) |
-| Debian Package (amd64) | [Download](https://github.com/jpochyla/psst/releases/latest/download/psst-amd64.deb)     |
-| Debian Package (arm64) | [Download](https://github.com/jpochyla/psst/releases/latest/download/psst-arm64.deb)     |
-| macOS                  | [Download](https://github.com/jpochyla/psst/releases/latest/download/Psst.dmg)           |
-| Windows                | [Download](https://github.com/jpochyla/psst/releases/latest/download/Psst.exe)           |
+| Linux (x86_64)         | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/psst-linux-x86_64)  |
+| Linux (aarch64)        | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/psst-linux-aarch64) |
+| Debian Package (amd64) | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/psst-amd64.deb)     |
+| Debian Package (arm64) | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/psst-arm64.deb)     |
+| macOS                  | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/Psst.dmg)           |
+| Windows                | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/Psst.exe)           |
 
 Unofficial builds of Psst are also available through the [AUR](https://aur.archlinux.org/packages/psst-git) and [Homebrew](https://formulae.brew.sh/cask/psst).
 
