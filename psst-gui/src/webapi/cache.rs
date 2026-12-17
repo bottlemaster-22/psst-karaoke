@@ -6,8 +6,6 @@ use std::{
     sync::Arc,
 };
 
-use psst_core::cache::mkdir_if_not_exists;
-
 pub struct WebApiCache {
     base: Option<PathBuf>,
 }
@@ -46,7 +44,7 @@ impl WebApiCache {
 
     pub fn set(&self, bucket: &str, key: &str, value: &[u8]) {
         if let Some(path) = self.bucket(bucket) {
-            if let Err(err) = mkdir_if_not_exists(&path) {
+            if let Err(err) = fs::create_dir_all(&path) {
                 log::error!("failed to create WebAPI cache bucket: {err:?}");
             }
         }

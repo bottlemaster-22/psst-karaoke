@@ -11,6 +11,8 @@ repository = "https://github.com/bottlemaster-22/psst-karaoke"
 default = ["cpal"]
 cpal = ["psst-core/cpal"]
 cubeb = ["psst-core/cubeb"]
+# A made-up library for screenshots, used when PSST_DEMO is set. Never in release builds.
+demo = []
 
 [dependencies]
 psst-core = { path = "../psst-core" }

@@ -1395,6 +1395,11 @@ impl WebApi {
     }
 
     pub fn get_track_lyrics(&self, track_id: String) -> Result<TrackLyrics, Error> {
+        #[cfg(feature = "demo")]
+        if crate::demo::active() {
+            return crate::demo::lyrics(&track_id)
+                .ok_or_else(|| Error::WebApiError("No lyrics".into()));
+        }
         #[derive(Default, Debug, Clone, PartialEq, Deserialize)]
         #[serde(rename_all = "camelCase")]
         pub struct Root {
@@ -1975,6 +1980,11 @@ impl WebApi {
 impl WebApi {
     /// The image file itself (JPEG, PNG or WebP), from the disk cache or the network.
     pub fn get_image_bytes(&self, uri: Arc<str>) -> Result<Vec<u8>, Error> {
+        #[cfg(feature = "demo")]
+        if crate::demo::active() {
+            return crate::demo::image_bytes(&uri)
+                .ok_or_else(|| Error::WebApiError("No demo image".into()));
+        }
         match self.cache.get_image_bytes_from_disk(&uri) {
             Some(bytes) => Ok(bytes),
             None => self.download_image(&uri),

@@ -281,7 +281,7 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
         egui::RichText::new(format!(
             "Settings are kept in {}",
             Config::config_dir()
-                .map(|p| p.display().to_string())
+                .map(|p| widgets::short_path(&p))
                 .unwrap_or_default()
         ))
         .font(theme::body(11.5))

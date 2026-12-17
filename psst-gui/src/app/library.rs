@@ -78,7 +78,7 @@ pub struct ArtistPage {
     pub albums: Load<Arc<ArtistAlbums>>,
 }
 
-pub const SHELVES: [(&str, &str); 6] = [
+pub const SHELVES: [(&str, &str); 5] = [
     ("Jump back in", "spotify:section:0JQ5DAIiKWzVFULQfUm85X"),
     ("Made for you", "spotify:section:0JQ5DAUnp4wcj0bCb3wh3S"),
     ("Your top mixes", "spotify:section:0JQ5DAnM3wGh0gz1MXnu89"),
@@ -87,7 +87,6 @@ pub const SHELVES: [(&str, &str); 6] = [
         "Recommended stations",
         "spotify:section:0JQ5DAnM3wGh0gz1MXnu3R",
     ),
-    ("Your shows", "spotify:section:0JQ5DAnM3wGh0gz1MXnu3N"),
 ];
 
 #[derive(Default)]

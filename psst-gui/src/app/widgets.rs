@@ -169,15 +169,34 @@ pub fn play_button(ui: &mut Ui, size: f32, playing: bool, accent: Color32) -> Re
 }
 
 pub fn paint_cover(app: &mut App, ui: &Ui, rect: Rect, url: Option<&str>, radius: f32) {
+    paint_cover_focused(app, ui, rect, url, radius, 0.5);
+}
+
+/// Like [`paint_cover`], keeping the part `focus` of the way down in view when the picture is
+/// taller than the space: 0.3 keeps faces in a wide crop of a portrait.
+pub fn paint_cover_focused(
+    app: &mut App,
+    ui: &Ui,
+    rect: Rect,
+    url: Option<&str>,
+    radius: f32,
+    focus: f32,
+) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     let px = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
     let texture = url.and_then(|url| app.images.get(&app.jobs, url, px));
-    paint_texture(ui, rect, texture.as_ref(), radius);
+    paint_texture_focused(ui, rect, texture.as_ref(), radius, focus);
 }
 
-pub fn paint_texture(ui: &Ui, rect: Rect, texture: Option<&TextureHandle>, radius: f32) {
+fn paint_texture_focused(
+    ui: &Ui,
+    rect: Rect,
+    texture: Option<&TextureHandle>,
+    radius: f32,
+    focus: f32,
+) {
     let rounding = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
     match texture {
         Some(texture) => {
@@ -190,8 +209,9 @@ pub fn paint_texture(ui: &Ui, rect: Rect, texture: Option<&TextureHandle>, radiu
                 let cut = (1.0 - target / source) * 0.5;
                 Rect::from_min_max(pos2(cut, 0.0), pos2(1.0 - cut, 1.0))
             } else {
-                let cut = (1.0 - source / target) * 0.5;
-                Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut))
+                let keep = source / target;
+                let top = ((1.0 - keep) * focus.clamp(0.0, 1.0)).max(0.0);
+                Rect::from_min_max(pos2(0.0, top), pos2(1.0, top + keep))
             };
             let image = egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE)
                 .with_texture(texture.id(), uv);
@@ -446,6 +466,18 @@ pub fn long_duration(d: Duration) -> String {
     } else {
         format!("{mins} min")
     }
+}
+
+/// A folder as a person reads it: the home folder shortened to ~ outside Windows.
+pub fn short_path(path: &std::path::Path) -> String {
+    if !cfg!(windows) {
+        if let Some(home) = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()) {
+            if let Ok(rest) = path.strip_prefix(&home) {
+                return format!("~/{}", rest.display());
+            }
+        }
+    }
+    path.display().to_string()
 }
 
 /// How long ago `then` was, the way a person would say it.

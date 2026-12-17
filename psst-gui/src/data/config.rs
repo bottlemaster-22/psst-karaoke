@@ -11,7 +11,6 @@ use std::os::unix::fs::OpenOptionsExt;
 
 use platform_dirs::AppDirs;
 use psst_core::{
-    cache::mkdir_if_not_exists,
     connection::Credentials,
     oauth::WebApiToken,
     player::PlaybackConfig,
@@ -226,7 +225,7 @@ impl Config {
         let (Some(dir), Some(path)) = (Self::config_dir(), Self::config_path()) else {
             return;
         };
-        if let Err(err) = mkdir_if_not_exists(&dir) {
+        if let Err(err) = fs::create_dir_all(&dir) {
             log::error!("cannot create the config folder: {err}");
             return;
         }
@@ -564,4 +563,48 @@ pub enum PinKind {
     Playlist,
     Album,
     Artist,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A config as the druid builds wrote it: signing in and the Soloist key must survive.
+    #[test]
+    fn reads_configs_from_older_builds() {
+        let old = r#"{
+            "credentials": {"username": "someone", "auth_data": "token", "auth_type": 1},
+            "audio_quality": "High",
+            "theme": "Dark",
+            "volume": 0.6,
+            "last_route": {"PlaylistDetail": {"id": "x", "name": "y"}},
+            "last_track": "4uLU6hMCjMI75M1A2tKUQC",
+            "last_episode": null,
+            "last_position": {"secs": 12, "nanos": 0},
+            "queue_behavior": "Random",
+            "show_track_cover": true,
+            "window_size": {"width": 1200.0, "height": 800.0},
+            "slider_scroll_scale": {"scale": 1.0},
+            "sort_order": "Ascending",
+            "sort_criteria": "DateAdded",
+            "paginated_limit": 500,
+            "seek_duration": 10,
+            "lastfm_session_key": null,
+            "lastfm_api_key": null,
+            "lastfm_api_secret": null,
+            "lastfm_enable": false,
+            "webapi_client_id": "client",
+            "soloist_key": "key",
+            "soloist_path": null,
+            "webapi_token": {"access_token": "a", "refresh_token": "r", "expires_at": 1}
+        }"#;
+        let config: Config = serde_json::from_str(old).expect("old config parses");
+        assert!(config.has_credentials());
+        assert_eq!(config.soloist_key_value(), Some("key"));
+        assert_eq!(config.webapi_client_id.as_deref(), Some("client"));
+        assert!(config.webapi_token_value().is_some());
+        assert_eq!(config.quality, AudioQuality::High);
+        assert_eq!(config.queue_behavior, QueueBehavior::Random);
+        assert!((config.volume - 0.6).abs() < 1e-9);
+    }
 }

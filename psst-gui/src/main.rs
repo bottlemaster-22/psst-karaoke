@@ -3,6 +3,8 @@
 
 mod app;
 mod data;
+#[cfg(feature = "demo")]
+mod demo;
 mod dynamic;
 mod engine;
 mod error;

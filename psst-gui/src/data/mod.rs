@@ -29,6 +29,9 @@ pub use crate::data::{
     utils::{Cached, Image, Page},
 };
 
+#[cfg(feature = "demo")]
+pub use crate::data::{album::Copyright, track::TrackLines};
+
 /// A shelf of the home page: a titled mix of playlists, artists and albums.
 #[derive(Clone)]
 pub struct MixedView {

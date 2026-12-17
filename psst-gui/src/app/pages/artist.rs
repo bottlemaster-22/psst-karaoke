@@ -283,7 +283,7 @@ fn banner(app: &mut App, ui: &mut Ui, name: &str, image: Option<&str>, listeners
         pos2(full.left() - pad, space.top()),
         pos2(full.right() + pad, space.bottom()),
     );
-    widgets::paint_cover(app, ui, rect, image, 0.0);
+    widgets::paint_cover_focused(app, ui, rect, image, 0.0, 0.28);
     ui.painter().add(super::gradient(
         Rect::from_min_max(
             pos2(rect.left(), rect.top()),

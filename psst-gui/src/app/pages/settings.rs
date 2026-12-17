@@ -935,7 +935,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
         widgets::segmented(
             ui,
             &mut scale,
-            &[(1.25, "125%"), (1.1, "110%"), (1.0, "100%"), (0.9, "90%")],
+            &[(0.9, "90%"), (1.0, "100%"), (1.1, "110%"), (1.25, "125%")],
             app.accent,
         );
     });
@@ -1188,7 +1188,7 @@ fn storage(app: &mut App, ui: &mut Ui) {
         &format!(
             "{} in {}",
             widgets::bytes(storage.dynamic_total),
-            app.dynamic.dir().display()
+            widgets::short_path(app.dynamic.dir())
         ),
         |ui| {
             if !storage.entries.is_empty()

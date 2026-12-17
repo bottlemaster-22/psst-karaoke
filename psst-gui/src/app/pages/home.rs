@@ -22,20 +22,21 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         .ready()
         .map(|p| p.display_name.to_string())
         .unwrap_or_default();
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(greeting())
-                .font(theme::display(34.0))
-                .color(theme::TEXT),
+    let mut job = egui::text::LayoutJob::default();
+    let font = theme::display(34.0);
+    job.append(
+        greeting(),
+        0.0,
+        egui::TextFormat::simple(font.clone(), theme::TEXT),
+    );
+    if !name.is_empty() {
+        job.append(
+            &format!(", {name}"),
+            0.0,
+            egui::TextFormat::simple(font, theme::TEXT_FAINT),
         );
-        if !name.is_empty() {
-            ui.label(
-                egui::RichText::new(format!(", {name}"))
-                    .font(theme::display(34.0))
-                    .color(theme::TEXT_FAINT),
-            );
-        }
-    });
+    }
+    ui.label(job);
     ui.add_space(22.0);
     quick_grid(app, ui);
     ui.add_space(30.0);
@@ -88,9 +89,9 @@ pub fn page(app: &mut App, ui: &mut Ui) {
 fn greeting() -> &'static str {
     let hour = local_hour();
     match hour {
-        5..=11 => "Morning",
-        12..=17 => "Afternoon",
-        _ => "Evening",
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        _ => "Good evening",
     }
 }
 

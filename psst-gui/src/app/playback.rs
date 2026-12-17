@@ -618,6 +618,19 @@ impl Player {
         });
     }
 
+    /// Shows `queue[index]` as playing from `at`, with no engine behind it.
+    #[cfg(feature = "demo")]
+    pub fn demo(&mut self, queue: Vec<Arc<Track>>, index: usize, at: Duration, playing: bool) {
+        let track = queue[index].clone();
+        self.queue = queue;
+        self.index = index;
+        self.now_id = Some(track.id.0);
+        self.playing = playing;
+        self.loading = false;
+        self.anchor = (at, Instant::now());
+        self.became_current(track);
+    }
+
     pub fn toggle(&mut self, config: &Config) {
         if self.playing {
             self.pause();

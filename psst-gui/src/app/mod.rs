@@ -4,7 +4,7 @@
 mod chrome;
 pub mod images;
 pub mod jobs;
-mod library;
+pub(crate) mod library;
 mod login;
 mod lyrics;
 mod pages;
@@ -153,6 +153,12 @@ impl App {
         };
         app.apply_accent();
         app.lyrics.warm_up(&app.jobs);
+        #[cfg(feature = "demo")]
+        if crate::demo::active() {
+            app.signed_in = true;
+            crate::demo::fill(&mut app);
+            return app;
+        }
         if app.config.has_credentials() && app.config.webapi_token_value().is_some() {
             app.sign_in();
         }

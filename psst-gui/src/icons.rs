@@ -226,13 +226,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Check => line(&[(5.5, 12.5), (10.0, 17.0), (18.5, 7.5)]),
         Icon::Sparkle => {
+            // Astroids: four points joined by inward curves, so it reads as a glint and
+            // not a plus.
             let star = |cx: f32, cy: f32, r: f32| {
-                let mut pts = Vec::new();
-                for i in 0..8 {
-                    let a = i as f32 / 8.0 * TAU - PI / 2.0;
-                    let rr = if i % 2 == 0 { r } else { r * 0.28 };
-                    pts.push(g.p(cx + a.cos() * rr, cy + a.sin() * rr));
-                }
+                let pts: Vec<Pos2> = (0..32)
+                    .map(|i| {
+                        let t = i as f32 / 32.0 * TAU - PI / 2.0;
+                        g.p(cx + r * t.cos().powi(3), cy + r * t.sin().powi(3))
+                    })
+                    .collect();
                 fill_star(painter, g.p(cx, cy), &pts, color);
             };
             star(10.5, 13.0, 7.5);
