@@ -1,108 +1,57 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::new_without_default, clippy::type_complexity)]
 
-mod cmd;
-mod controller;
+mod app;
 mod data;
-mod delegate;
+mod dynamic;
+mod engine;
 mod error;
-mod lyrics_window;
-mod soloist;
-mod ui;
+mod icons;
+mod platform;
+mod shell;
+mod theme;
 mod webapi;
-mod widget;
 
-use druid::AppLauncher;
 use env_logger::{Builder, Env};
-use webapi::WebApi;
 
-use psst_core::cache::Cache;
-
-use crate::{
-    data::{AppState, Config},
-    delegate::Delegate,
-};
+use crate::data::Config;
 
 const ENV_LOG: &str = "PSST_LOG";
 const ENV_LOG_STYLE: &str = "PSST_LOG_STYLE";
 
 fn main() {
-    // Setup logging from the env variables, with defaults.
     Builder::from_env(
         Env::new()
-            .filter_or(ENV_LOG, "info")
+            .filter_or(ENV_LOG, "info,wgpu_core=warn,wgpu_hal=warn,naga=warn")
             .write_style(ENV_LOG_STYLE),
     )
     .init();
 
-    // The karaoke lyrics window is this executable started again (see `lyrics_window`).
-    let first_arg = std::env::args_os().nth(1);
-    if first_arg.is_some_and(|arg| arg == psst_lyrics::WINDOW_FLAG) {
-        let options = psst_lyrics::Options {
-            mode: psst_lyrics::Mode::Ipc,
-            state_path: Config::config_dir().map(|dir| dir.join("lyrics-window.json")),
-        };
-        if let Err(err) = psst_lyrics::run(options) {
-            log::error!("lyrics window: {err}");
-            std::process::exit(1);
-        }
-        return;
+    let config = Config::load();
+    if let Err(err) = shell::run(config) {
+        log::error!("{err}");
+        show_fatal(&err);
+        std::process::exit(1);
     }
+}
 
-    // Load configuration
-    let config = Config::load().unwrap_or_default();
-
-    let paginated_limit = config.paginated_limit;
-    let mut state = AppState::default_with_config(config.clone());
-
-    if let Some(cache_dir) = Config::cache_dir() {
-        match Cache::new(cache_dir) {
-            Ok(cache) => {
-                state.preferences.cache = Some(cache);
-            }
-            Err(err) => {
-                log::error!("Failed to create cache: {err}");
-            }
+/// Psst has no console on Windows: a failure to start must still be seen.
+fn show_fatal(message: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let text = wide(&format!("Psst could not start.\n\n{message}"));
+        let title = wide("Psst");
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
         }
     }
-
-    WebApi::new(
-        Config::proxy().as_deref(),
-        Config::cache_dir(),
-        paginated_limit,
-    )
-    .install_as_global();
-
-    // Share the core session so the WebApi can authenticate `api-partner`
-    // (pathfinder GraphQL) calls with first-party tokens.
-    WebApi::global().set_session(state.session.clone());
-
-    // An expired access token is fine here; `WebApi` refreshes it on first use.
-    WebApi::global().set_webapi_credentials(
-        state.config.webapi_client_id_value().map(String::from),
-        state.config.webapi_token_value().cloned(),
-    );
-
-    let delegate;
-    let launcher;
-    // Nearly every view needs the Web API, so log in again without a token.
-    if state.config.has_credentials() && state.config.webapi_token_value().is_some() {
-        let window = ui::main_window(&state.config);
-        delegate = Delegate::with_main(window.id);
-        launcher = AppLauncher::with_window(window).configure_env(ui::theme::setup);
-
-        // Load user's local tracks for the WebApi.
-        WebApi::global().load_local_tracks(state.config.username().unwrap());
-    } else {
-        // No configured credentials, open the account setup.
-        let window = ui::account_setup_window();
-        delegate = Delegate::with_preferences(window.id);
-        launcher = AppLauncher::with_window(window).configure_env(ui::theme::setup);
-    };
-    WebApi::global().set_event_sink(launcher.get_external_handle());
-
-    launcher
-        .delegate(delegate)
-        .launch(state)
-        .expect("Application launch");
+    #[cfg(not(windows))]
+    eprintln!("Psst could not start: {message}");
 }

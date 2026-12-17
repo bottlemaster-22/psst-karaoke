@@ -9,7 +9,7 @@ use std::{
     vec::Vec,
 };
 
-use druid::im::Vector;
+use im::Vector;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -163,16 +163,13 @@ impl LocalTrackManager {
                         })
                         .collect(),
                     duration: local_track.duration,
-                    disc_number: local_track.disc_number,
                     track_number: local_track.track_number,
                     explicit: local_track.explicit,
                     is_local: local_track.is_local,
                     local_path: Some(parsed_track.path.clone()),
                     // TODO: Change this to true once playback is supported.
                     is_playable: Some(false),
-                    popularity: local_track.popularity,
                     track_pos: 0,
-                    lyrics: None,
                 }));
             }
         }
@@ -225,11 +222,9 @@ struct LocalTrackJson {
     #[serde(rename = "duration_ms")]
     #[serde(deserialize_with = "crate::data::utils::deserialize_millis")]
     pub duration: Duration,
-    pub disc_number: usize,
     pub track_number: usize,
     pub explicit: bool,
     pub is_local: bool,
-    pub popularity: Option<u32>,
 }
 
 struct LocalTracksReader {

@@ -2,43 +2,19 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs::{self, File},
     hash::{Hash, Hasher},
-    num::NonZeroUsize,
     path::PathBuf,
     sync::Arc,
 };
 
-use druid::image;
-use druid::ImageBuf;
-use lru::LruCache;
-use parking_lot::Mutex;
 use psst_core::cache::mkdir_if_not_exists;
 
 pub struct WebApiCache {
     base: Option<PathBuf>,
-    images: Mutex<LruCache<Arc<str>, ImageBuf>>,
 }
 
 impl WebApiCache {
     pub fn new(base: Option<PathBuf>) -> Self {
-        const IMAGE_CACHE_SIZE: usize = 256;
-        Self {
-            base,
-            images: Mutex::new(LruCache::new(NonZeroUsize::new(IMAGE_CACHE_SIZE).unwrap())),
-        }
-    }
-
-    pub fn get_image(&self, uri: &Arc<str>) -> Option<ImageBuf> {
-        self.images.lock().get(uri).cloned()
-    }
-
-    pub fn set_image(&self, uri: Arc<str>, image: ImageBuf) {
-        self.images.lock().put(uri, image);
-    }
-
-    pub fn get_image_from_disk(&self, uri: &Arc<str>) -> Option<ImageBuf> {
-        self.get_image_bytes_from_disk(uri)
-            .and_then(|bytes| image::load_from_memory(&bytes).ok())
-            .map(ImageBuf::from_dynamic_image)
+        Self { base }
     }
 
     /// The image file as it was downloaded.

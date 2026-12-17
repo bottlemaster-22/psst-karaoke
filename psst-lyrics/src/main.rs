@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use psst_lyrics::{Mode, Options, Shot};
+use psst_lyrics::{FilmShot, Mode, Options, Shot};
 
 const USAGE: &str = "\
 psst-lyrics                    play the built-in demo songs
@@ -11,7 +11,10 @@ psst-lyrics --ipc              be driven by Psst over stdin and stdout
 psst-lyrics --state FILE       where window preferences are kept
 psst-lyrics --render OUT.png   save one demo frame; with --at SECONDS --size WxH --scale S
                                --track N --paused --help-overlay --idle --pointer X,Y
-psst-lyrics --bench FRAMES     measure the CPU cost of a frame (takes the --render options)";
+psst-lyrics --bench FRAMES     measure the CPU cost of a frame (takes the --render options)
+psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH --track N
+                               --frames N --into SECONDS --all-kinds
+psst-lyrics --film-bench N     measure the CPU cost of a Dynamic Lyrics frame";
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -28,6 +31,9 @@ fn run() -> Result<(), String> {
     let mut render: Option<PathBuf> = None;
     let mut bench: Option<usize> = None;
     let mut shot = Shot::default();
+    let mut film: Option<PathBuf> = None;
+    let mut film_bench: Option<usize> = None;
+    let mut film_shot = FilmShot::default();
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -67,6 +73,25 @@ fn run() -> Result<(), String> {
                     y.parse().map_err(|_| "bad y")?,
                 ));
             }
+            "--film" => film = Some(PathBuf::from(value("--film")?)),
+            "--film-bench" => {
+                film_bench = Some(
+                    value("--film-bench")?
+                        .parse()
+                        .map_err(|_| "--film-bench needs a number")?,
+                )
+            }
+            "--frames" => {
+                film_shot.frames = value("--frames")?
+                    .parse()
+                    .map_err(|_| "--frames needs a number")?
+            }
+            "--into" => {
+                film_shot.into = value("--into")?
+                    .parse()
+                    .map_err(|_| "--into needs seconds")?
+            }
+            "--all-kinds" => film_shot.all_kinds = true,
             "--paused" => shot.paused = true,
             "--help-overlay" => shot.help = true,
             "--idle" => shot.idle = true,
@@ -76,6 +101,16 @@ fn run() -> Result<(), String> {
             }
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    film_shot.width = shot.width;
+    film_shot.height = shot.height;
+    film_shot.track = shot.track;
+    if let Some(out) = film {
+        return psst_lyrics::film_sheet(&film_shot, &out);
+    }
+    if let Some(frames) = film_bench {
+        println!("{}", psst_lyrics::film_bench(&film_shot, frames)?);
+        return Ok(());
     }
     if let Some(out) = render {
         return psst_lyrics::screenshot(&shot, &out);

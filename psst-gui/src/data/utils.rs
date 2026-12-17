@@ -4,20 +4,19 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use druid::{im::Vector, Data, Lens};
+use im::Vector;
 use sanitize_html::rules::predefined::DEFAULT;
 use sanitize_html::sanitize_str;
 use serde::{Deserialize, Deserializer, Serialize};
 use time::{Date, Month};
 
-#[derive(Clone, Data, Lens)]
-pub struct Cached<T: Data> {
+#[derive(Clone)]
+pub struct Cached<T> {
     pub data: T,
-    #[data(ignore)]
     pub cached_at: Option<SystemTime>,
 }
 
-impl<T: Data> Cached<T> {
+impl<T> Cached<T> {
     pub fn new(data: T, at: SystemTime) -> Self {
         Self {
             data,
@@ -32,7 +31,7 @@ impl<T: Data> Cached<T> {
         }
     }
 
-    pub fn map<U: Data>(self, f: impl Fn(T) -> U) -> Cached<U> {
+    pub fn map<U>(self, f: impl Fn(T) -> U) -> Cached<U> {
         Cached {
             data: f(self.data),
             cached_at: self.cached_at,
@@ -53,7 +52,7 @@ pub struct Page<T: Clone> {
     pub total: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Data, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
 pub struct Image {
     pub url: Arc<str>,
     pub width: Option<usize>,
@@ -76,10 +75,6 @@ impl Image {
             .find(|img| !img.fits(width, height))
             .or_else(|| images.back())
     }
-}
-
-pub fn default_str() -> Arc<str> {
-    "".into()
 }
 
 #[allow(dead_code)]
@@ -144,14 +139,6 @@ where
 {
     let items = Vec::<Option<T>>::deserialize(deserializer)?;
     Ok(items.into_iter().flatten().collect())
-}
-
-pub fn deserialize_null_arc_str<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let opt = Option::deserialize(deserializer)?;
-    Ok(opt.unwrap_or_else(default_str))
 }
 
 pub fn sanitize_html_string(text: &str) -> Arc<str> {

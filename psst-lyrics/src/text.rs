@@ -127,12 +127,25 @@ pub struct TextEngine {
     fonts: FontSystem,
     swash: SwashCache,
     pub atlas: Atlas,
+    /// Centre each line within the layout width.
+    pub align_center: bool,
+}
+
+impl Default for TextEngine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TextEngine {
     pub fn new() -> Self {
+        Self::with_fonts(&[])
+    }
+
+    /// The bundled family plus `extra` font files, and the system's fonts for other scripts.
+    pub fn with_fonts(extra: &[&'static [u8]]) -> Self {
         let mut db = fontdb::Database::new();
-        for font in FONTS {
+        for font in FONTS.iter().chain(extra) {
             db.load_font_data(font.to_vec());
         }
         // Other scripts (CJK, Arabic, emoji...) come from the system.
@@ -142,19 +155,40 @@ impl TextEngine {
             fonts: FontSystem::new_with_locale_and_db(locale, db),
             swash: SwashCache::new(),
             atlas: Atlas::new(1024),
+            align_center: false,
         }
     }
 
     /// Shapes and wraps `text` to `width`, rasterizing any glyphs the atlas lacks.
     pub fn layout(&mut self, text: &str, style: TextStyle, width: Option<f32>) -> TextBlock {
+        self.layout_in(text, FAMILY, false, style, width)
+    }
+
+    /// Like [`layout`](Self::layout), in another loaded family.
+    pub fn layout_in(
+        &mut self,
+        text: &str,
+        family: &str,
+        italic: bool,
+        style: TextStyle,
+        width: Option<f32>,
+    ) -> TextBlock {
         let metrics = Metrics::new(style.size, style.line_height);
         let mut buffer = Buffer::new(&mut self.fonts, metrics);
         buffer.set_size(width, None);
         buffer.set_wrap(Wrap::WordOrGlyph);
-        let attrs = Attrs::new()
-            .family(Family::Name(FAMILY))
+        let mut attrs = Attrs::new()
+            .family(Family::Name(family))
             .weight(style.weight);
+        if italic {
+            attrs = attrs.style(cosmic_text::Style::Italic);
+        }
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        if self.align_center {
+            for line in buffer.lines.iter_mut() {
+                line.set_align(Some(cosmic_text::Align::Center));
+            }
+        }
         buffer.shape_until_scroll(&mut self.fonts, false);
 
         let pad = tile_pad(style.size);

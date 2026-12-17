@@ -1,0 +1,297 @@
+//! Search results: the best match large, songs beside it, then artists, albums, playlists.
+
+use std::sync::Arc;
+
+use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Ui};
+
+use super::{shelf, Card, Target};
+use crate::{
+    app::{
+        library::Load,
+        playback::Origin,
+        tracks::{self, Columns},
+        widgets, App, Route,
+    },
+    data::Track,
+    icons::{self, Icon},
+    theme,
+};
+
+pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
+    ui.add_space(30.0);
+    let results = app.lib.searches.get(query.trim()).cloned();
+    let results = match results {
+        Some(Load::Ready(results)) => results,
+        Some(Load::Failed(err)) => {
+            if widgets::failed(ui, &err) {
+                app.lib.searches.remove(query.trim());
+                app.lib.search(query, &app.jobs);
+            }
+            return;
+        }
+        None => {
+            app.lib.search(query, &app.jobs);
+            widgets::loading(ui);
+            return;
+        }
+        _ => {
+            widgets::loading(ui);
+            return;
+        }
+    };
+    if results.is_empty() {
+        widgets::empty(
+            ui,
+            &format!("Nothing found for “{query}”"),
+            "Check the spelling, or try fewer words.",
+        );
+        return;
+    }
+    let origin = Origin::Search(query.to_string());
+    let songs: Arc<Vec<Arc<Track>>> = cached(ui, query, results.tracks.iter().cloned().collect());
+
+    // The best match and the first songs side by side when there's room.
+    let wide = ui.available_width() > 900.0;
+    if wide {
+        let width = ui.available_width();
+        let left_w = (width * 0.36).min(420.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 28.0;
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
+                super::section(ui, "Top result");
+                top_result(app, ui, &results, &songs, &origin, left_w);
+            });
+            ui.vertical(|ui| {
+                super::section(ui, "Songs");
+                let first: Arc<Vec<Arc<Track>>> = cached(
+                    ui,
+                    &format!("{query}-top"),
+                    songs.iter().take(5).cloned().collect(),
+                );
+                tracks::table(
+                    app,
+                    ui,
+                    &first,
+                    &origin,
+                    Columns {
+                        album: false,
+                        cover: true,
+                        track_numbers: false,
+                        jump: None,
+                    },
+                );
+            });
+        });
+        ui.add_space(30.0);
+    } else {
+        super::section(ui, "Songs");
+        tracks::table(app, ui, &songs, &origin, Columns::default());
+        ui.add_space(30.0);
+    }
+
+    let artists: Vec<Card> = results
+        .artists
+        .iter()
+        .map(|artist| {
+            let route = Route::Artist(artist.link());
+            Card {
+                title: artist.name.to_string(),
+                subtitle: "Artist".into(),
+                image: artist.image(300.0, 300.0).map(|i| i.url.to_string()),
+                round: true,
+                target: Target::Route(route.clone()),
+                play: Some(Target::Route(route)),
+            }
+        })
+        .collect();
+    shelf(app, ui, &format!("s-artists-{query}"), "Artists", &artists);
+    let albums: Vec<Card> = results
+        .albums
+        .iter()
+        .map(|album| {
+            let route = Route::Album(album.link());
+            Card {
+                title: album.name.to_string(),
+                subtitle: format!(
+                    "{} · {}",
+                    album.release_year(),
+                    album
+                        .artists
+                        .iter()
+                        .map(|a| a.name.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                image: album.image(300.0, 300.0).map(|i| i.url.to_string()),
+                round: false,
+                target: Target::Route(route.clone()),
+                play: Some(Target::Route(route)),
+            }
+        })
+        .collect();
+    shelf(app, ui, &format!("s-albums-{query}"), "Albums", &albums);
+    let playlists: Vec<Card> = results
+        .playlists
+        .iter()
+        .map(|playlist| {
+            let route = Route::Playlist(playlist.link());
+            Card {
+                title: playlist.name.to_string(),
+                subtitle: playlist.owner.display_name.to_string(),
+                image: playlist.image(300.0, 300.0).map(|i| i.url.to_string()),
+                round: false,
+                target: Target::Route(route.clone()),
+                play: Some(Target::Route(route)),
+            }
+        })
+        .collect();
+    shelf(
+        app,
+        ui,
+        &format!("s-playlists-{query}"),
+        "Playlists",
+        &playlists,
+    );
+    if wide && songs.len() > 5 {
+        super::section(ui, "More songs");
+        let rest: Arc<Vec<Arc<Track>>> = cached(
+            ui,
+            &format!("{query}-rest"),
+            songs.iter().skip(5).cloned().collect(),
+        );
+        tracks::table(app, ui, &rest, &origin, Columns::default());
+    }
+}
+
+/// The first artist when the query names one, otherwise the first song.
+fn top_result(
+    app: &mut App,
+    ui: &mut Ui,
+    results: &crate::data::SearchResults,
+    songs: &Arc<Vec<Arc<Track>>>,
+    origin: &Origin,
+    width: f32,
+) {
+    let query = results.query.to_lowercase();
+    let artist = results
+        .artists
+        .iter()
+        .find(|a| a.name.to_lowercase() == query.trim())
+        .or_else(|| results.artists.front().filter(|_| songs.is_empty()));
+    let (title, subtitle, image, round, target): (
+        String,
+        String,
+        Option<String>,
+        bool,
+        Option<Route>,
+    ) = if let Some(artist) = artist {
+        (
+            artist.name.to_string(),
+            "Artist".into(),
+            artist.image(300.0, 300.0).map(|i| i.url.to_string()),
+            true,
+            Some(Route::Artist(artist.link())),
+        )
+    } else if let Some(track) = songs.first() {
+        (
+            track.name.to_string(),
+            format!("Song · {}", track.artist_names()),
+            track
+                .album
+                .as_ref()
+                .and_then(|a| a.image(300.0, 300.0))
+                .map(|i| i.url.to_string()),
+            false,
+            None,
+        )
+    } else {
+        return;
+    };
+    let height = 236.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(8),
+        theme::mix(theme::SURFACE, theme::SURFACE_HI, hover),
+    );
+    let art = Rect::from_min_size(rect.min + vec2(22.0, 22.0), vec2(104.0, 104.0));
+    widgets::paint_cover(
+        app,
+        ui,
+        art,
+        image.as_deref(),
+        if round { 52.0 } else { 6.0 },
+    );
+    let title_font = theme::display(if title.chars().count() > 18 {
+        24.0
+    } else {
+        30.0
+    });
+    widgets::text_clipped(
+        ui,
+        pos2(rect.left() + 22.0, art.bottom() + 20.0),
+        &title,
+        title_font,
+        theme::TEXT,
+        width - 44.0,
+    );
+    widgets::text_clipped(
+        ui,
+        pos2(rect.left() + 22.0, art.bottom() + 60.0),
+        &subtitle,
+        theme::body(13.0),
+        theme::TEXT_DIM,
+        width - 120.0,
+    );
+    let play = Rect::from_center_size(rect.right_bottom() - vec2(44.0, 44.0), vec2(48.0, 48.0));
+    let hit = ui.interact(play, Id::unique("top-result-play"), Sense::click());
+    if hover > 0.01 {
+        ui.painter()
+            .circle_filled(play.center(), 24.0, app.accent.gamma_multiply(hover));
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(play.center() + vec2(1.5, 0.0), vec2(18.0, 18.0)),
+            Icon::Play,
+            theme::on(app.accent).gamma_multiply(hover),
+        );
+    }
+    let _ = Align2::LEFT_TOP;
+    if hit.clicked() {
+        match &target {
+            Some(route) => super::collection::play_route(app, route),
+            None => app
+                .player
+                .play(songs.as_ref().clone(), 0, origin.clone(), &app.config),
+        }
+    } else if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        match target {
+            Some(route) => app.navigate(route),
+            None => {
+                if let Some(album) = songs.first().and_then(|t| t.album.clone()) {
+                    app.navigate(Route::Album(album));
+                }
+            }
+        }
+    }
+}
+
+fn cached(ui: &Ui, key: &str, fresh: Vec<Arc<Track>>) -> Arc<Vec<Arc<Track>>> {
+    let id = Id::unique(("search-list", key));
+    let existing: Option<Arc<Vec<Arc<Track>>>> = ui.data(|d| d.get_temp(id));
+    match existing {
+        Some(list)
+            if list.len() == fresh.len() && list.iter().zip(&fresh).all(|(a, b)| a.id == b.id) =>
+        {
+            list
+        }
+        _ => {
+            let list = Arc::new(fresh);
+            ui.data_mut(|d| d.insert_temp(id, list.clone()));
+            list
+        }
+    }
+}

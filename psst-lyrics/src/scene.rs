@@ -153,6 +153,11 @@ pub struct Layout {
 
 impl Layout {
     pub fn compute(width: f32, height: f32, s: f32) -> Layout {
+        Self::compute_scaled(width, height, s, 1.0)
+    }
+
+    /// `text` scales the lyrics alone, for the text size setting.
+    pub fn compute_scaled(width: f32, height: f32, s: f32, text: f32) -> Layout {
         let (w, h) = (width.max(1.0), height.max(1.0));
         let mut l = Layout {
             cinema: w >= h * 1.2 && w >= 760.0 * s,
@@ -250,7 +255,8 @@ impl Layout {
             ];
         }
         // Whole steps of 2 px, so resizing a window rarely changes the size of the text.
-        let font = (l.column_w * 0.062).min(h * 0.07).clamp(20.0 * s, 62.0 * s);
+        let font =
+            (l.column_w * 0.062).min(h * 0.07).clamp(20.0 * s, 62.0 * s) * text.clamp(0.6, 1.6);
         l.font = (font * 0.5).round() * 2.0;
         l.line_height = (l.font * 1.16).round();
         l.gap = (l.font * 0.55).round();
@@ -369,6 +375,8 @@ pub struct Scene {
     /// The label glyph instances changed: upload them again.
     pub labels_changed: bool,
     lyrics_dirty: bool,
+    text_scale: f32,
+    center: bool,
     dirty: u8,
 
     line_states: Vec<LineState>,
@@ -381,6 +389,8 @@ impl Scene {
         let fade = |v: f32| Spring::new(v, 2.4, 1.0);
         Self {
             layout: Layout::compute(width, height, scale),
+            text_scale: 1.0,
+            center: false,
             width,
             height,
             scale,
@@ -442,7 +452,7 @@ impl Scene {
         self.width = width;
         self.height = height;
         self.scale = scale;
-        self.layout = Layout::compute(width, height, scale);
+        self.layout = Layout::compute_scaled(width, height, scale, self.text_scale);
         if (self.layout.font, self.layout.column_w) != old {
             self.lyrics_dirty = true;
         }
@@ -450,6 +460,20 @@ impl Scene {
         self.snap = true;
         self.animating = true;
         self.backdrop_moved = true;
+    }
+
+    /// Lyrics text size (1 is the default) and whether lines are centred.
+    pub fn set_text_style(&mut self, scale: f32, center: bool) {
+        if (scale, center) == (self.text_scale, self.center) {
+            return;
+        }
+        self.text_scale = scale;
+        self.center = center;
+        self.layout = Layout::compute_scaled(self.width, self.height, self.scale, scale);
+        self.lyrics_dirty = true;
+        self.dirty = DIRTY_LABELS;
+        self.snap = true;
+        self.animating = true;
     }
 
     pub fn set_track(&mut self, track: Option<TrackInfo>) {
@@ -870,6 +894,7 @@ impl Scene {
         if !keep {
             self.lines.clear();
         }
+        text.align_center = self.center;
         for index in 0..count {
             let line = &self.song.lines[index];
             let block = text.layout(&line.text, style, Some(l.column_w));
@@ -887,6 +912,7 @@ impl Scene {
                 self.lines.push(LineView::new(height));
             }
         }
+        text.align_center = false;
         if !keep || self.interludes.len() != self.song.interludes.len() {
             self.interludes = self
                 .song

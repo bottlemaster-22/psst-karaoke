@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
-use druid::{Data, Lens};
 use serde::Deserialize;
 
-#[derive(Clone, Data, Lens, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct UserProfile {
     pub display_name: Arc<str>,
     #[serde(default)]
@@ -11,7 +10,7 @@ pub struct UserProfile {
     pub id: Arc<str>,
 }
 
-#[derive(Clone, Data, Lens, Deserialize, Debug)]
+#[derive(Clone, Deserialize, Debug)]
 pub struct PublicUser {
     pub display_name: Arc<str>,
     pub id: Arc<str>,

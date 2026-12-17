@@ -1,7 +1,7 @@
 use std::{
     env::{self, VarError},
-    fs::{self, File, OpenOptions},
-    io::{BufReader, BufWriter},
+    fs::{self, OpenOptions},
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -9,10 +9,9 @@ use std::{
 #[cfg(target_family = "unix")]
 use std::os::unix::fs::OpenOptionsExt;
 
-use druid::{Data, Lens, Size};
 use platform_dirs::AppDirs;
 use psst_core::{
-    cache::{mkdir_if_not_exists, CacheHandle},
+    cache::mkdir_if_not_exists,
     connection::Credentials,
     oauth::WebApiToken,
     player::PlaybackConfig,
@@ -20,167 +19,147 @@ use psst_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{LastEpisode, Nav, Promise, QueueBehavior, SliderScrollScale, TrackId};
-use crate::ui::theme;
-
-#[derive(Clone, Debug, Data, Lens)]
-pub struct Preferences {
-    pub active: PreferencesTab,
-    #[data(ignore)]
-    pub cache: Option<CacheHandle>,
-    pub cache_size: Promise<u64, (), ()>,
-    pub auth: Authentication,
-    pub lastfm_auth_result: Option<String>,
-}
-
-impl Preferences {
-    pub fn reset(&mut self) {
-        self.cache_size.clear();
-        self.auth.result.clear();
-        self.auth.lastfm_api_key_input.clear();
-        self.auth.lastfm_api_secret_input.clear();
-    }
-
-    pub fn measure_cache_usage() -> Option<u64> {
-        Config::cache_dir().and_then(|path| get_dir_size(&path))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Data)]
-pub enum PreferencesTab {
-    General,
-    Account,
-    Cache,
-    About,
-}
-
-#[derive(Clone, Debug, Data, Lens)]
-pub struct Authentication {
-    pub username: String,
-    pub password: String,
-    pub access_token: String,
-    pub result: Promise<(), (), String>,
-    #[data(ignore)]
-    pub lastfm_api_key_input: String,
-    #[data(ignore)]
-    pub lastfm_api_secret_input: String,
-}
-
-impl Authentication {
-    pub fn new() -> Self {
-        Self {
-            username: String::new(),
-            password: String::new(),
-            access_token: String::new(),
-            result: Promise::Empty,
-            lastfm_api_key_input: String::new(),
-            lastfm_api_secret_input: String::new(),
-        }
-    }
-
-    pub fn session_config(&self) -> SessionConfig {
-        SessionConfig {
-            login_creds: if !self.access_token.is_empty() {
-                Credentials::from_access_token(self.access_token.clone())
-            } else {
-                Credentials::from_username_and_password(
-                    self.username.clone(),
-                    self.password.clone(),
-                )
-            },
-            proxy_url: Config::proxy(),
-        }
-    }
-
-    pub fn authenticate_and_get_credentials(config: SessionConfig) -> Result<Credentials, String> {
-        let connection = SessionConnection::open(config).map_err(|err| err.to_string())?;
-        Ok(connection.credentials)
-    }
-
-    pub fn clear(&mut self) {
-        self.username.clear();
-        self.password.clear();
-    }
-}
+use super::{QueueBehavior, TrackId};
 
 const APP_NAME: &str = "Psst";
 const CONFIG_FILENAME: &str = "config.json";
 const PROXY_ENV_VAR: &str = "SOCKS_PROXY";
 
-#[derive(Clone, Debug, Data, Lens, Serialize, Deserialize)]
+/// Everything Psst remembers between runs.  Unknown or missing fields fall
+/// back to their defaults, so configs from older builds keep working.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    #[data(ignore)]
     credentials: Option<Credentials>,
-    pub audio_quality: AudioQuality,
-    pub theme: Theme,
+    /// Cached Web API OAuth token (access + refresh + expiry).
+    webapi_token: Option<WebApiToken>,
+    /// User-provided Spotify Developer Client ID for Web API calls.
+    pub webapi_client_id: Option<String>,
+
+    // Playback
+    pub engine: Engine,
+    #[serde(alias = "audio_quality", deserialize_with = "lenient")]
+    pub quality: AudioQuality,
+    pub normalize: bool,
     pub volume: f64,
-    #[serde(deserialize_with = "deserialize_last_route")]
-    pub last_route: Option<Nav>,
-    pub last_track: Option<TrackId>,
-    pub last_episode: Option<LastEpisode>,
-    pub last_position: Duration,
+    #[serde(deserialize_with = "lenient")]
     pub queue_behavior: QueueBehavior,
-    pub show_track_cover: bool,
-    pub window_size: Size,
-    pub slider_scroll_scale: SliderScrollScale,
-    pub sort_order: SortOrder,
-    pub sort_criteria: SortCriteria,
-    pub paginated_limit: usize,
-    pub seek_duration: usize,
+    pub seek_step_secs: u32,
+    pub resume_on_start: bool,
+    pub last_track: Option<TrackId>,
+    pub last_position: Duration,
+    /// Spotify Soloist API key; once set, songs can play through Soloist.
+    pub soloist_key: Option<String>,
+    /// Path to the `soloist` binary; empty means next to Psst's own executable.
+    pub soloist_path: Option<String>,
+    pub soloist_cache_mb: u32,
+
+    // Lyrics
+    pub lyrics_mode: LyricsMode,
+    pub lyrics_offset_ms: i32,
+    pub lyrics_size: LyricsSize,
+    pub lyrics_align_left: bool,
+    pub lyrics_open_on_play: bool,
+    pub lyrics_hide_controls_secs: u32,
+
+    // Dynamic Lyrics
+    pub dynamic_intensity: Intensity,
+    pub dynamic_reduce_motion: bool,
+    pub dynamic_no_flashes: bool,
+    pub dynamic_auto_process: bool,
+    pub dynamic_dir: Option<PathBuf>,
+    pub dynamic_grain: bool,
+
+    // Appearance
+    pub accent: Accent,
+    pub ui_scale: f32,
+    pub show_track_covers: bool,
+    pub compact_rows: bool,
+    pub animations: bool,
+    pub pinned: Vec<Pin>,
+    pub home_shelves: bool,
+
+    // Performance
+    pub fps_cap: FpsCap,
+    pub gpu_power: GpuPower,
+    pub pause_when_covered: bool,
+    pub low_priority: bool,
+
+    // Integrations
+    pub media_keys: bool,
     pub lastfm_session_key: Option<String>,
     pub lastfm_api_key: Option<String>,
     pub lastfm_api_secret: Option<String>,
     pub lastfm_enable: bool,
-    /// User-provided Spotify Developer Client ID for Web API calls.
-    /// Register one at https://developer.spotify.com/dashboard
-    pub webapi_client_id: Option<String>,
-    /// Spotify Soloist API key; once set, songs play through Soloist.
-    pub soloist_key: Option<String>,
-    /// Path to the `soloist` binary; empty means next to Psst's own executable.
-    pub soloist_path: Option<String>,
-    /// Cached Web API OAuth token (access + refresh + expiry).
-    #[data(ignore)]
-    webapi_token: Option<WebApiToken>,
+
+    // Advanced
+    pub proxy: Option<String>,
+    pub paginated_limit: usize,
+    pub window: Option<[f32; 4]>,
+    pub maximized: bool,
 }
 
-/// Routes come and go between versions.  A saved route this build no longer
-/// knows must not make the whole config unreadable, so it falls back to none.
-fn deserialize_last_route<'de, D>(deserializer: D) -> Result<Option<Nav>, D::Error>
+/// A value an older build wrote differently falls back to the default
+/// instead of making the whole config unreadable.
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            credentials: Default::default(),
-            audio_quality: Default::default(),
-            theme: Default::default(),
-            volume: 1.0,
-            last_route: Default::default(),
-            last_track: Default::default(),
-            last_episode: Default::default(),
-            last_position: Default::default(),
-            queue_behavior: Default::default(),
-            show_track_cover: Default::default(),
-            window_size: Size::new(theme::grid(80.0), theme::grid(100.0)),
-            slider_scroll_scale: Default::default(),
-            sort_order: Default::default(),
-            sort_criteria: Default::default(),
-            paginated_limit: 500,
-            seek_duration: 10,
+            credentials: None,
+            webapi_token: None,
+            webapi_client_id: None,
+            engine: Engine::Auto,
+            quality: AudioQuality::High,
+            normalize: true,
+            volume: 0.8,
+            queue_behavior: QueueBehavior::Sequential,
+            seek_step_secs: 10,
+            resume_on_start: true,
+            last_track: None,
+            last_position: Duration::ZERO,
+            soloist_key: None,
+            soloist_path: None,
+            soloist_cache_mb: 2048,
+            lyrics_mode: LyricsMode::Auto,
+            lyrics_offset_ms: 0,
+            lyrics_size: LyricsSize::Medium,
+            lyrics_align_left: true,
+            lyrics_open_on_play: false,
+            lyrics_hide_controls_secs: 3,
+            dynamic_intensity: Intensity::Balanced,
+            dynamic_reduce_motion: false,
+            dynamic_no_flashes: false,
+            dynamic_auto_process: false,
+            dynamic_dir: None,
+            dynamic_grain: true,
+            accent: Accent::FromArtwork,
+            ui_scale: 1.0,
+            show_track_covers: true,
+            compact_rows: false,
+            animations: true,
+            pinned: Vec::new(),
+            home_shelves: true,
+            fps_cap: FpsCap::Display,
+            gpu_power: GpuPower::LowPower,
+            pause_when_covered: true,
+            low_priority: true,
+            media_keys: true,
             lastfm_session_key: None,
             lastfm_api_key: None,
             lastfm_api_secret: None,
             lastfm_enable: false,
-            webapi_client_id: None,
-            soloist_key: None,
-            soloist_path: None,
-            webapi_token: None,
+            proxy: None,
+            paginated_limit: 500,
+            window: None,
+            maximized: false,
         }
     }
 }
@@ -188,7 +167,6 @@ impl Default for Config {
 impl Config {
     fn app_dirs() -> Option<AppDirs> {
         const USE_XDG_ON_MACOS: bool = false;
-
         AppDirs::new(Some(APP_NAME), USE_XDG_ON_MACOS)
     }
 
@@ -211,32 +189,95 @@ impl Config {
         Self::config_dir().map(|dir| dir.join(CONFIG_FILENAME))
     }
 
-    pub fn load() -> Option<Config> {
-        let path = Self::config_path().expect("Failed to get config path");
-        if let Ok(file) = File::open(&path) {
-            log::info!("loading config: {:?}", path);
-            let reader = BufReader::new(file);
-            Some(serde_json::from_reader(reader).expect("Failed to read config"))
-        } else {
-            None
+    /// The saved config, or the defaults when there is none or it cannot be read.
+    pub fn load() -> Config {
+        let Some(path) = Self::config_path() else {
+            return Config::default();
+        };
+        let Ok(text) = fs::read_to_string(&path) else {
+            return Config::default();
+        };
+        log::info!("loading config: {path:?}");
+        match serde_json::from_str::<Config>(&text) {
+            Ok(mut config) => {
+                config.sanitize();
+                config
+            }
+            Err(err) => {
+                log::error!("config is unreadable, starting fresh: {err}");
+                let _ = fs::copy(&path, path.with_extension("json.broken"));
+                Config::default()
+            }
         }
     }
 
+    fn sanitize(&mut self) {
+        self.ui_scale = self.ui_scale.clamp(0.75, 1.75);
+        self.volume = self.volume.clamp(0.0, 1.0);
+        self.seek_step_secs = self.seek_step_secs.clamp(1, 60);
+        self.lyrics_offset_ms = self.lyrics_offset_ms.clamp(-5000, 5000);
+        self.soloist_cache_mb = self.soloist_cache_mb.clamp(256, 32768);
+        self.paginated_limit = self.paginated_limit.clamp(50, 10_000);
+        self.lyrics_hide_controls_secs = self.lyrics_hide_controls_secs.clamp(1, 30);
+    }
+
+    /// Writes the config atomically, so a crash mid-write cannot lose it.
     pub fn save(&self) {
-        let dir = Self::config_dir().expect("Failed to get config dir");
-        let path = Self::config_path().expect("Failed to get config path");
-        mkdir_if_not_exists(&dir).expect("Failed to create config dir");
+        let (Some(dir), Some(path)) = (Self::config_dir(), Self::config_path()) else {
+            return;
+        };
+        if let Err(err) = mkdir_if_not_exists(&dir) {
+            log::error!("cannot create the config folder: {err}");
+            return;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let result = (|| -> std::io::Result<()> {
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(target_family = "unix")]
+            options.mode(0o600);
+            let file = options.open(&tmp)?;
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer_pretty(&mut writer, self)?;
+            writer.flush()?;
+            drop(writer);
+            fs::rename(&tmp, &path)
+        })();
+        match result {
+            Ok(()) => log::info!("saved config: {path:?}"),
+            Err(err) => log::error!("cannot save the config: {err}"),
+        }
+    }
 
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(target_family = "unix")]
-        options.mode(0o600);
+    /// A cheap way to tell whether anything changed between two moments.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(self)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        hasher.finish()
+    }
 
-        let file = options.open(&path).expect("Failed to create config");
-        let writer = BufWriter::new(file);
-
-        serde_json::to_writer_pretty(writer, self).expect("Failed to write config");
-        log::info!("saved config: {:?}", path);
+    /// Every setting back to its default, keeping the login and pins.
+    pub fn reset_keeping_login(&mut self) {
+        let fresh = Config {
+            credentials: self.credentials.take(),
+            webapi_token: self.webapi_token.take(),
+            webapi_client_id: self.webapi_client_id.take(),
+            soloist_key: self.soloist_key.take(),
+            soloist_path: self.soloist_path.take(),
+            lastfm_session_key: self.lastfm_session_key.take(),
+            lastfm_api_key: self.lastfm_api_key.take(),
+            lastfm_api_secret: self.lastfm_api_secret.take(),
+            pinned: std::mem::take(&mut self.pinned),
+            window: self.window,
+            maximized: self.maximized,
+            last_track: self.last_track,
+            last_position: self.last_position,
+            ..Config::default()
+        };
+        *self = fresh;
     }
 
     pub fn has_credentials(&self) -> bool {
@@ -248,7 +289,7 @@ impl Config {
     }
 
     pub fn clear_credentials(&mut self) {
-        self.credentials = Default::default();
+        self.credentials = None;
     }
 
     pub fn username(&self) -> Option<&str> {
@@ -257,15 +298,18 @@ impl Config {
             .and_then(|c| c.username.as_deref())
     }
 
-    pub fn session(&self) -> SessionConfig {
-        SessionConfig {
-            login_creds: self.credentials.clone().expect("Missing credentials"),
-            proxy_url: Config::proxy(),
-        }
+    pub fn session(&self) -> Option<SessionConfig> {
+        Some(SessionConfig {
+            login_creds: self.credentials.clone()?,
+            proxy_url: self.proxy_url(),
+        })
     }
 
     pub fn webapi_client_id_value(&self) -> Option<&str> {
-        self.webapi_client_id.as_deref().filter(|s| !s.is_empty())
+        self.webapi_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 
     pub fn webapi_token_value(&self) -> Option<&WebApiToken> {
@@ -280,11 +324,38 @@ impl Config {
         self.webapi_token = None;
     }
 
+    pub fn soloist_key_value(&self) -> Option<&str> {
+        self.soloist_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Whether songs go through Soloist rather than the built-in player.
+    pub fn uses_soloist(&self) -> bool {
+        match self.engine {
+            Engine::Builtin => false,
+            Engine::Soloist => true,
+            Engine::Auto => self.soloist_key_value().is_some(),
+        }
+    }
+
     pub fn playback(&self) -> PlaybackConfig {
         PlaybackConfig {
-            bitrate: self.audio_quality.as_bitrate(),
+            bitrate: self.quality.builtin_bitrate(),
             ..PlaybackConfig::default()
         }
+    }
+
+    /// The SOCKS proxy: the environment wins over the setting.
+    pub fn proxy_url(&self) -> Option<String> {
+        Self::proxy().or_else(|| {
+            self.proxy
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
     }
 
     pub fn proxy() -> Option<String> {
@@ -299,58 +370,198 @@ impl Config {
             Some,
         )
     }
+
+    /// Where Dynamic Lyrics are kept: the chosen folder, else the user's Music folder.
+    pub fn dynamic_lyrics_dir(&self) -> PathBuf {
+        match self.dynamic_dir.as_ref() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.clone(),
+            _ => default_dynamic_dir(),
+        }
+    }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Data, Serialize, Deserialize, Default)]
+pub fn default_dynamic_dir() -> PathBuf {
+    let dirs = directories::UserDirs::new();
+    dirs.as_ref()
+        .and_then(|dirs| dirs.audio_dir().map(Path::to_path_buf))
+        .or_else(|| dirs.as_ref().map(|dirs| dirs.home_dir().join("Music")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Psst")
+        .join("Dynamic Lyrics")
+}
+
+pub fn authenticate_and_get_credentials(config: SessionConfig) -> Result<Credentials, String> {
+    let connection = SessionConnection::open(config).map_err(|err| err.to_string())?;
+    Ok(connection.credentials)
+}
+
+/// Total bytes under `path`, or zero when it does not exist.
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => dir_size(&entry.path()),
+            Ok(_) => entry.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum Engine {
+    /// Soloist when a key is set, otherwise the built-in player.
+    #[default]
+    Auto,
+    Soloist,
+    Builtin,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
 pub enum AudioQuality {
     Low,
     Normal,
     #[default]
     High,
+    VeryHigh,
+    Lossless,
 }
 
 impl AudioQuality {
-    fn as_bitrate(self) -> usize {
+    pub const ALL: [AudioQuality; 5] = [
+        AudioQuality::Low,
+        AudioQuality::Normal,
+        AudioQuality::High,
+        AudioQuality::VeryHigh,
+        AudioQuality::Lossless,
+    ];
+
+    /// The built-in player tops out at 320 kbit/s Vorbis.
+    pub fn builtin_bitrate(self) -> usize {
         match self {
             AudioQuality::Low => 96,
             AudioQuality::Normal => 160,
-            AudioQuality::High => 320,
+            _ => 320,
+        }
+    }
+
+    /// Soloist's `audio.play_bitrate_enumeration` value.
+    pub fn soloist_enumeration(self) -> u8 {
+        match self {
+            AudioQuality::Low => 1,
+            AudioQuality::Normal => 2,
+            AudioQuality::High => 3,
+            AudioQuality::VeryHigh => 4,
+            AudioQuality::Lossless => 5,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AudioQuality::Low => "Low",
+            AudioQuality::Normal => "Normal",
+            AudioQuality::High => "High",
+            AudioQuality::VeryHigh => "Very high",
+            AudioQuality::Lossless => "Lossless",
         }
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Data, Serialize, Deserialize, Default)]
-pub enum Theme {
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum LyricsMode {
+    /// Dynamic when the song has been processed, Simple otherwise.
     #[default]
-    Light,
-    Dark,
+    Auto,
+    Simple,
+    Dynamic,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Data, Serialize, Deserialize, Default)]
-pub enum SortOrder {
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum LyricsSize {
+    Small,
     #[default]
-    Ascending,
-    Descending,
+    Medium,
+    Large,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Data, Serialize, Deserialize, Default)]
-pub enum SortCriteria {
-    Title,
-    Artist,
+impl LyricsSize {
+    pub fn scale(self) -> f32 {
+        match self {
+            LyricsSize::Small => 0.82,
+            LyricsSize::Medium => 1.0,
+            LyricsSize::Large => 1.22,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum Intensity {
+    Calm,
+    #[default]
+    Balanced,
+    Wild,
+}
+
+impl Intensity {
+    pub fn factor(self) -> f32 {
+        match self {
+            Intensity::Calm => 0.55,
+            Intensity::Balanced => 1.0,
+            Intensity::Wild => 1.45,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum Accent {
+    #[default]
+    FromArtwork,
+    Ember,
+    Lagoon,
+    Moss,
+    Iris,
+    Bone,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum FpsCap {
+    Fps30,
+    Fps60,
+    #[default]
+    Display,
+}
+
+impl FpsCap {
+    pub fn hz(self, display_hz: f64) -> f64 {
+        match self {
+            FpsCap::Fps30 => 30.0_f64.min(display_hz),
+            FpsCap::Fps60 => 60.0_f64.min(display_hz),
+            FpsCap::Display => display_hz,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum GpuPower {
+    #[default]
+    LowPower,
+    HighPerformance,
+}
+
+/// A playlist, album or artist kept in the library strip.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Pin {
+    pub kind: PinKind,
+    pub id: String,
+    pub name: String,
+    pub image: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PinKind {
+    Playlist,
     Album,
-    Duration,
-    #[default]
-    DateAdded,
-}
-
-fn get_dir_size(path: &Path) -> Option<u64> {
-    fs::read_dir(path).ok()?.try_fold(0, |acc, entry| {
-        let entry = entry.ok()?;
-        let size = if entry.file_type().ok()?.is_dir() {
-            get_dir_size(&entry.path())?
-        } else {
-            entry.metadata().ok()?.len()
-        };
-        Some(acc + size)
-    })
+    Artist,
 }

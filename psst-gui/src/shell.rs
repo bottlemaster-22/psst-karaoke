@@ -1,0 +1,606 @@
+//! The one window: winit for the window, wgpu for drawing, egui for the interface. Frames are
+//! drawn only when something changed or something moves, so an idle Psst costs nothing.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalSize, PhysicalPosition},
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    window::{Icon, Window, WindowId},
+};
+
+use crate::{
+    app::App,
+    data::{config::GpuPower, Config},
+    theme,
+};
+
+#[derive(Debug)]
+pub enum UserEvent {
+    /// egui (or a background job) wants a frame at this moment.
+    Repaint(Instant),
+}
+
+/// The GPU, shared by egui and the lyrics renderers.
+#[derive(Clone)]
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub format: wgpu::TextureFormat,
+    pub adapter: String,
+}
+
+pub fn run(config: Config) -> Result<(), String> {
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|err| format!("cannot start the event loop: {err}"))?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = event_loop.create_proxy();
+    let mut shell = Shell {
+        proxy,
+        config: Some(config),
+        running: None,
+        failure: None,
+    };
+    event_loop
+        .run_app(&mut shell)
+        .map_err(|err| format!("the event loop failed: {err}"))?;
+    match shell.failure {
+        Some(failure) => Err(failure),
+        None => Ok(()),
+    }
+}
+
+struct Shell {
+    proxy: EventLoopProxy<UserEvent>,
+    config: Option<Config>,
+    running: Option<Running>,
+    failure: Option<String>,
+}
+
+struct Running {
+    window: Arc<Window>,
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+    gpu: Gpu,
+    ctx: egui::Context,
+    egui_state: egui_winit::State,
+    renderer: egui_wgpu::Renderer,
+    info: ViewportInfo,
+    app: App,
+    /// The last tessellated interface, drawn again while only the lyrics move.
+    jobs: Vec<egui::ClippedPrimitive>,
+    screen: egui_wgpu::ScreenDescriptor,
+    egui_due: Option<Instant>,
+    egui_dirty: bool,
+    shown: bool,
+    minimized: bool,
+    occluded: bool,
+    refresh_hz: f64,
+    last_frame: Option<Instant>,
+}
+
+impl ApplicationHandler<UserEvent> for Shell {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(config) = self.config.take() else {
+            return;
+        };
+        match Running::start(event_loop, self.proxy.clone(), config) {
+            Ok(running) => self.running = Some(running),
+            Err(err) => {
+                log::error!("{err}");
+                self.failure = Some(err);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        let Some(run) = &mut self.running else { return };
+        match event {
+            UserEvent::Repaint(at) => {
+                run.egui_due = Some(run.egui_due.map_or(at, |due| due.min(at)));
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(run) = &mut self.running else { return };
+        let response = run.egui_state.on_window_event(&run.window, &event);
+        if response.repaint {
+            run.egui_dirty = true;
+            run.window.request_redraw();
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                run.app.exiting(&run.window);
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                run.minimized = size.width == 0 || size.height == 0;
+                if !run.minimized {
+                    run.surface_config.width = size.width;
+                    run.surface_config.height = size.height;
+                    run.surface.configure(&run.gpu.device, &run.surface_config);
+                    run.refresh_hz = refresh_rate(&run.window);
+                }
+                run.egui_dirty = true;
+                run.window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                run.egui_dirty = true;
+                run.window.request_redraw();
+            }
+            WindowEvent::Occluded(occluded) => {
+                run.occluded = occluded;
+                if !occluded {
+                    run.egui_dirty = true;
+                    run.window.request_redraw();
+                }
+            }
+            WindowEvent::Moved(_) => run.refresh_hz = refresh_rate(&run.window),
+            WindowEvent::RedrawRequested if run.frame() => {
+                run.app.exiting(&run.window);
+                event_loop.exit();
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(run) = &mut self.running else { return };
+        let now = Instant::now();
+        // Background work landed: let the app take it in, even while hidden.
+        if run.app.pump() {
+            run.egui_dirty = true;
+        }
+        let hidden = run.minimized || run.occluded;
+        let mut wake: Option<Instant> = run.app.next_tick();
+        let mut soon = |at: Instant| wake = Some(wake.map_or(at, |w: Instant| w.min(at)));
+        if !hidden {
+            if run.egui_dirty {
+                run.window.request_redraw();
+            }
+            if let Some(due) = run.egui_due {
+                if due <= now {
+                    run.egui_dirty = true;
+                    run.egui_due = None;
+                    run.window.request_redraw();
+                } else {
+                    soon(due);
+                }
+            }
+            let cap = run.app.fps_cap(run.refresh_hz);
+            if let Some(due) = run.app.stage_next_frame(run.refresh_hz, cap) {
+                if due <= now + Duration::from_micros(900) {
+                    run.window.request_redraw();
+                } else {
+                    soon(due);
+                }
+            }
+        } else if let Some(due) = run.egui_due {
+            // Hidden: keep egui's clock ticking slowly, without drawing.
+            soon(due.max(now + Duration::from_millis(500)));
+        }
+        event_loop.set_control_flow(match wake {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(run) = &mut self.running {
+            run.app.exiting(&run.window);
+        }
+    }
+}
+
+impl Running {
+    fn start(
+        event_loop: &ActiveEventLoop,
+        proxy: EventLoopProxy<UserEvent>,
+        config: Config,
+    ) -> Result<Self, String> {
+        let mut attributes = Window::default_attributes()
+            .with_title("Psst")
+            .with_decorations(false)
+            .with_min_inner_size(LogicalSize::new(900.0, 580.0))
+            .with_inner_size(LogicalSize::new(1320.0, 860.0))
+            .with_window_icon(icon())
+            .with_visible(false);
+        if let Some([x, y, w, h]) = config.window {
+            attributes = attributes.with_inner_size(LogicalSize::new(w.max(900.0), h.max(580.0)));
+            let (x, y) = (x as i32, y as i32);
+            let on_screen = event_loop.available_monitors().any(|monitor| {
+                let (p, size) = (monitor.position(), monitor.size());
+                x + 80 >= p.x
+                    && y + 20 >= p.y
+                    && x + 80 < p.x + size.width as i32
+                    && y + 20 < p.y + size.height as i32
+            });
+            if on_screen {
+                attributes = attributes.with_position(PhysicalPosition::new(x, y));
+            }
+        }
+        if config.maximized {
+            attributes = attributes.with_maximized(true);
+        }
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes = attributes.with_undecorated_shadow(true);
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            attributes = attributes.with_name("psst", "psst");
+        }
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|err| format!("cannot open the window: {err}"))?,
+        );
+        crate::platform::round_corners(&window);
+
+        let (instance, surface, adapter) = open_gpu(&window, config.gpu_power)?;
+        let adapter_info = adapter.get_info();
+        log::info!(
+            "drawing with {} on {:?}",
+            adapter_info.name,
+            adapter_info.backend
+        );
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("psst"),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }))
+        .map_err(|err| format!("cannot open the GPU: {err}"))?;
+        let size = window.inner_size();
+        let surface_config = surface_config(&surface, &adapter, size.width, size.height)
+            .ok_or("the GPU cannot draw into this window")?;
+        surface.configure(&device, &surface_config);
+        let max_texture = device.limits().max_texture_dimension_2d as usize;
+        let gpu = Gpu {
+            device,
+            queue,
+            format: surface_config.format,
+            adapter: format!("{} ({:?})", adapter_info.name, adapter_info.backend),
+        };
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.set_zoom_factor(config.ui_scale);
+        {
+            let proxy = proxy.clone();
+            ctx.set_request_repaint_callback(move |info| {
+                let _ = proxy.send_event(UserEvent::Repaint(Instant::now() + info.delay));
+            });
+        }
+        let egui_state = egui_winit::State::new(
+            ctx.clone(),
+            ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            Some(winit::window::Theme::Dark),
+            Some(max_texture),
+        );
+        let renderer = egui_wgpu::Renderer::new(
+            &gpu.device,
+            gpu.format,
+            egui_wgpu::RendererOptions {
+                msaa_samples: 1,
+                depth_stencil_format: None,
+                dithering: true,
+                ..Default::default()
+            },
+        );
+        let mut info = ViewportInfo::default();
+        egui_winit::update_viewport_info(&mut info, &ctx, &window, true);
+        let app = App::new(ctx.clone(), gpu.clone(), window.clone(), config);
+        let refresh_hz = refresh_rate(&window);
+        window.request_redraw();
+        Ok(Self {
+            window,
+            instance,
+            surface,
+            surface_config,
+            gpu,
+            ctx,
+            egui_state,
+            renderer,
+            info,
+            app,
+            jobs: Vec::new(),
+            screen: egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [size.width.max(1), size.height.max(1)],
+                pixels_per_point: 1.0,
+            },
+            egui_due: None,
+            egui_dirty: true,
+            shown: false,
+            minimized: false,
+            occluded: false,
+            refresh_hz,
+            last_frame: None,
+        })
+    }
+
+    /// Draws one frame. Returns true when the interface asked to close the window.
+    fn frame(&mut self) -> bool {
+        if self.app.pump() {
+            self.egui_dirty = true;
+        }
+        if self.minimized {
+            return false;
+        }
+        let mut close = false;
+        let mut textures = egui::TexturesDelta::default();
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return false;
+        }
+        // Run the interface when it changed; while only the lyrics move, reuse its last frame.
+        let run_ui = self.egui_dirty
+            || self.jobs.is_empty()
+            || self.egui_due.is_some_and(|due| due <= Instant::now());
+        if run_ui {
+            self.egui_dirty = false;
+            self.egui_due = None;
+            egui_winit::update_viewport_info(&mut self.info, &self.ctx, &self.window, false);
+            self.egui_state
+                .egui_input_mut()
+                .viewports
+                .insert(ViewportId::ROOT, self.info.clone());
+            let input = self.egui_state.take_egui_input(&self.window);
+            let app = &mut self.app;
+            let output = self.ctx.run_ui(input, |ui| app.ui(ui));
+            self.egui_state
+                .handle_platform_output(&self.window, output.platform_output);
+            if let Some(viewport) = output.viewport_output.get(&ViewportId::ROOT) {
+                let commands: Vec<ViewportCommand> = viewport.commands.clone();
+                let mut actions = Vec::new();
+                egui_winit::process_viewport_commands(
+                    &self.ctx,
+                    &mut self.info,
+                    commands,
+                    &self.window,
+                    &mut actions,
+                );
+                if self
+                    .info
+                    .events
+                    .drain(..)
+                    .any(|event| matches!(event, ViewportEvent::Close))
+                {
+                    close = true;
+                }
+                if viewport.repaint_delay < Duration::from_secs(3600) {
+                    let at = Instant::now() + viewport.repaint_delay;
+                    self.egui_due = Some(self.egui_due.map_or(at, |due| due.min(at)));
+                }
+            }
+            textures = output.textures_delta;
+            self.jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+            self.screen = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [size.width, size.height],
+                pixels_per_point: output.pixels_per_point,
+            };
+        }
+        if close {
+            return true;
+        }
+
+        let texture = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                self.apply_textures(&textures, false);
+                return false;
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface
+                    .configure(&self.gpu.device, &self.surface_config);
+                self.apply_textures(&textures, false);
+                self.egui_dirty = true;
+                self.window.request_redraw();
+                return false;
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                match self.instance.create_surface(self.window.clone()) {
+                    Ok(surface) => {
+                        surface.configure(&self.gpu.device, &self.surface_config);
+                        self.surface = surface;
+                    }
+                    Err(err) => log::error!("lost the window surface: {err}"),
+                }
+                self.apply_textures(&textures, false);
+                self.egui_dirty = true;
+                self.window.request_redraw();
+                return false;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                log::error!("the surface rejected a frame");
+                self.apply_textures(&textures, false);
+                return false;
+            }
+        };
+        let view = texture
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.apply_textures(&textures, true);
+
+        // The lyrics draw first, into the whole window; the interface goes on top.
+        let staged = self.app.render_stage(
+            &view,
+            [size.width, size.height],
+            self.window.scale_factor() as f32,
+        );
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("interface"),
+            });
+        let mut buffers = Vec::new();
+        if run_ui || staged {
+            buffers = self.renderer.update_buffers(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &mut encoder,
+                &self.jobs,
+                &self.screen,
+            );
+        }
+        {
+            let bg = theme::BG;
+            let load = if staged {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: bg.r() as f64 / 255.0,
+                    g: bg.g() as f64 / 255.0,
+                    b: bg.b() as f64 / 255.0,
+                    a: 1.0,
+                })
+            };
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("interface"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let mut pass = pass.forget_lifetime();
+            self.renderer.render(&mut pass, &self.jobs, &self.screen);
+        }
+        buffers.push(encoder.finish());
+        self.gpu.queue.submit(buffers);
+        self.window.pre_present_notify();
+        self.gpu.queue.present(texture);
+        self.free_textures(&textures);
+        self.last_frame = Some(Instant::now());
+        if !self.shown {
+            self.shown = true;
+            self.window.set_visible(true);
+        }
+        false
+    }
+
+    fn apply_textures(&mut self, textures: &egui::TexturesDelta, _drawn: bool) {
+        for (id, deltas) in &textures.set {
+            for delta in deltas {
+                self.renderer
+                    .update_texture(&self.gpu.device, &self.gpu.queue, *id, delta);
+            }
+        }
+    }
+
+    fn free_textures(&mut self, textures: &egui::TexturesDelta) {
+        for id in &textures.free {
+            self.renderer.free_texture(id);
+        }
+    }
+}
+
+fn open_gpu(
+    window: &Arc<Window>,
+    power: GpuPower,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::Adapter), String> {
+    let power_preference = match power {
+        GpuPower::LowPower => wgpu::PowerPreference::LowPower,
+        GpuPower::HighPerformance => wgpu::PowerPreference::HighPerformance,
+    };
+    let everything = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends;
+    let mut attempts = vec![everything];
+    if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+        attempts.insert(0, wgpu::Backends::DX12);
+    }
+    let mut failure = String::from("no usable GPU");
+    for backends in attempts {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
+        let surface = match instance.create_surface(window.clone()) {
+            Ok(surface) => surface,
+            Err(err) => {
+                failure = format!("cannot draw into the window: {err}");
+                continue;
+            }
+        };
+        let request = instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+            apply_limit_buckets: false,
+        });
+        match pollster::block_on(request) {
+            Ok(adapter) => return Ok((instance, surface, adapter)),
+            Err(err) => failure = format!("no usable GPU: {err}"),
+        }
+    }
+    Err(failure)
+}
+
+fn surface_config(
+    surface: &wgpu::Surface,
+    adapter: &wgpu::Adapter,
+    width: u32,
+    height: u32,
+) -> Option<wgpu::SurfaceConfiguration> {
+    let mut config = surface.get_default_config(adapter, width.max(1), height.max(1))?;
+    let capabilities = surface.get_capabilities(adapter);
+    // egui and the lyrics both blend in sRGB space: a plain 8-bit target keeps it that way.
+    if let Some(format) = capabilities.formats.iter().copied().find(|format| {
+        matches!(
+            format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+        )
+    }) {
+        config.format = format;
+    }
+    config.present_mode = wgpu::PresentMode::Fifo;
+    config.desired_maximum_frame_latency = 2;
+    if capabilities
+        .alpha_modes
+        .contains(&wgpu::CompositeAlphaMode::Opaque)
+    {
+        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+    }
+    Some(config)
+}
+
+fn refresh_rate(window: &Window) -> f64 {
+    window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .map(|millihertz| millihertz as f64 / 1000.0)
+        .filter(|hz| (20.0..=1000.0).contains(hz))
+        .unwrap_or(60.0)
+}
+
+fn icon() -> Option<Icon> {
+    let image = image::load_from_memory(include_bytes!("../assets/logo_64.png")).ok()?;
+    let image = image.to_rgba8();
+    let (width, height) = image.dimensions();
+    Icon::from_rgba(image.into_raw(), width, height).ok()
+}

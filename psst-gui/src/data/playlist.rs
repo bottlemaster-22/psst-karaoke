@@ -1,30 +1,12 @@
 use std::sync::Arc;
 
-use druid::{im::Vector, Data, Lens};
+use im::Vector;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::data::utils::sanitize_html_string;
-use crate::data::{user::PublicUser, Image, Promise, Track, TrackId};
+use crate::data::{user::PublicUser, Image};
 
-#[derive(Clone, Debug, Data, Lens)]
-pub struct PlaylistDetail {
-    pub playlist: Promise<Playlist, PlaylistLink>,
-    pub tracks: Promise<PlaylistTracks, PlaylistLink>,
-}
-
-#[derive(Clone, Debug, Data, Lens, Deserialize)]
-pub struct PlaylistAddTrack {
-    pub link: PlaylistLink,
-    pub track_id: TrackId,
-}
-
-#[derive(Clone, Debug, Data, Lens, Deserialize)]
-pub struct PlaylistRemoveTrack {
-    pub link: PlaylistLink,
-    pub track_uri: Arc<str>,
-}
-
-#[derive(Clone, Debug, Data, Lens, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Playlist {
     pub id: Arc<str>,
     pub name: Arc<str>,
@@ -39,9 +21,8 @@ pub struct Playlist {
     #[serde(default)]
     pub track_count: Option<usize>,
     pub owner: PublicUser,
+    #[serde(default)]
     pub collaborative: bool,
-    #[serde(rename = "public")]
-    pub public: Option<bool>,
 }
 
 impl Playlist {
@@ -57,29 +38,9 @@ impl Playlist {
             .as_ref()
             .and_then(|images| Image::at_least_of_size(images, width, height))
     }
-
-    pub fn url(&self) -> String {
-        format!("https://open.spotify.com/playlist/{id}", id = self.id)
-    }
 }
 
-#[derive(Clone, Debug, Data, Lens)]
-pub struct PlaylistTracks {
-    pub id: Arc<str>,
-    pub name: Arc<str>,
-    pub tracks: Vector<Arc<Track>>,
-}
-
-impl PlaylistTracks {
-    pub fn link(&self) -> PlaylistLink {
-        PlaylistLink {
-            id: self.id.clone(),
-            name: self.name.clone(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Data, Lens, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
 pub struct PlaylistLink {
     pub id: Arc<str>,
     pub name: Arc<str>,

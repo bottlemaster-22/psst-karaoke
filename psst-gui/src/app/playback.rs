@@ -1,0 +1,899 @@
+//! What is playing: the list it came from, the clock, the engine that plays it, the media keys
+//! and Last.fm.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use crossbeam_channel::{Receiver, Sender};
+use psst_core::{item_id::ItemId, lastfm::LastFmClient, session::SessionService};
+use winit::window::Window;
+
+use super::{jobs::Jobs, App};
+use crate::{
+    data::{AlbumLink, ArtistLink, Config, PlaylistLink, QueueBehavior, Track, TrackId},
+    engine::{
+        builtin::Builtin,
+        soloist::{self, Note, Soloist},
+        Command, EngineEvent, Notify, Repeat,
+    },
+    webapi::WebApi,
+};
+
+/// Where the list that is playing came from.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Origin {
+    #[default]
+    None,
+    Liked,
+    Playlist(PlaylistLink),
+    Album(AlbumLink),
+    Artist(ArtistLink),
+    Search(String),
+    /// Song radio, named after the song it started from.
+    Radio(Arc<str>),
+}
+
+impl Origin {
+    /// The Spotify context, so Soloist can let Spotify run the queue.
+    fn context(&self) -> Option<String> {
+        match self {
+            Origin::Playlist(link) => Some(format!("spotify:playlist:{}", link.id)),
+            Origin::Album(link) => Some(format!("spotify:album:{}", link.id)),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> Option<String> {
+        match self {
+            Origin::None => None,
+            Origin::Liked => Some("Liked Songs".into()),
+            Origin::Playlist(link) => Some(link.name.to_string()),
+            Origin::Album(link) => Some(link.name.to_string()),
+            Origin::Artist(link) => Some(link.name.to_string()),
+            Origin::Search(query) => Some(format!("“{query}”")),
+            Origin::Radio(seed) => Some(format!("{seed} Radio")),
+        }
+    }
+}
+
+/// A new song is current.
+#[derive(Clone, Debug)]
+pub struct TrackChange {
+    /// Brought back from the last session rather than started.
+    pub restored: bool,
+}
+
+enum Engine {
+    Builtin(Builtin),
+    Soloist(Soloist),
+}
+
+impl Engine {
+    fn run(&mut self, command: Command) {
+        match self {
+            Engine::Builtin(engine) => engine.run(command),
+            Engine::Soloist(engine) => engine.run(command),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineKind {
+    Builtin,
+    Soloist,
+}
+
+/// What Soloist last said, for the player bar and Settings.
+#[derive(Clone, Debug, Default)]
+pub struct SoloistState {
+    pub note: Option<Note>,
+    pub quality: Option<String>,
+    pub expires: Option<String>,
+}
+
+enum Media {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Seek(Duration),
+}
+
+pub struct Player {
+    engine: Option<Engine>,
+    pub kind: Option<EngineKind>,
+    pub engine_error: Option<String>,
+    events_tx: Sender<EngineEvent>,
+    events: Receiver<EngineEvent>,
+    media_tx: Sender<Media>,
+    media_rx: Receiver<Media>,
+    media: Option<souvlaki::MediaControls>,
+    media_pushed: (Option<TrackId>, Option<bool>),
+
+    /// The list that is playing and where in it.
+    pub queue: Vec<Arc<Track>>,
+    pub index: usize,
+    pub origin: Origin,
+    /// Songs added with "Add to queue", played after the current one.
+    pub added: Vec<Arc<Track>>,
+
+    now_id: Option<ItemId>,
+    now: Option<Arc<Track>>,
+    pub loading: bool,
+    playing: bool,
+    anchor: (Duration, Instant),
+    /// The song from last time, shown paused until played.
+    restored: Option<Duration>,
+
+    pub volume: f64,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub soloist: SoloistState,
+
+    change: Option<TrackChange>,
+    messages: Vec<(String, bool)>,
+    scrobbled: bool,
+    lastfm: Option<(String, String, String)>,
+}
+
+impl Player {
+    pub fn new(config: &Config) -> Self {
+        let (events_tx, events) = crossbeam_channel::unbounded();
+        let (media_tx, media_rx) = crossbeam_channel::unbounded();
+        let (shuffle, repeat) = match config.queue_behavior {
+            QueueBehavior::Sequential => (false, Repeat::Off),
+            QueueBehavior::Random => (true, Repeat::Off),
+            QueueBehavior::LoopTrack => (false, Repeat::One),
+            QueueBehavior::LoopAll => (false, Repeat::All),
+        };
+        Self {
+            engine: None,
+            kind: None,
+            engine_error: None,
+            events_tx,
+            events,
+            media_tx,
+            media_rx,
+            media: None,
+            media_pushed: (None, None),
+            queue: Vec::new(),
+            index: 0,
+            origin: Origin::None,
+            added: Vec::new(),
+            now_id: None,
+            now: None,
+            loading: false,
+            playing: false,
+            anchor: (Duration::ZERO, Instant::now()),
+            restored: None,
+            volume: config.volume.clamp(0.0, 1.0),
+            shuffle,
+            repeat,
+            soloist: SoloistState::default(),
+            change: None,
+            messages: Vec::new(),
+            scrobbled: false,
+            lastfm: None,
+        }
+    }
+
+    /// Starts the engine the config asks for, and the media keys.
+    pub fn attach(
+        &mut self,
+        session: &SessionService,
+        config: &Config,
+        jobs: &Jobs,
+        window: &Window,
+    ) {
+        self.engine = None;
+        self.kind = None;
+        self.engine_error = None;
+        let ctx = jobs.ctx().clone();
+        let notify: Notify = Arc::new(move || ctx.request_repaint());
+        if config.uses_soloist() {
+            match soloist::wanted(config) {
+                Some((exe, key)) => {
+                    match Soloist::start(exe, key, config, self.events_tx.clone(), notify.clone()) {
+                        Ok(engine) => {
+                            self.engine = Some(Engine::Soloist(engine));
+                            self.kind = Some(EngineKind::Soloist);
+                            self.soloist.note = Some(Note::Starting);
+                        }
+                        Err(err) => self.engine_error = Some(err),
+                    }
+                }
+                None => {
+                    self.engine_error =
+                        Some("Soloist needs its API key. Add it in Settings → Playback.".into())
+                }
+            }
+        }
+        if self.engine.is_none() && config.engine != crate::data::config::Engine::Soloist {
+            match Builtin::start(session.clone(), config, self.events_tx.clone(), notify) {
+                Ok(engine) => {
+                    self.engine = Some(Engine::Builtin(engine));
+                    self.kind = Some(EngineKind::Builtin);
+                }
+                Err(err) => {
+                    self.engine_error = Some(match self.engine_error.take() {
+                        Some(first) => format!("{first} The built-in player failed too: {err}"),
+                        None => err,
+                    })
+                }
+            }
+        }
+        if let Some(err) = &self.engine_error {
+            self.messages.push((err.clone(), true));
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.run(Command::Volume(self.volume));
+            engine.run(Command::Shuffle(self.shuffle));
+            engine.run(Command::Repeat(self.repeat));
+        }
+        self.configure_lastfm(config);
+        if config.media_keys && self.media.is_none() {
+            self.media = media_controls(window, self.media_tx.clone(), jobs.ctx().clone());
+        } else if !config.media_keys {
+            self.media = None;
+        }
+    }
+
+    /// Restarts the engine, after the engine or its key changed in Settings.
+    pub fn reattach(
+        &mut self,
+        session: &SessionService,
+        config: &Config,
+        jobs: &Jobs,
+        window: &Window,
+    ) {
+        let position = self.position();
+        let was_playing = self.playing;
+        self.engine = None;
+        self.playing = false;
+        self.attach(session, config, jobs, window);
+        // Pick the song back up where it was, paused.
+        if self.now.is_some() {
+            self.restored = Some(position);
+            self.anchor = (position, Instant::now());
+            if was_playing {
+                self.messages
+                    .push(("Playback switched. Press play to continue.".into(), false));
+            }
+        }
+    }
+
+    /// Passes changed quality and normalization to the engine.
+    pub fn configure(&mut self, config: &Config) {
+        match &mut self.engine {
+            Some(Engine::Builtin(engine)) => engine.configure(config),
+            Some(Engine::Soloist(engine)) => engine.configure(config),
+            None => {}
+        }
+        self.configure_lastfm(config);
+    }
+
+    pub fn configure_lastfm(&mut self, config: &Config) {
+        self.lastfm = match (
+            config.lastfm_enable,
+            &config.lastfm_api_key,
+            &config.lastfm_api_secret,
+            &config.lastfm_session_key,
+        ) {
+            (true, Some(key), Some(secret), Some(session)) => {
+                Some((key.clone(), secret.clone(), session.clone()))
+            }
+            _ => None,
+        };
+    }
+
+    pub fn restart_soloist(&mut self) {
+        if let Some(Engine::Soloist(engine)) = &self.engine {
+            engine.restart();
+        }
+    }
+
+    /// Shows the song from last time, paused where it was left.
+    pub fn restore(&mut self, config: &Config, jobs: &Jobs) {
+        if !config.resume_on_start || self.now.is_some() {
+            return;
+        }
+        let Some(id) = config.last_track else {
+            return;
+        };
+        let position = config.last_position;
+        jobs.spawn(move || {
+            let track = WebApi::global().get_track(&id.0.to_base62());
+            Box::new(move |app: &mut App| {
+                if let Ok(track) = track {
+                    let player = &mut app.player;
+                    if player.now.is_none() && player.now_id.is_none() {
+                        player.now_id = Some(track.id.0);
+                        player.queue = vec![track.clone()];
+                        player.index = 0;
+                        player.restored = Some(position.min(track.duration));
+                        player.anchor = (position.min(track.duration), Instant::now());
+                        player.now = Some(track.clone());
+                        player.change = Some(TrackChange { restored: true });
+                    }
+                }
+            })
+        });
+    }
+
+    pub fn shutdown(&mut self) {
+        self.engine = None;
+        self.kind = None;
+        self.media = None;
+        self.playing = false;
+    }
+
+    pub fn has_engine(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    fn run(&mut self, command: Command) {
+        match &mut self.engine {
+            Some(engine) => engine.run(command),
+            None => {
+                let message = self
+                    .engine_error
+                    .clone()
+                    .unwrap_or_else(|| "Nothing can play right now.".into());
+                self.messages.push((message, true));
+            }
+        }
+    }
+
+    /// Takes in what the engine and the media keys sent. True when anything changed.
+    pub fn pump(&mut self, jobs: &Jobs, config: &Config) -> bool {
+        let mut changed = false;
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(event, jobs);
+            changed = true;
+        }
+        while let Ok(media) = self.media_rx.try_recv() {
+            match media {
+                Media::Play => self.resume(config),
+                Media::Pause => self.pause(),
+                Media::Toggle => self.toggle(config),
+                Media::Next => self.next(),
+                Media::Previous => self.previous(),
+                Media::Seek(at) => self.seek(at),
+            }
+            changed = true;
+        }
+        self.scrobble(jobs);
+        self.push_media();
+        changed
+    }
+
+    fn apply(&mut self, event: EngineEvent, jobs: &Jobs) {
+        match event {
+            EngineEvent::Loading(id) => {
+                self.loading = true;
+                self.set_now(id, jobs);
+            }
+            EngineEvent::Track(id) => {
+                self.loading = false;
+                self.set_now(id, jobs);
+            }
+            EngineEvent::State {
+                position,
+                at,
+                playing,
+            } => {
+                self.anchor = (position, at);
+                self.playing = playing;
+                if playing {
+                    self.loading = false;
+                    self.restored = None;
+                }
+            }
+            EngineEvent::Stopped => {
+                self.playing = false;
+                self.loading = false;
+                self.anchor = (Duration::ZERO, Instant::now());
+            }
+            EngineEvent::Failed {
+                item,
+                message,
+                unplayable,
+            } => {
+                self.loading = false;
+                if unplayable {
+                    let name = item.and_then(|id| {
+                        self.queue
+                            .iter()
+                            .chain(self.added.iter())
+                            .find(|t| t.id.0 == id)
+                            .map(|t| t.name.clone())
+                    });
+                    let text = match name {
+                        Some(name) => format!("Skipped “{name}”: {message}"),
+                        None => format!("Skipped a song that can't play: {message}"),
+                    };
+                    self.messages.push((text, true));
+                } else {
+                    self.messages.push((message, true));
+                }
+            }
+            EngineEvent::Volume(volume) => self.volume = volume.clamp(0.0, 1.0),
+            EngineEvent::Options { shuffle, repeat } => {
+                if let Some(shuffle) = shuffle {
+                    self.shuffle = shuffle;
+                }
+                if let Some(repeat) = repeat {
+                    self.repeat = repeat;
+                }
+            }
+            EngineEvent::Soloist(note) => self.soloist_note(note),
+        }
+    }
+
+    fn soloist_note(&mut self, note: Note) {
+        match &note {
+            Note::Quality(quality) => {
+                self.soloist.quality = quality.label();
+                return;
+            }
+            Note::ExpiresIn(days, _) => {
+                self.soloist.expires = Some(format!("{days} days"));
+                if *days <= 7 {
+                    self.messages.push((
+                        format!(
+                            "Your Soloist build expires in {days} days. Download a fresh one in Settings → Playback."
+                        ),
+                        true,
+                    ));
+                }
+                return;
+            }
+            Note::NeedsPairing => self.messages.push((
+                "Open Spotify on your phone or computer, tap the devices icon and pick “Psst” once."
+                    .into(),
+                false,
+            )),
+            Note::LoginFailed => self.messages.push((
+                "Soloist couldn't log in. Check the API key in Settings → Playback.".into(),
+                true,
+            )),
+            Note::Expired => self.messages.push((
+                "This Soloist build expired. Download the latest one in Settings → Playback."
+                    .into(),
+                true,
+            )),
+            Note::AnotherSession => self.messages.push((
+                "Another Soloist is already running with this key.".into(),
+                true,
+            )),
+            Note::Exited(why) => self
+                .messages
+                .push((format!("Soloist stopped: {why}"), true)),
+            Note::Starting | Note::Ready | Note::Restarting(_) => {}
+        }
+        self.soloist.note = Some(note);
+    }
+
+    /// The engine moved to `id`: find its track here, or ask Spotify for it.
+    fn set_now(&mut self, id: ItemId, jobs: &Jobs) {
+        if self.now_id == Some(id) && self.now.is_some() {
+            return;
+        }
+        self.now_id = Some(id);
+        self.restored = None;
+        self.scrobbled = false;
+        if let Some(index) = self.queue.iter().position(|t| t.id.0 == id) {
+            self.index = index;
+            let track = self.queue[index].clone();
+            self.became_current(track);
+            return;
+        }
+        if let Some(i) = self.added.iter().position(|t| t.id.0 == id) {
+            let track = self.added.remove(i);
+            self.became_current(track);
+            return;
+        }
+        self.now = None;
+        jobs.spawn(move || {
+            let track = WebApi::global().get_track(&id.to_base62());
+            Box::new(move |app: &mut App| {
+                if let Ok(track) = track {
+                    if app.player.now_id == Some(id) {
+                        app.player.became_current(track);
+                    }
+                }
+            })
+        });
+    }
+
+    fn became_current(&mut self, track: Arc<Track>) {
+        self.now = Some(track);
+        self.change = Some(TrackChange { restored: false });
+        self.now_playing_lastfm();
+    }
+
+    pub fn take_track_change(&mut self) -> Option<TrackChange> {
+        self.change.take()
+    }
+
+    pub fn take_messages(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.messages)
+    }
+
+    pub fn now_track(&self) -> Option<Arc<Track>> {
+        self.now.clone()
+    }
+
+    pub fn now(&self) -> Option<&Arc<Track>> {
+        self.now.as_ref()
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub fn is_current(&self, id: &TrackId) -> bool {
+        self.now_id == Some(id.0)
+    }
+
+    pub fn duration(&self) -> Duration {
+        self.now.as_ref().map_or(Duration::ZERO, |t| t.duration)
+    }
+
+    /// Where the song is now, between engine reports.
+    pub fn position(&self) -> Duration {
+        let (at, since) = self.anchor;
+        let position = if self.playing {
+            at + since.elapsed()
+        } else {
+            at
+        };
+        let duration = self.duration();
+        if duration > Duration::ZERO {
+            position.min(duration)
+        } else {
+            position
+        }
+    }
+
+    /// Where the song is, with the instant that reading belongs to (for the lyrics clock).
+    pub fn anchor(&self) -> (Duration, Instant) {
+        self.anchor
+    }
+
+    // Control.
+
+    /// Plays `tracks` from `index`.
+    pub fn play(&mut self, tracks: Vec<Arc<Track>>, index: usize, origin: Origin, config: &Config) {
+        self.play_from(tracks, index, origin, Duration::ZERO, config);
+    }
+
+    fn play_from(
+        &mut self,
+        tracks: Vec<Arc<Track>>,
+        index: usize,
+        origin: Origin,
+        start: Duration,
+        _config: &Config,
+    ) {
+        // Local files and songs Spotify can't play here would only fail.
+        let playable: Vec<Arc<Track>> = tracks
+            .iter()
+            .filter(|t| !t.is_local && !t.is_unavailable())
+            .cloned()
+            .collect();
+        let wanted = tracks.get(index).map(|t| t.id);
+        let position = wanted
+            .and_then(|id| playable.iter().position(|t| t.id == id))
+            .unwrap_or(0);
+        if playable.is_empty() {
+            self.messages
+                .push(("None of these songs can play here.".into(), true));
+            return;
+        }
+        let items = playable.iter().map(|t| t.id.0).collect();
+        let normalize_album = matches!(origin, Origin::Album(_));
+        let context = origin.context();
+        self.queue = playable;
+        self.index = position;
+        self.origin = origin;
+        let track = self.queue[position].clone();
+        self.now_id = Some(track.id.0);
+        self.restored = None;
+        self.scrobbled = false;
+        self.loading = true;
+        self.playing = true;
+        self.anchor = (start, Instant::now());
+        self.became_current(track);
+        self.run(Command::Load {
+            items,
+            position,
+            context,
+            start,
+            paused: false,
+            normalize_album,
+        });
+    }
+
+    pub fn toggle(&mut self, config: &Config) {
+        if self.playing {
+            self.pause();
+        } else {
+            self.resume(config);
+        }
+    }
+
+    pub fn resume(&mut self, config: &Config) {
+        if let Some(start) = self.restored.take() {
+            // Nothing is loaded yet: start last time's song where it was left.
+            let queue = std::mem::take(&mut self.queue);
+            let index = self.index;
+            let origin = std::mem::take(&mut self.origin);
+            if !queue.is_empty() {
+                self.play_from(queue, index, origin, start, config);
+            }
+            return;
+        }
+        if self.now.is_none() {
+            return;
+        }
+        self.anchor = (self.position(), Instant::now());
+        self.playing = true;
+        self.run(Command::Resume);
+    }
+
+    pub fn pause(&mut self) {
+        if self.restored.is_some() {
+            return;
+        }
+        self.anchor = (self.position(), Instant::now());
+        self.playing = false;
+        self.run(Command::Pause);
+    }
+
+    pub fn next(&mut self) {
+        if self.now.is_none() || self.restored.is_some() {
+            return;
+        }
+        self.loading = true;
+        self.run(Command::Next);
+    }
+
+    pub fn previous(&mut self) {
+        if self.now.is_none() || self.restored.is_some() {
+            return;
+        }
+        if self.position() > Duration::from_secs(3) {
+            self.seek(Duration::ZERO);
+        } else {
+            self.loading = true;
+            self.run(Command::Previous);
+        }
+    }
+
+    pub fn seek(&mut self, position: Duration) {
+        if self.now.is_none() {
+            return;
+        }
+        let position = position.min(self.duration());
+        self.anchor = (position, Instant::now());
+        if let Some(restored) = &mut self.restored {
+            *restored = position;
+            return;
+        }
+        self.run(Command::Seek(position));
+    }
+
+    pub fn seek_by(&mut self, secs: f64) {
+        let now = self.position().as_secs_f64();
+        let to = (now + secs).max(0.0);
+        self.seek(Duration::from_secs_f64(to));
+    }
+
+    pub fn set_volume(&mut self, volume: f64) {
+        self.volume = volume.clamp(0.0, 1.0);
+        if let Some(engine) = &mut self.engine {
+            engine.run(Command::Volume(self.volume));
+        }
+    }
+
+    pub fn set_shuffle(&mut self, shuffle: bool) {
+        self.shuffle = shuffle;
+        if let Some(engine) = &mut self.engine {
+            engine.run(Command::Shuffle(shuffle));
+        }
+    }
+
+    pub fn cycle_repeat(&mut self) {
+        self.repeat = match self.repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        if let Some(engine) = &mut self.engine {
+            engine.run(Command::Repeat(self.repeat));
+        }
+    }
+
+    pub fn add_to_queue(&mut self, tracks: Vec<Arc<Track>>) {
+        for track in tracks {
+            if track.is_local || track.is_unavailable() {
+                continue;
+            }
+            self.run(Command::AddToQueue(track.id.0));
+            self.added.push(track);
+        }
+    }
+
+    /// Plays the `i`th song of the current list.
+    pub fn jump_to(&mut self, i: usize, config: &Config) {
+        if i < self.queue.len() {
+            let queue = self.queue.clone();
+            let origin = self.origin.clone();
+            self.play(queue, i, origin, config);
+        }
+    }
+
+    /// Writes what to bring back next time into the config.
+    pub fn remember(&self, config: &mut Config) {
+        config.last_track = self.now.as_ref().map(|t| t.id);
+        config.last_position = self.position();
+        config.volume = self.volume;
+        config.queue_behavior = match (self.shuffle, self.repeat) {
+            (_, Repeat::One) => QueueBehavior::LoopTrack,
+            (_, Repeat::All) => QueueBehavior::LoopAll,
+            (true, Repeat::Off) => QueueBehavior::Random,
+            (false, Repeat::Off) => QueueBehavior::Sequential,
+        };
+    }
+
+    // Last.fm.
+
+    fn now_playing_lastfm(&mut self) {
+        let (Some((key, secret, session)), Some(track)) = (self.lastfm.clone(), self.now.clone())
+        else {
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Ok(scrobbler) =
+                LastFmClient::create_scrobbler(Some(&key), Some(&secret), Some(&session))
+            {
+                let artist = track.artist_name();
+                let album = track.album_name();
+                if let Err(err) =
+                    LastFmClient::now_playing_song(&scrobbler, &artist, &track.name, Some(&album))
+                {
+                    log::warn!("Last.fm now playing failed: {err}");
+                }
+            }
+        });
+    }
+
+    fn scrobble(&mut self, jobs: &Jobs) {
+        if self.scrobbled || !self.playing {
+            return;
+        }
+        let (Some((key, secret, session)), Some(track)) = (self.lastfm.clone(), self.now.clone())
+        else {
+            return;
+        };
+        // Last.fm's rule: half the song, or four minutes.
+        let due = (track.duration / 2).min(Duration::from_secs(240));
+        if track.duration < Duration::from_secs(30) || self.position() < due {
+            return;
+        }
+        self.scrobbled = true;
+        jobs.spawn(move || {
+            let result = LastFmClient::create_scrobbler(Some(&key), Some(&secret), Some(&session))
+                .and_then(|scrobbler| {
+                    LastFmClient::scrobble_song(
+                        &scrobbler,
+                        &track.artist_name(),
+                        &track.name,
+                        Some(&track.album_name()),
+                    )
+                });
+            Box::new(move |_: &mut App| {
+                if let Err(err) = result {
+                    log::warn!("scrobble failed: {err}");
+                }
+            })
+        });
+    }
+
+    // Media keys and the system's now-playing panel.
+
+    fn push_media(&mut self) {
+        let position = self.position();
+        let Some(media) = &mut self.media else {
+            return;
+        };
+        let id = self.now.as_ref().map(|t| t.id);
+        if self.media_pushed.0 != id {
+            self.media_pushed.0 = id;
+            if let Some(track) = &self.now {
+                let artist = track.artist_names();
+                let album = track.album_name();
+                let cover = track
+                    .album
+                    .as_ref()
+                    .and_then(|a| a.image(512.0, 512.0))
+                    .map(|i| i.url.to_string());
+                let _ = media.set_metadata(souvlaki::MediaMetadata {
+                    title: Some(&track.name),
+                    album: Some(&album),
+                    artist: Some(&artist),
+                    cover_url: cover.as_deref(),
+                    duration: Some(track.duration),
+                });
+            }
+        }
+        let state = self.now.as_ref().map(|_| self.playing);
+        if self.media_pushed.1 != state {
+            self.media_pushed.1 = state;
+            let progress = Some(souvlaki::MediaPosition(position));
+            let playback = match state {
+                None => souvlaki::MediaPlayback::Stopped,
+                Some(true) => souvlaki::MediaPlayback::Playing { progress },
+                Some(false) => souvlaki::MediaPlayback::Paused { progress },
+            };
+            let _ = media.set_playback(playback);
+        }
+    }
+}
+
+fn media_controls(
+    window: &Window,
+    sender: Sender<Media>,
+    ctx: egui::Context,
+) -> Option<souvlaki::MediaControls> {
+    #[cfg(target_os = "windows")]
+    let hwnd = {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
+            _ => None,
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let hwnd = {
+        let _ = window;
+        None
+    };
+    let dbus_name = format!("com.psst.karaoke.p{}", std::process::id());
+    let mut controls = match souvlaki::MediaControls::new(souvlaki::PlatformConfig {
+        display_name: "Psst",
+        dbus_name: &dbus_name,
+        hwnd,
+    }) {
+        Ok(controls) => controls,
+        Err(err) => {
+            log::info!("media keys unavailable: {err:?}");
+            return None;
+        }
+    };
+    let attached = controls.attach(move |event| {
+        use souvlaki::MediaControlEvent as E;
+        let media = match event {
+            E::Play => Media::Play,
+            E::Pause => Media::Pause,
+            E::Toggle => Media::Toggle,
+            E::Next => Media::Next,
+            E::Previous => Media::Previous,
+            E::SetPosition(souvlaki::MediaPosition(at)) => Media::Seek(at),
+            _ => return,
+        };
+        let _ = sender.send(media);
+        ctx.request_repaint();
+    });
+    match attached {
+        Ok(()) => Some(controls),
+        Err(err) => {
+            log::info!("media keys unavailable: {err:?}");
+            None
+        }
+    }
+}

@@ -11,6 +11,7 @@ mod cover;
 mod demo;
 mod gpu;
 pub mod ipc;
+pub mod kinetic;
 mod model;
 mod platform;
 mod scene;
@@ -18,10 +19,16 @@ mod sdf;
 mod settings;
 mod shot;
 mod spring;
+mod stage;
 mod text;
 
 pub use app::{run, Mode, Options};
 
 /// The argument Psst starts its own executable with to run the lyrics window.
 pub const WINDOW_FLAG: &str = "--lyrics-window";
-pub use shot::{bench, screenshot, Shot};
+pub use cover::Cover;
+pub use ipc::{LyricLine, LyricsPayload, LyricsStatus, TrackInfo};
+pub use kinetic::Kinetic;
+pub use shot::{bench, film_bench, film_sheet, screenshot, FilmShot, Shot};
+pub use stage::{decode_cover, Stage, StageAction};
+pub use text::TextEngine;

@@ -1,0 +1,375 @@
+//! Icons drawn as vectors on a 24-unit grid, so they stay sharp at any scale and cost no
+//! texture memory.
+
+use std::f32::consts::{PI, TAU};
+
+use egui::{
+    epaint::{Mesh, PathShape, PathStroke},
+    pos2, Color32, Painter, Pos2, Rect, Shape, Stroke,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Back,
+    Forward,
+    Search,
+    Settings,
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Shuffle,
+    Repeat,
+    RepeatOne,
+    Lyrics,
+    Queue,
+    Volume,
+    VolumeLow,
+    Muted,
+    Heart,
+    HeartFilled,
+    Pin,
+    Plus,
+    Check,
+    ChevronDown,
+    ChevronRight,
+    Sparkle,
+    Folder,
+    Trash,
+    Clock,
+    Disc,
+    User,
+    Shrink,
+    Refresh,
+    Link,
+    Wave,
+    Radio,
+}
+
+/// Maps the 24-unit icon grid into `rect`.
+struct Grid {
+    origin: Pos2,
+    unit: f32,
+}
+
+impl Grid {
+    fn new(rect: Rect) -> Self {
+        let side = rect.width().min(rect.height());
+        Self {
+            origin: rect.center() - egui::vec2(side, side) * 0.5,
+            unit: side / 24.0,
+        }
+    }
+
+    fn p(&self, x: f32, y: f32) -> Pos2 {
+        self.origin + egui::vec2(x * self.unit, y * self.unit)
+    }
+
+    fn len(&self, v: f32) -> f32 {
+        v * self.unit
+    }
+}
+
+pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    let g = Grid::new(rect);
+    let w = (g.len(1.6)).max(1.0);
+    let stroke = Stroke::new(w, color);
+    let line = |points: &[(f32, f32)]| {
+        let points: Vec<Pos2> = points.iter().map(|&(x, y)| g.p(x, y)).collect();
+        painter.add(Shape::line(points, stroke));
+    };
+    let closed = |points: &[(f32, f32)]| {
+        let points: Vec<Pos2> = points.iter().map(|&(x, y)| g.p(x, y)).collect();
+        painter.add(Shape::closed_line(points, stroke));
+    };
+    let fill = |points: &[(f32, f32)]| {
+        let points: Vec<Pos2> = points.iter().map(|&(x, y)| g.p(x, y)).collect();
+        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    };
+    match icon {
+        Icon::Back => line(&[(14.5, 6.0), (8.5, 12.0), (14.5, 18.0)]),
+        Icon::Forward => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
+        Icon::ChevronDown => line(&[(6.5, 9.5), (12.0, 15.0), (17.5, 9.5)]),
+        Icon::ChevronRight => line(&[(10.0, 6.5), (15.5, 12.0), (10.0, 17.5)]),
+        Icon::Search => {
+            painter.circle_stroke(g.p(10.5, 10.5), g.len(5.5), stroke);
+            line(&[(14.6, 14.6), (19.5, 19.5)]);
+        }
+        Icon::Settings => {
+            for (y, knob) in [(7.0, 15.5), (12.0, 8.5), (17.0, 13.0)] {
+                line(&[(4.5, y), (19.5, y)]);
+                painter.circle_filled(g.p(knob, y), g.len(2.2), color);
+            }
+        }
+        Icon::Minimize => line(&[(7.0, 12.0), (17.0, 12.0)]),
+        Icon::Maximize => closed(&[(7.0, 7.0), (17.0, 7.0), (17.0, 17.0), (7.0, 17.0)]),
+        Icon::Restore => {
+            closed(&[(7.0, 9.5), (14.5, 9.5), (14.5, 17.0), (7.0, 17.0)]);
+            line(&[
+                (9.5, 9.5),
+                (9.5, 7.0),
+                (17.0, 7.0),
+                (17.0, 14.5),
+                (14.5, 14.5),
+            ]);
+        }
+        Icon::Close => {
+            line(&[(7.0, 7.0), (17.0, 17.0)]);
+            line(&[(17.0, 7.0), (7.0, 17.0)]);
+        }
+        Icon::Play => fill(&[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0)]),
+        Icon::Pause => {
+            painter.rect_filled(
+                Rect::from_min_max(g.p(7.0, 5.5), g.p(10.2, 18.5)),
+                g.len(1.0),
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(g.p(13.8, 5.5), g.p(17.0, 18.5)),
+                g.len(1.0),
+                color,
+            );
+        }
+        Icon::Next => {
+            fill(&[(6.0, 6.0), (15.5, 12.0), (6.0, 18.0)]);
+            painter.rect_filled(
+                Rect::from_min_max(g.p(16.0, 6.0), g.p(18.2, 18.0)),
+                g.len(0.6),
+                color,
+            );
+        }
+        Icon::Previous => {
+            fill(&[(18.0, 6.0), (8.5, 12.0), (18.0, 18.0)]);
+            painter.rect_filled(
+                Rect::from_min_max(g.p(5.8, 6.0), g.p(8.0, 18.0)),
+                g.len(0.6),
+                color,
+            );
+        }
+        Icon::Shuffle => {
+            line(&[(4.0, 7.5), (8.0, 7.5), (16.0, 16.5), (19.5, 16.5)]);
+            line(&[(4.0, 16.5), (8.0, 16.5), (10.6, 13.5)]);
+            line(&[(13.4, 10.5), (16.0, 7.5), (19.5, 7.5)]);
+            line(&[(17.5, 5.5), (19.8, 7.5), (17.5, 9.5)]);
+            line(&[(17.5, 14.5), (19.8, 16.5), (17.5, 18.5)]);
+        }
+        Icon::Repeat | Icon::RepeatOne => {
+            line(&[(5.0, 13.0), (5.0, 8.0), (18.5, 8.0)]);
+            line(&[(16.5, 5.8), (18.8, 8.0), (16.5, 10.2)]);
+            line(&[(19.0, 11.0), (19.0, 16.0), (5.5, 16.0)]);
+            line(&[(7.5, 13.8), (5.2, 16.0), (7.5, 18.2)]);
+            if icon == Icon::RepeatOne {
+                painter.circle_filled(g.p(12.0, 12.0), g.len(2.6), color);
+            }
+        }
+        Icon::Lyrics => {
+            line(&[(4.5, 7.0), (19.5, 7.0)]);
+            painter.add(Shape::line(
+                vec![g.p(4.5, 12.0), g.p(15.5, 12.0)],
+                Stroke::new(w * 1.8, color),
+            ));
+            line(&[(4.5, 17.0), (12.5, 17.0)]);
+        }
+        Icon::Queue => {
+            line(&[(4.5, 6.5), (19.5, 6.5)]);
+            line(&[(4.5, 11.5), (19.5, 11.5)]);
+            line(&[(4.5, 16.5), (11.5, 16.5)]);
+            fill(&[(14.5, 14.0), (19.5, 17.0), (14.5, 20.0)]);
+        }
+        Icon::Volume | Icon::VolumeLow | Icon::Muted => {
+            fill(&[
+                (4.0, 9.5),
+                (8.0, 9.5),
+                (12.5, 5.5),
+                (12.5, 18.5),
+                (8.0, 14.5),
+                (4.0, 14.5),
+            ]);
+            match icon {
+                Icon::Muted => {
+                    line(&[(15.5, 9.5), (20.5, 14.5)]);
+                    line(&[(20.5, 9.5), (15.5, 14.5)]);
+                }
+                _ => {
+                    arc(painter, &g, (12.5, 12.0), 3.6, -0.9, 0.9, stroke);
+                    if icon == Icon::Volume {
+                        arc(painter, &g, (12.5, 12.0), 7.0, -0.95, 0.95, stroke);
+                    }
+                }
+            }
+        }
+        Icon::Heart | Icon::HeartFilled => {
+            let points = heart(&g);
+            if icon == Icon::HeartFilled {
+                fill_star(painter, g.p(12.0, 11.5), &points, color);
+            }
+            painter.add(Shape::closed_line(points, stroke));
+        }
+        Icon::Pin => {
+            closed(&[
+                (9.0, 4.5),
+                (15.0, 4.5),
+                (14.0, 10.5),
+                (17.0, 14.0),
+                (7.0, 14.0),
+                (10.0, 10.5),
+            ]);
+            line(&[(12.0, 14.0), (12.0, 20.0)]);
+        }
+        Icon::Plus => {
+            line(&[(12.0, 5.5), (12.0, 18.5)]);
+            line(&[(5.5, 12.0), (18.5, 12.0)]);
+        }
+        Icon::Check => line(&[(5.5, 12.5), (10.0, 17.0), (18.5, 7.5)]),
+        Icon::Sparkle => {
+            let star = |cx: f32, cy: f32, r: f32| {
+                let mut pts = Vec::new();
+                for i in 0..8 {
+                    let a = i as f32 / 8.0 * TAU - PI / 2.0;
+                    let rr = if i % 2 == 0 { r } else { r * 0.28 };
+                    pts.push(g.p(cx + a.cos() * rr, cy + a.sin() * rr));
+                }
+                fill_star(painter, g.p(cx, cy), &pts, color);
+            };
+            star(10.5, 13.0, 7.5);
+            star(18.0, 6.0, 3.2);
+        }
+        Icon::Folder => closed(&[
+            (4.0, 7.0),
+            (9.5, 7.0),
+            (11.0, 9.0),
+            (20.0, 9.0),
+            (20.0, 18.5),
+            (4.0, 18.5),
+        ]),
+        Icon::Trash => {
+            line(&[(4.5, 7.0), (19.5, 7.0)]);
+            line(&[(9.5, 7.0), (9.5, 4.8), (14.5, 4.8), (14.5, 7.0)]);
+            closed(&[(6.5, 7.0), (17.5, 7.0), (16.5, 19.5), (7.5, 19.5)]);
+        }
+        Icon::Clock => {
+            painter.circle_stroke(g.p(12.0, 12.0), g.len(8.0), stroke);
+            line(&[(12.0, 7.5), (12.0, 12.0), (15.0, 14.0)]);
+        }
+        Icon::Disc => {
+            painter.circle_stroke(g.p(12.0, 12.0), g.len(8.0), stroke);
+            painter.circle_filled(g.p(12.0, 12.0), g.len(2.0), color);
+        }
+        Icon::User => {
+            painter.circle_stroke(g.p(12.0, 8.5), g.len(3.6), stroke);
+            arc(
+                painter,
+                &g,
+                (12.0, 21.0),
+                7.5,
+                PI + 0.35,
+                TAU - 0.35,
+                stroke,
+            );
+        }
+        Icon::Shrink => line(&[(6.5, 9.5), (12.0, 15.0), (17.5, 9.5)]),
+        Icon::Refresh => {
+            arc(
+                painter,
+                &g,
+                (12.0, 12.0),
+                7.0,
+                -PI * 0.15,
+                PI * 1.45,
+                stroke,
+            );
+            line(&[(19.5, 4.5), (19.0, 9.6), (14.2, 8.4)]);
+        }
+        Icon::Link => {
+            line(&[(13.0, 5.0), (19.0, 5.0), (19.0, 11.0)]);
+            line(&[(19.0, 5.0), (11.0, 13.0)]);
+            line(&[
+                (16.0, 14.0),
+                (16.0, 19.0),
+                (5.0, 19.0),
+                (5.0, 8.0),
+                (10.0, 8.0),
+            ]);
+        }
+        Icon::Radio => {
+            painter.circle_filled(g.p(12.0, 12.0), g.len(1.9), color);
+            use std::f32::consts::FRAC_PI_4 as Q;
+            for r in [4.6, 8.2] {
+                arc(painter, &g, (12.0, 12.0), r, -Q, Q, stroke);
+                arc(painter, &g, (12.0, 12.0), r, 3.0 * Q, 5.0 * Q, stroke);
+            }
+        }
+        Icon::Wave => {
+            let heights = [4.0, 9.0, 13.0, 7.0, 11.0, 5.0];
+            for (i, h) in heights.iter().enumerate() {
+                let x = 5.0 + i as f32 * 2.8;
+                line(&[(x, 12.0 - h * 0.5), (x, 12.0 + h * 0.5)]);
+            }
+        }
+    }
+}
+
+fn arc(painter: &Painter, g: &Grid, c: (f32, f32), r: f32, from: f32, to: f32, stroke: Stroke) {
+    let steps = 18;
+    let points: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let a = from + (to - from) * i as f32 / steps as f32;
+            g.p(c.0 + a.cos() * r, c.1 + a.sin() * r)
+        })
+        .collect();
+    painter.add(Shape::Path(PathShape {
+        points,
+        closed: false,
+        fill: Color32::TRANSPARENT,
+        stroke: PathStroke::new(stroke.width, stroke.color),
+    }));
+}
+
+fn heart(g: &Grid) -> Vec<Pos2> {
+    (0..48)
+        .map(|i| {
+            let t = i as f32 / 48.0 * TAU;
+            let x = 16.0 * t.sin().powi(3);
+            let y =
+                13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+            g.p(12.0 + x * 0.5, 11.2 - y * 0.5)
+        })
+        .collect()
+}
+
+/// Fills a polygon that is star-shaped around `center` (a heart, a star) as a fan.
+pub fn fill_star(painter: &Painter, center: Pos2, points: &[Pos2], color: Color32) {
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, color);
+    for p in points {
+        mesh.colored_vertex(*p, color);
+    }
+    let n = points.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// The four-point mark in the title bar: a stylised sound wave inside a rounded square.
+pub fn logo(painter: &Painter, rect: Rect, accent: Color32) {
+    let g = Grid::new(rect);
+    painter.rect_filled(
+        Rect::from_min_max(g.p(1.0, 1.0), g.p(23.0, 23.0)),
+        g.len(6.0),
+        accent,
+    );
+    let ink = crate::theme::on(accent);
+    let bars = [(7.0, 6.0), (10.3, 10.0), (13.6, 7.5), (16.9, 4.0)];
+    for (x, h) in bars {
+        painter.add(Shape::line_segment(
+            [g.p(x, 12.0 - h * 0.5 - 1.0), g.p(x, 12.0 + h * 0.5 + 1.0)],
+            Stroke::new(g.len(2.0), ink),
+        ));
+    }
+    let _ = pos2;
+}

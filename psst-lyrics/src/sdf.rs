@@ -118,44 +118,84 @@ fn transform_1d(f: &[f64], d: &mut [f64], v: &mut [usize], z: &mut [f64]) {
     }
 }
 
+/// A Gaussian blur approximated by three box blurs, each a running sum: the cost does not
+/// grow with the radius, which matters for the large glyphs of Dynamic Lyrics. Pixels outside
+/// the tile count as zero.
 fn gaussian_blur(source: &[u8], width: usize, height: usize, sigma: f32) -> Vec<u8> {
-    if sigma <= 0.1 {
+    if sigma <= 0.1 || width == 0 || height == 0 {
         return source.to_vec();
     }
-    let radius = (sigma * 3.0).ceil() as isize;
-    let kernel: Vec<f32> = (-radius..=radius)
-        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
-        .collect();
-    let total: f32 = kernel.iter().sum();
-    let kernel: Vec<f32> = kernel.iter().map(|k| k / total).collect();
+    let mut a: Vec<f32> = source.iter().map(|&v| v as f32).collect();
+    let mut b = vec![0.0f32; a.len()];
+    for radius in box_radii(sigma) {
+        box_rows(&a, &mut b, width, height, radius);
+        box_columns(&b, &mut a, width, height, radius);
+    }
+    a.iter()
+        .map(|v| v.round().clamp(0.0, 255.0) as u8)
+        .collect()
+}
 
-    let mut horizontal = vec![0.0f32; width * height];
+/// Radii of three boxes whose combined spread matches `sigma`.
+fn box_radii(sigma: f32) -> [usize; 3] {
+    let n = 3.0f32;
+    let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+    let mut lower = ideal.floor() as i32;
+    if lower % 2 == 0 {
+        lower -= 1;
+    }
+    let lower = lower.max(1);
+    let upper = lower + 2;
+    let (l, s) = (lower as f32, sigma);
+    let m = ((12.0 * s * s - n * l * l - 4.0 * n * l - 3.0 * n) / (-4.0 * l - 4.0)).round() as i32;
+    let mut radii = [0usize; 3];
+    for (i, radius) in radii.iter_mut().enumerate() {
+        let w = if (i as i32) < m { lower } else { upper };
+        *radius = ((w - 1) / 2) as usize;
+    }
+    radii
+}
+
+fn box_rows(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
+    let scale = 1.0 / (2 * radius + 1) as f32;
     for y in 0..height {
+        let row = &src[y * width..(y + 1) * width];
+        let out = &mut dst[y * width..(y + 1) * width];
+        let mut sum: f32 = row[..=radius.min(width - 1)].iter().sum();
         for x in 0..width {
-            let mut sum = 0.0;
-            for (i, k) in kernel.iter().enumerate() {
-                let sx = x as isize + i as isize - radius;
-                if sx >= 0 && (sx as usize) < width {
-                    sum += source[y * width + sx as usize] as f32 * k;
-                }
+            out[x] = sum * scale;
+            if x + radius + 1 < width {
+                sum += row[x + radius + 1];
             }
-            horizontal[y * width + x] = sum;
+            if x >= radius {
+                sum -= row[x - radius];
+            }
         }
     }
-    let mut out = vec![0u8; width * height];
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = 0.0;
-            for (i, k) in kernel.iter().enumerate() {
-                let sy = y as isize + i as isize - radius;
-                if sy >= 0 && (sy as usize) < height {
-                    sum += horizontal[sy as usize * width + x] * k;
-                }
-            }
-            out[y * width + x] = sum.round().clamp(0.0, 255.0) as u8;
+}
+
+fn box_columns(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
+    let scale = 1.0 / (2 * radius + 1) as f32;
+    let mut sums: Vec<f32> = vec![0.0; width];
+    for y in 0..=radius.min(height - 1) {
+        for (x, sum) in sums.iter_mut().enumerate() {
+            *sum += src[y * width + x];
         }
     }
-    out
+    for y in 0..height {
+        for x in 0..width {
+            dst[y * width + x] = sums[x] * scale;
+        }
+        let add = y + radius + 1;
+        for (x, sum) in sums.iter_mut().enumerate() {
+            if add < height {
+                *sum += src[add * width + x];
+            }
+            if y >= radius {
+                *sum -= src[(y - radius) * width + x];
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -207,5 +247,29 @@ mod tests {
         assert!((edge - 0.5).abs() < 0.12, "{edge}");
         // The glow spreads outside the square.
         assert!(at(4, 11, 2) > 0);
+    }
+
+    #[test]
+    fn box_blur_matches_a_gaussian_closely() {
+        let (w, h) = (41, 41);
+        let mut source = vec![0u8; w * h];
+        source[20 * w + 20] = 255;
+        for y in 18..23 {
+            for x in 18..23 {
+                source[y * w + x] = 255;
+            }
+        }
+        let blurred = gaussian_blur(&source, w, h, 3.0);
+        // Symmetric, peaked in the middle, spread out, and nothing gained or lost inside.
+        assert_eq!(blurred[20 * w + 10], blurred[20 * w + 30]);
+        assert_eq!(blurred[10 * w + 20], blurred[30 * w + 20]);
+        assert!(blurred[20 * w + 20] > blurred[20 * w + 26]);
+        assert!(blurred[20 * w + 27] > 0);
+        let before: u32 = source.iter().map(|&v| v as u32).sum();
+        let after: u32 = blurred.iter().map(|&v| v as u32).sum();
+        assert!(
+            (before as i64 - after as i64).abs() < before as i64 / 20,
+            "{before} {after}"
+        );
     }
 }

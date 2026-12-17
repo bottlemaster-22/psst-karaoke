@@ -1,0 +1,621 @@
+//! The interface: one window with a title bar, a page and the player, or the lyrics taking
+//! the whole window over.
+
+mod chrome;
+pub mod images;
+pub mod jobs;
+mod library;
+mod login;
+mod lyrics;
+mod pages;
+pub mod playback;
+mod player_bar;
+mod tracks;
+pub mod widgets;
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use crossbeam_channel::Receiver;
+use egui::{Color32, Ui};
+use psst_core::session::SessionService;
+use winit::window::Window;
+
+use crate::{
+    data::{config::Accent, AlbumLink, ArtistLink, Config, PlaylistLink, SpotifyUrl, Track},
+    dynamic::Dynamic,
+    shell::Gpu,
+    theme,
+    webapi::WebApi,
+};
+
+pub use library::Library;
+pub use pages::SettingsTab;
+
+use jobs::{Apply, Jobs};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Route {
+    Home,
+    Search(String),
+    Library(LibraryTab),
+    Liked,
+    Playlist(PlaylistLink),
+    Album(AlbumLink),
+    Artist(ArtistLink),
+    Queue,
+    Settings(SettingsTab),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LibraryTab {
+    #[default]
+    Playlists,
+    Albums,
+    Artists,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub until: Instant,
+}
+
+pub struct App {
+    pub ctx: egui::Context,
+    pub gpu: Gpu,
+    pub window: Arc<Window>,
+    pub config: Config,
+    save_at: Option<Instant>,
+    pub jobs: Jobs,
+    rx: Receiver<Apply>,
+    pub session: SessionService,
+    pub signed_in: bool,
+    pub login: login::Login,
+    pub images: images::Images,
+    pub route: Route,
+    back: Vec<Route>,
+    forward: Vec<Route>,
+    pub search_input: String,
+    pub focus_search: bool,
+    pub lib: Library,
+    pub player: playback::Player,
+    pub lyrics: lyrics::Lyrics,
+    pub dynamic: Dynamic,
+    pub toasts: Vec<Toast>,
+    pub accent: Color32,
+    pub artwork_accent: Option<Color32>,
+    /// The playing song's cover, whose colour becomes the accent.
+    artwork_url: Option<String>,
+    pub select: tracks::Selection,
+    pub settings: pages::SettingsUi,
+    pub scroll_to_top: bool,
+}
+
+impl App {
+    pub fn new(ctx: egui::Context, gpu: Gpu, window: Arc<Window>, config: Config) -> Self {
+        let (jobs, rx) = Jobs::new(ctx.clone());
+        WebApi::new(
+            config.proxy_url().as_deref(),
+            Config::cache_dir(),
+            config.paginated_limit,
+        )
+        .install_as_global();
+        let session = SessionService::empty();
+        WebApi::global().set_session(session.clone());
+        WebApi::global().set_webapi_credentials(
+            config.webapi_client_id_value().map(String::from),
+            config.webapi_token_value().cloned(),
+        );
+        {
+            // Refreshed Web API tokens go back into the config.
+            let sender = jobs.sender();
+            let ctx = ctx.clone();
+            WebApi::global().set_token_sink(Box::new(move |token| {
+                let _ = sender.send(Box::new(move |app: &mut App| app.store_token(token)));
+                ctx.request_repaint();
+            }));
+        }
+        if config.low_priority {
+            crate::platform::lower_priority();
+        }
+        let dynamic = Dynamic::open(config.dynamic_lyrics_dir());
+        let mut app = Self {
+            ctx,
+            player: playback::Player::new(&config),
+            lyrics: lyrics::Lyrics::new(&config),
+            config,
+            save_at: None,
+            jobs,
+            rx,
+            session,
+            signed_in: false,
+            login: login::Login::default(),
+            images: images::Images::new(),
+            route: Route::Home,
+            back: Vec::new(),
+            forward: Vec::new(),
+            search_input: String::new(),
+            focus_search: false,
+            lib: Library::default(),
+            dynamic,
+            toasts: Vec::new(),
+            accent: theme::EMBER,
+            artwork_accent: None,
+            artwork_url: None,
+            select: tracks::Selection::default(),
+            settings: pages::SettingsUi::default(),
+            scroll_to_top: false,
+            gpu,
+            window,
+        };
+        app.apply_accent();
+        app.lyrics.warm_up(&app.jobs);
+        if app.config.has_credentials() && app.config.webapi_token_value().is_some() {
+            app.sign_in();
+        }
+        app
+    }
+
+    /// Everything that needs a signed-in session: the core connection, the library, playback.
+    pub fn sign_in(&mut self) {
+        let Some(session_config) = self.config.session() else {
+            return;
+        };
+        self.signed_in = true;
+        self.session.update_config(session_config);
+        WebApi::global().set_webapi_credentials(
+            self.config.webapi_client_id_value().map(String::from),
+            self.config.webapi_token_value().cloned(),
+        );
+        if let Some(username) = self.config.username().map(String::from) {
+            self.jobs.spawn(move || {
+                WebApi::global().load_local_tracks(&username);
+                Box::new(|_: &mut App| {})
+            });
+        }
+        self.lib.load_all(&self.jobs);
+        self.player
+            .attach(&self.session, &self.config, &self.jobs, &self.window);
+        self.player.restore(&self.config, &self.jobs);
+    }
+
+    pub fn sign_out(&mut self) {
+        self.player.shutdown();
+        self.config.clear_credentials();
+        self.config.clear_webapi_token();
+        WebApi::global().set_webapi_credentials(None, None);
+        self.session.shutdown();
+        self.signed_in = false;
+        self.lib = Library::default();
+        self.save_now();
+    }
+
+    fn store_token(&mut self, token: Option<psst_core::oauth::WebApiToken>) {
+        match token {
+            Some(token) => self.config.store_webapi_token(token),
+            None => {
+                self.config.clear_webapi_token();
+                self.toast_error("Spotify signed Psst out. Log in again to continue.");
+                self.signed_in = false;
+            }
+        }
+        self.save_soon();
+    }
+
+    /// Takes in what background work finished. True when anything changed.
+    pub fn pump(&mut self) -> bool {
+        let mut changed = false;
+        for _ in 0..256 {
+            match self.rx.try_recv() {
+                Ok(apply) => {
+                    apply(self);
+                    changed = true;
+                }
+                Err(_) => break,
+            }
+        }
+        changed |= self.player.pump(&self.jobs, &self.config);
+        for (text, error) in self.player.take_messages() {
+            self.push_toast(text, error);
+            changed = true;
+        }
+        if let Some(event) = self.player.take_track_change() {
+            self.on_track_change(event);
+            changed = true;
+        }
+        if self.save_at.is_some_and(|at| Instant::now() >= at) {
+            self.save_now();
+        }
+        changed
+    }
+
+    fn on_track_change(&mut self, event: playback::TrackChange) {
+        let track = self.player.now_track();
+        self.lyrics
+            .track_changed(track.clone(), &self.jobs, &self.dynamic);
+        let own = track.as_ref().map_or(0, |t| self.dynamic.offset(&t.id));
+        self.lyrics.set_offset(self.config.lyrics_offset_ms + own);
+        let cover = track
+            .as_ref()
+            .and_then(|t| t.album.as_ref())
+            .and_then(|a| a.image(64.0, 64.0))
+            .map(|i| i.url.to_string());
+        self.artwork_url = cover;
+        if let Some(track) = &track {
+            if self.config.dynamic_auto_process && !self.dynamic.has(&track.id) {
+                self.dynamic
+                    .enqueue(vec![track.clone()], &self.jobs, &self.config);
+            }
+            if self.config.lyrics_open_on_play && self.lyrics.view.is_none() && !event.restored {
+                self.open_lyrics();
+            }
+        }
+        self.player.remember(&mut self.config);
+        self.save_soon();
+    }
+
+    /// When the app needs to look at something again without input.
+    pub fn next_tick(&self) -> Option<Instant> {
+        let mut at = self.save_at;
+        if let Some(t) = self.toasts.iter().map(|t| t.until).min() {
+            at = Some(at.map_or(t, |a: Instant| a.min(t)));
+        }
+        at
+    }
+
+    pub fn fps_cap(&self, display_hz: f64) -> f64 {
+        self.config.fps_cap.hz(display_hz)
+    }
+
+    pub fn stage_next_frame(&self, refresh_hz: f64, cap_hz: f64) -> Option<Instant> {
+        self.lyrics.next_frame(refresh_hz, cap_hz)
+    }
+
+    /// Draws the lyrics under the interface when they have the window. True when it drew.
+    pub fn render_stage(&mut self, view: &wgpu::TextureView, size: [u32; 2], scale: f32) -> bool {
+        self.lyrics
+            .render(&self.gpu, view, size, scale, &self.player, &self.config)
+    }
+
+    pub fn exiting(&mut self, window: &Window) {
+        if let (Ok(position), size) = (window.outer_position(), window.inner_size()) {
+            let scale = window.scale_factor();
+            if !window.is_maximized() && size.width > 0 {
+                self.config.window = Some([
+                    position.x as f32,
+                    position.y as f32,
+                    (size.width as f64 / scale) as f32,
+                    (size.height as f64 / scale) as f32,
+                ]);
+            }
+            self.config.maximized = window.is_maximized();
+        }
+        self.player.remember(&mut self.config);
+        self.save_now();
+        self.player.shutdown();
+    }
+
+    pub fn save_soon(&mut self) {
+        if self.save_at.is_none() {
+            self.save_at = Some(Instant::now() + Duration::from_millis(800));
+        }
+    }
+
+    pub fn save_now(&mut self) {
+        self.save_at = None;
+        self.config.save();
+    }
+
+    /// Plays a radio made from one song, starting with that song.
+    pub fn start_radio(&mut self, seed: Arc<Track>) {
+        self.toast(format!("Starting radio for “{}”", seed.name));
+        self.jobs.spawn(move || {
+            let result = WebApi::global().song_radio(seed.id);
+            Box::new(move |app: &mut App| match result {
+                Ok(tracks) if !tracks.is_empty() => {
+                    let mut list = vec![seed.clone()];
+                    list.extend(tracks.into_iter().filter(|t| t.id != seed.id));
+                    let origin = playback::Origin::Radio(seed.name.clone());
+                    app.player.play(list, 0, origin, &app.config);
+                }
+                Ok(_) => app.toast_error("Spotify has no radio for that song"),
+                Err(err) => app.toast_error(format!(
+                    "Couldn't start the radio. {}",
+                    library::describe(&err)
+                )),
+            })
+        });
+    }
+
+    /// Opens what a pasted Spotify link points at.
+    pub fn open_link(&mut self, link: SpotifyUrl) {
+        self.jobs.spawn(move || {
+            let result = WebApi::global().resolve_link(&link);
+            Box::new(move |app: &mut App| match result {
+                Ok(route) => app.navigate(route),
+                Err(err) => app.toast_error(format!(
+                    "Couldn't open that link. {}",
+                    library::describe(&err)
+                )),
+            })
+        });
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.push_toast(text.into(), false);
+    }
+
+    pub fn toast_error(&mut self, text: impl Into<String>) {
+        self.push_toast(text.into(), true);
+    }
+
+    fn push_toast(&mut self, text: String, error: bool) {
+        self.toasts.retain(|t| t.text != text);
+        let secs = if error { 7 } else { 3 };
+        self.toasts.push(Toast {
+            text,
+            error,
+            until: Instant::now() + Duration::from_secs(secs),
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn navigate(&mut self, route: Route) {
+        if self.route == route {
+            self.scroll_to_top = true;
+            return;
+        }
+        if self.lyrics.view.is_some() {
+            self.close_lyrics();
+        }
+        let previous = std::mem::replace(&mut self.route, route);
+        self.back.push(previous);
+        if self.back.len() > 64 {
+            self.back.remove(0);
+        }
+        self.forward.clear();
+        self.select.clear();
+        self.scroll_to_top = true;
+        self.load_route();
+    }
+
+    pub fn go_back(&mut self) {
+        if self.lyrics.view.is_some() {
+            self.close_lyrics();
+            return;
+        }
+        if let Some(route) = self.back.pop() {
+            let current = std::mem::replace(&mut self.route, route);
+            self.forward.push(current);
+            self.select.clear();
+            self.load_route();
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        if let Some(route) = self.forward.pop() {
+            let current = std::mem::replace(&mut self.route, route);
+            self.back.push(current);
+            self.select.clear();
+            self.load_route();
+        }
+    }
+
+    fn load_route(&mut self) {
+        let route = self.route.clone();
+        self.lib.load_route(&route, &self.jobs);
+        if let Route::Settings(_) = route {
+            self.settings
+                .measure(&self.jobs, &self.config, &self.dynamic);
+        }
+    }
+
+    pub fn open_lyrics(&mut self) {
+        let mode = self.lyrics.preferred_mode(&self.config, &self.dynamic);
+        self.lyrics
+            .open(mode, &self.player, &self.dynamic, &self.jobs);
+    }
+
+    pub fn close_lyrics(&mut self) {
+        self.lyrics.close();
+    }
+
+    /// The accent: the artwork's color, or the one chosen in Settings.
+    pub fn apply_accent(&mut self) {
+        self.accent = match self.config.accent {
+            Accent::FromArtwork => self.artwork_accent.unwrap_or(theme::EMBER),
+            Accent::Ember => theme::EMBER,
+            Accent::Lagoon => theme::LAGOON,
+            Accent::Moss => theme::MOSS,
+            Accent::Iris => theme::IRIS,
+            Accent::Bone => theme::BONE,
+        };
+        let mut style = theme::style(self.accent);
+        if !self.config.animations {
+            style.animation_time = 0.0;
+        }
+        self.ctx.set_global_style(style);
+    }
+
+    pub fn set_artwork_accent(&mut self, accent: Option<Color32>) {
+        if self.artwork_accent != accent {
+            self.artwork_accent = accent;
+            if self.config.accent == Accent::FromArtwork {
+                self.apply_accent();
+            }
+        }
+    }
+
+    /// The whole interface for one frame.
+    pub fn ui(&mut self, ui: &mut Ui) {
+        self.pump();
+        if let Some(url) = self.artwork_url.clone() {
+            // Ask for the small cover so its colour is known; it is cached either way.
+            let _ = self.images.get(&self.jobs, &url, 64.0);
+            if let Some(tint) = self.images.tint(&url) {
+                self.set_artwork_accent(Some(tint));
+            }
+        }
+        let now = Instant::now();
+        self.toasts.retain(|t| t.until > now);
+        self.keyboard(ui);
+
+        if !self.signed_in {
+            chrome::title_bar(self, ui, false);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(theme::BG))
+                .show(ui, |ui| login::page(self, ui));
+            chrome::window_edges(self, ui);
+            widgets::toasts(self, ui);
+            self.images.end_frame();
+            return;
+        }
+
+        if self.lyrics.view.is_some() {
+            lyrics::takeover(self, ui);
+        } else {
+            chrome::title_bar(self, ui, true);
+            egui::Panel::bottom("player")
+                .exact_size(theme::PLAYER_BAR)
+                .frame(egui::Frame::NONE.fill(theme::BG))
+                .show_separator_line(false)
+                .show(ui, |ui| player_bar::bar(self, ui));
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(theme::BG))
+                .show(ui, |ui| pages::page(self, ui));
+        }
+        chrome::window_edges(self, ui);
+        widgets::toasts(self, ui);
+        self.images.end_frame();
+
+        // Keep the clock in the player bar moving while music plays.
+        if self.player.is_playing() && self.lyrics.view.is_none() {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    fn keyboard(&mut self, ui: &mut Ui) {
+        use egui::{Key, Modifiers};
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        let (
+            space,
+            left,
+            right,
+            esc,
+            back,
+            forward,
+            find,
+            lyrics_key,
+            up,
+            down,
+            bracket_l,
+            bracket_r,
+            reload,
+        ) = ui.input(|i| {
+            (
+                i.key_pressed(Key::Space),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::ArrowRight),
+                i.key_pressed(Key::Escape),
+                i.pointer.button_pressed(egui::PointerButton::Extra1)
+                    || (i.modifiers.alt && i.key_pressed(Key::ArrowLeft)),
+                i.pointer.button_pressed(egui::PointerButton::Extra2)
+                    || (i.modifiers.alt && i.key_pressed(Key::ArrowRight)),
+                i.modifiers.command && i.key_pressed(Key::F)
+                    || i.modifiers.command && i.key_pressed(Key::K),
+                i.modifiers.command && i.key_pressed(Key::L),
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::OpenBracket),
+                i.key_pressed(Key::CloseBracket),
+                i.key_pressed(Key::F5) || (i.modifiers.command && i.key_pressed(Key::R)),
+            )
+        });
+        let mods: Modifiers = ui.input(|i| i.modifiers);
+        if back {
+            self.go_back();
+        }
+        if forward {
+            self.go_forward();
+        }
+        if find {
+            if self.lyrics.view.is_some() {
+                self.close_lyrics();
+            }
+            self.focus_search = true;
+        }
+        if lyrics_key {
+            if self.lyrics.view.is_some() {
+                self.close_lyrics();
+            } else {
+                self.open_lyrics();
+            }
+        }
+        if reload && self.lyrics.view.is_none() {
+            let route = self.route.clone();
+            self.lib.refresh(&route, &self.jobs);
+            self.toast("Refreshing");
+        }
+        if typing {
+            return;
+        }
+        if space {
+            self.player.toggle(&self.config);
+        }
+        if esc && self.lyrics.view.is_some() {
+            self.close_lyrics();
+        }
+        if mods.alt {
+            return;
+        }
+        let step = Duration::from_secs(self.config.seek_step_secs as u64);
+        if left {
+            if mods.shift {
+                self.player.previous();
+            } else {
+                self.player.seek_by(-(step.as_secs_f64()));
+            }
+        }
+        if right {
+            if mods.shift {
+                self.player.next();
+            } else {
+                self.player.seek_by(step.as_secs_f64());
+            }
+        }
+        if self.lyrics.view.is_some() {
+            if up {
+                self.lyrics.jump_line(-1, &mut self.player);
+            }
+            if down {
+                self.lyrics.jump_line(1, &mut self.player);
+            }
+            if bracket_l || bracket_r {
+                let delta = if bracket_l { -100 } else { 100 };
+                self.nudge_lyrics(delta);
+            }
+        }
+    }
+
+    /// Moves the lyrics of the current song earlier or later, remembered per song.
+    pub fn nudge_lyrics(&mut self, delta_ms: i32) {
+        let Some(track) = self.player.now_track() else {
+            return;
+        };
+        let offset = self.dynamic.offset(&track.id) + delta_ms;
+        self.dynamic.set_offset(&track.id, offset);
+        self.lyrics
+            .set_offset(self.config.lyrics_offset_ms + offset);
+        let text = match offset {
+            0 => "Lyrics timing reset for this song".to_string(),
+            o if o > 0 => format!("Lyrics {:.1} s later for this song", o as f32 / 1000.0),
+            o => format!("Lyrics {:.1} s earlier for this song", -o as f32 / 1000.0),
+        };
+        self.toast(text);
+    }
+}

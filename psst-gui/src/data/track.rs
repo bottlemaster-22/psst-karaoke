@@ -1,13 +1,13 @@
 use std::{convert::TryFrom, sync::Arc, time::Duration};
 
-use druid::{im::Vector, lens::Map, Data, Lens};
+use im::Vector;
 use itertools::Itertools;
 use psst_core::item_id::{ItemId, ItemIdType};
 use serde::{Deserialize, Serialize};
 
 use crate::data::{AlbumLink, ArtistLink};
 
-#[derive(Clone, Debug, Data, Lens, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Track {
     #[serde(default)]
     pub id: TrackId,
@@ -17,41 +17,19 @@ pub struct Track {
     #[serde(rename = "duration_ms")]
     #[serde(deserialize_with = "super::utils::deserialize_millis")]
     pub duration: Duration,
-    pub disc_number: usize,
     pub track_number: usize,
     pub explicit: bool,
     pub is_local: bool,
     #[serde(skip_deserializing)]
     pub local_path: Option<Arc<str>>,
     pub is_playable: Option<bool>,
-    #[serde(default)]
-    pub popularity: Option<u32>,
     #[serde(skip)]
     pub track_pos: usize,
-    pub lyrics: Option<Arc<[TrackLines]>>,
 }
 
 impl Track {
     pub fn is_unavailable(&self) -> bool {
         self.is_playable == Some(false) && self.local_path.is_none()
-    }
-
-    pub fn lens_artist_name() -> impl Lens<Self, Arc<str>> {
-        Map::new(
-            |track: &Self| track.artist_name(),
-            |_, _| {
-                // Immutable.
-            },
-        )
-    }
-
-    pub fn lens_album_name() -> impl Lens<Self, Arc<str>> {
-        Map::new(
-            |track: &Self| track.album_name(),
-            |_, _| {
-                // Immutable.
-            },
-        )
     }
 
     pub fn artist_name(&self) -> Arc<str> {
@@ -80,7 +58,7 @@ impl Track {
     }
 }
 
-#[derive(Clone, Debug, Data, Lens, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackLines {
     pub start_time_ms: String,
@@ -89,7 +67,7 @@ pub struct TrackLines {
 }
 
 /// The lyrics of a track.
-#[derive(Clone, Debug, Default, Data, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackLyrics {
     pub lines: Vector<TrackLines>,
@@ -120,12 +98,6 @@ impl TrackLyrics {
 #[serde(into = "String")]
 pub struct TrackId(pub ItemId);
 
-impl Data for TrackId {
-    fn same(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
 impl TryFrom<String> for TrackId {
     type Error = &'static str;
 
@@ -142,13 +114,13 @@ impl From<TrackId> for String {
     }
 }
 
-#[derive(Clone, Data, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct AudioAnalysis {
     pub segments: Vector<AudioSegment>,
 }
 
-#[derive(Clone, Data, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct AudioSegment {
     #[serde(flatten)]
@@ -158,7 +130,7 @@ pub struct AudioSegment {
     pub loudness_max_time: f64,
 }
 
-#[derive(Clone, Data, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct TimeInterval {
     #[serde(deserialize_with = "super::utils::deserialize_secs")]

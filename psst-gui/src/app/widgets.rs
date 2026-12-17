@@ -1,0 +1,558 @@
+//! The small pieces every page is made of.
+
+use std::time::Duration;
+
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Response, Sense,
+    Stroke, StrokeKind, TextureHandle, Ui, Vec2,
+};
+
+use super::App;
+use crate::{
+    icons::{self, Icon},
+    theme,
+};
+
+/// A square icon button with a soft hover.
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tip: &str) -> Response {
+    icon_button_tinted(ui, icon, size, tip, None)
+}
+
+pub fn icon_button_tinted(
+    ui: &mut Ui,
+    icon: Icon,
+    size: f32,
+    tip: &str,
+    tint: Option<Color32>,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    paint_icon_button(ui, rect, &response, icon, tint, true);
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if tip.is_empty() {
+        response
+    } else {
+        response.on_hover_text(tip)
+    }
+}
+
+pub fn paint_icon_button(
+    ui: &Ui,
+    rect: Rect,
+    response: &Response,
+    icon: Icon,
+    tint: Option<Color32>,
+    enabled: bool,
+) {
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered() && enabled);
+    if hover > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same((rect.height() * 0.5).min(8.0) as u8),
+            Color32::from_white_alpha((14.0 * hover) as u8),
+        );
+    }
+    let base = tint.unwrap_or(theme::TEXT_DIM);
+    let color = if !enabled {
+        theme::TEXT_FAINT.gamma_multiply(0.6)
+    } else if tint.is_some() {
+        base
+    } else {
+        theme::mix(base, theme::TEXT, hover)
+    };
+    let inset = rect.height() * 0.2;
+    icons::paint(ui.painter(), rect.shrink(inset), icon, color);
+}
+
+/// A text tab in the title bar.
+pub fn nav_tab(ui: &mut Ui, label: &str, active: bool, accent: Color32) -> Response {
+    let font = theme::medium(13.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, theme::TEXT);
+    let size = vec2(galley.size().x + 20.0, 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    let color = if active {
+        theme::TEXT
+    } else {
+        theme::mix(theme::TEXT_DIM, theme::TEXT, hover)
+    };
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(15), theme::SURFACE_HI);
+    } else if hover > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(15),
+            Color32::from_white_alpha((8.0 * hover) as u8),
+        );
+    }
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, color);
+    let _ = accent;
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A rounded button: filled with the accent when `primary`, quiet otherwise.
+pub fn button(ui: &mut Ui, label: &str, primary: bool, accent: Color32) -> Response {
+    button_with_icon(ui, None, label, primary, accent)
+}
+
+pub fn button_with_icon(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    primary: bool,
+    accent: Color32,
+) -> Response {
+    let font = theme::semibold(13.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, theme::TEXT);
+    let icon_w = if icon.is_some() { 22.0 } else { 0.0 };
+    let size = vec2(galley.size().x + 32.0 + icon_w, 34.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    let pressed = response.is_pointer_button_down_on();
+    let (fill, text) = if primary {
+        (
+            theme::mix(accent, Color32::WHITE, hover * 0.12),
+            theme::on(accent),
+        )
+    } else {
+        (
+            theme::mix(theme::SURFACE_HI, theme::SURFACE_TOP, hover),
+            theme::TEXT,
+        )
+    };
+    let rect = if pressed { rect.shrink(0.5) } else { rect };
+    ui.painter().rect_filled(rect, CornerRadius::same(17), fill);
+    let mut x = rect.left() + 16.0;
+    if let Some(icon) = icon {
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0)),
+            icon,
+            text,
+        );
+        x += icon_w;
+    }
+    ui.painter().galley(
+        pos2(x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text,
+    );
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The big round play button on page headers.
+pub fn play_button(ui: &mut Ui, size: f32, playing: bool, accent: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    let r = size * 0.5 * (1.0 + 0.04 * hover);
+    ui.painter().circle_filled(rect.center(), r, accent);
+    let icon = if playing { Icon::Pause } else { Icon::Play };
+    let inner = Rect::from_center_size(
+        rect.center() + vec2(if playing { 0.0 } else { size * 0.03 }, 0.0),
+        Vec2::splat(size * 0.46),
+    );
+    icons::paint(ui.painter(), inner, icon, theme::on(accent));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn paint_cover(app: &mut App, ui: &Ui, rect: Rect, url: Option<&str>, radius: f32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let px = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
+    let texture = url.and_then(|url| app.images.get(&app.jobs, url, px));
+    paint_texture(ui, rect, texture.as_ref(), radius);
+}
+
+pub fn paint_texture(ui: &Ui, rect: Rect, texture: Option<&TextureHandle>, radius: f32) {
+    let rounding = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    match texture {
+        Some(texture) => {
+            // Crop to fill, like CSS object-fit: cover.
+            let [w, h] = texture.resolution();
+            let (w, h) = (w as f32, h as f32);
+            let target = rect.width() / rect.height();
+            let source = w / h;
+            let uv = if source > target {
+                let cut = (1.0 - target / source) * 0.5;
+                Rect::from_min_max(pos2(cut, 0.0), pos2(1.0 - cut, 1.0))
+            } else {
+                let cut = (1.0 - source / target) * 0.5;
+                Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut))
+            };
+            let image = egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE)
+                .with_texture(texture.id(), uv);
+            ui.painter().add(image);
+        }
+        None => {
+            ui.painter().rect_filled(rect, rounding, theme::SURFACE_HI);
+        }
+    }
+}
+
+/// Text that acts as a link: brightens and underlines on hover.
+pub fn link(ui: &mut Ui, text: &str, color: Color32, size: f32) -> Response {
+    let font = theme::body(size);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
+    let hovered = response.hovered();
+    let color = if hovered { theme::TEXT } else { color };
+    ui.painter().galley(rect.min, galley, color);
+    if hovered {
+        ui.painter().line_segment(
+            [
+                pos2(rect.left(), rect.bottom() - 0.5),
+                pos2(rect.right(), rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, color),
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Draws `text` clipped to `width`, ending in an ellipsis. Returns the drawn rect.
+pub fn text_clipped(
+    ui: &Ui,
+    pos: egui::Pos2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let rect = Rect::from_min_size(pos, galley.size());
+    ui.painter().galley(pos, galley, color);
+    rect
+}
+
+pub fn measure(ui: &Ui, text: &str, font: FontId) -> Vec2 {
+    ui.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .size()
+    })
+}
+
+/// An on/off switch.
+pub fn toggle(ui: &mut Ui, on: &mut bool, accent: Color32) -> Response {
+    let size = vec2(36.0, 20.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(response.id.with("t"), *on);
+    let fill = theme::mix(theme::SURFACE_TOP, accent, t);
+    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
+    ui.painter()
+        .circle_filled(pos2(x, rect.center().y), 7.0, theme::TEXT);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A row of choices, one selected.
+pub fn segmented<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+    accent: Color32,
+) -> Response {
+    let font = theme::medium(12.5);
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|(_, label)| measure(ui, label, font.clone()).x + 24.0)
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + 4.0;
+    let (rect, mut response) = ui.allocate_exact_size(vec2(total, 30.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(15), theme::SURFACE_HI);
+    let mut x = rect.left() + 2.0;
+    for ((option, label), w) in options.iter().zip(widths) {
+        let r = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(w, 26.0));
+        let id = response.id.with(label);
+        let part = ui.interact(r, id, Sense::click());
+        let selected = *value == *option;
+        if part.clicked() && !selected {
+            *value = *option;
+            response.mark_changed();
+        }
+        if selected {
+            ui.painter()
+                .rect_filled(r, CornerRadius::same(13), theme::SURFACE_TOP);
+        } else if part.hovered() {
+            ui.painter()
+                .rect_filled(r, CornerRadius::same(13), Color32::from_white_alpha(6));
+        }
+        let color = if selected {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        };
+        ui.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            font.clone(),
+            color,
+        );
+        if part.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        x += w;
+    }
+    let _ = accent;
+    response
+}
+
+/// A thin horizontal slider. Returns the response; `value` is 0..1.
+pub fn slider(ui: &mut Ui, value: &mut f32, width: f32, accent: Color32) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
+    let hover = ui.ctx().animate_bool(
+        response.id.with("h"),
+        response.hovered() || response.dragged(),
+    );
+    if let Some(pos) = response.interact_pointer_pos() {
+        if response.dragged() || response.clicked() {
+            let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            if (t - *value).abs() > f32::EPSILON {
+                *value = t;
+                response.mark_changed();
+            }
+        }
+    }
+    let h = 3.0 + hover;
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(2), theme::SURFACE_TOP);
+    let filled = Rect::from_min_max(
+        track.min,
+        pos2(track.left() + track.width() * *value, track.bottom()),
+    );
+    let fill = theme::mix(theme::TEXT_DIM, accent, hover);
+    ui.painter()
+        .rect_filled(filled, CornerRadius::same(2), fill);
+    if hover > 0.0 {
+        ui.painter().circle_filled(
+            pos2(filled.right(), track.center().y),
+            5.5 * hover,
+            theme::TEXT,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A field with a hint and an optional "secret" mode.
+pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, secret: bool) -> Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let id = ui.next_auto_id();
+    let focused = ui.memory(|m| m.has_focus(id));
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        theme::SURFACE,
+        Stroke::new(
+            1.0,
+            if focused {
+                theme::BORDER
+            } else {
+                theme::HAIRLINE
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink2(vec2(12.0, 8.0));
+    let edit = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(egui::RichText::new(hint).color(theme::TEXT_FAINT))
+        .frame(egui::Frame::NONE)
+        .font(theme::body(13.5))
+        .text_color(theme::TEXT)
+        .password(secret)
+        .desired_width(inner.width());
+    ui.put(inner, edit)
+}
+
+pub fn toasts(app: &mut App, ui: &mut Ui) {
+    if app.toasts.is_empty() {
+        return;
+    }
+    let screen = ui.ctx().content_rect();
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        Id::unique("toasts"),
+    ));
+    let mut y = screen.bottom() - theme::PLAYER_BAR - 16.0;
+    for toast in app.toasts.iter().rev() {
+        let font = theme::medium(13.0);
+        let max = (screen.width() - 120.0).clamp(200.0, 560.0);
+        let galley = painter.layout(toast.text.clone(), font, theme::TEXT, max);
+        let size = galley.size() + vec2(36.0, 22.0);
+        let rect = Rect::from_min_size(pos2(screen.center().x - size.x * 0.5, y - size.y), size);
+        painter.rect(
+            rect,
+            CornerRadius::same(10),
+            if toast.error {
+                Color32::from_rgb(0x3A, 0x16, 0x16)
+            } else {
+                theme::SURFACE_TOP
+            },
+            Stroke::new(
+                1.0,
+                if toast.error {
+                    theme::DANGER.gamma_multiply(0.6)
+                } else {
+                    theme::BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        painter.galley(rect.min + vec2(18.0, 11.0), galley, theme::TEXT);
+        y = rect.top() - 8.0;
+    }
+    let soonest = app.toasts.iter().map(|t| t.until).min();
+    if let Some(at) = soonest {
+        ui.ctx()
+            .request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+    }
+}
+
+pub fn duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+pub fn long_duration(d: Duration) -> String {
+    let mins = d.as_secs() / 60;
+    if mins >= 60 {
+        format!("{} hr {} min", mins / 60, mins % 60)
+    } else {
+        format!("{mins} min")
+    }
+}
+
+/// How long ago `then` was, the way a person would say it.
+pub fn ago(then: std::time::SystemTime) -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(then)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let plural = |n: u64, unit: &str| {
+        if n == 1 {
+            format!("1 {unit} ago")
+        } else {
+            format!("{n} {unit}s ago")
+        }
+    };
+    match secs {
+        0..=59 => "just now".to_string(),
+        60..=3599 => plural(secs / 60, "minute"),
+        3600..=86_399 => plural(secs / 3600, "hour"),
+        86_400..=2_591_999 => plural(secs / 86_400, "day"),
+        2_592_000..=31_535_999 => plural(secs / 2_592_000, "month"),
+        _ => plural(secs / 31_536_000, "year"),
+    }
+}
+
+pub fn bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = n as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{n} B")
+    } else if value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+pub fn count(n: i64) -> String {
+    let s = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+/// A loading indicator: three dots breathing.
+pub fn loading(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
+    let t = ui.input(|i| i.time) as f32;
+    for i in 0..3 {
+        let phase = (t * 3.0 - i as f32 * 0.6).sin() * 0.5 + 0.5;
+        ui.painter().circle_filled(
+            rect.center() + vec2((i as f32 - 1.0) * 14.0, 0.0),
+            3.0,
+            theme::TEXT_FAINT.gamma_multiply(0.4 + 0.6 * phase),
+        );
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+}
+
+pub fn failed(ui: &mut Ui, message: &str) -> bool {
+    let mut retry = false;
+    ui.add_space(40.0);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            egui::RichText::new("Couldn't load this")
+                .font(theme::semibold(15.0))
+                .color(theme::TEXT),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(message)
+                .font(theme::body(12.5))
+                .color(theme::TEXT_DIM),
+        );
+        ui.add_space(12.0);
+        retry = button(ui, "Try again", false, theme::EMBER).clicked();
+    });
+    retry
+}
+
+pub fn empty(ui: &mut Ui, title: &str, detail: &str) {
+    ui.add_space(48.0);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            egui::RichText::new(title)
+                .font(theme::semibold(15.0))
+                .color(theme::TEXT),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(detail)
+                .font(theme::body(12.5))
+                .color(theme::TEXT_DIM),
+        );
+    });
+}
