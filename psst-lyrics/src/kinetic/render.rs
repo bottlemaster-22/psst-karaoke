@@ -247,6 +247,7 @@ impl Renderer {
         time: f32,
         clear: [f32; 3],
         instances: &[Instance],
+        timer: Option<&crate::GpuTimer>,
     ) {
         let globals = Globals {
             screen: [
@@ -324,7 +325,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.pass()),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

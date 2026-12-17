@@ -2288,11 +2288,41 @@ fn faces_of(film: &Film, shot: &Shot) -> Vec<Face> {
     unique
 }
 
-/// The word as shown: outer punctuation trimmed, capitals for faces set in capitals.
+/// The word as shown: sentence punctuation trimmed from its ends, capitals for faces set in
+/// capitals. Symbols that belong to the word stay: $uicideboy$, #1, 100%, A$AP.
 fn display(face: Face, raw: &str) -> String {
-    let keep =
-        |c: char| c.is_alphanumeric() || c == '\'' || c == '’' || c == '!' || c == '?' || c == '&';
-    let trimmed = raw.trim_matches(|c: char| !keep(c));
+    let loose = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | '.'
+                    | ';'
+                    | ':'
+                    | '"'
+                    | '“'
+                    | '”'
+                    | '„'
+                    | '«'
+                    | '»'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '…'
+                    | '–'
+                    | '—'
+                    | '-'
+                    | '_'
+                    | '/'
+                    | '\\'
+                    | '¿'
+                    | '¡'
+                    | '‘'
+            )
+    };
+    let trimmed = raw.trim_matches(loose);
     let trimmed = trimmed.trim_start_matches(['!', '?']);
     let text = if trimmed.is_empty() {
         raw.trim()
@@ -2501,6 +2531,18 @@ fn saturate(c: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_keeps_symbols_that_belong_to_the_word() {
+        assert_eq!(display(Face::Pacifico, "$uicideboy$"), "$uicideboy$");
+        assert_eq!(display(Face::Anton, "$uicideboy$,"), "$UICIDEBOY$");
+        assert_eq!(display(Face::Inter, "A$AP"), "A$AP");
+        assert_eq!(display(Face::Inter, "#1"), "#1");
+        assert_eq!(display(Face::Inter, "100%"), "100%");
+        assert_eq!(display(Face::Inter, "(night),"), "night");
+        assert_eq!(display(Face::Inter, "rollin'"), "rollin'");
+        assert_eq!(display(Face::Inter, "\"yeah!\""), "yeah!");
+    }
 
     fn shape(width: f32) -> Option<Arc<Shape>> {
         Some(Arc::new(Shape {

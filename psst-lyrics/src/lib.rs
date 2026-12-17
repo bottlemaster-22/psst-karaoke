@@ -21,6 +21,7 @@ mod shot;
 mod spring;
 mod stage;
 mod text;
+mod timer;
 
 pub use app::{run, Mode, Options};
 
@@ -32,3 +33,4 @@ pub use kinetic::Kinetic;
 pub use shot::{bench, film_bench, film_sheet, screenshot, FilmShot, Shot};
 pub use stage::{decode_cover, Stage, StageAction};
 pub use text::TextEngine;
+pub use timer::GpuTimer;

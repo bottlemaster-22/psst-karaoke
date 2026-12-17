@@ -9,6 +9,7 @@ mod dynamic;
 mod engine;
 mod error;
 mod icons;
+mod perf;
 mod platform;
 mod shell;
 mod theme;

@@ -406,6 +406,106 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, secret: boo
     ui.put(inner, edit)
 }
 
+/// Asks for the next frame when a progress line `width` points wide, or the clocks beside it,
+/// will visibly change: not sooner. `position` and `duration` are in seconds.
+pub fn repaint_progress(ui: &Ui, position: f64, duration: f64, width: f32) {
+    if duration <= 0.0 {
+        return;
+    }
+    // The elapsed clock turns over at whole seconds, the remaining one at its own.
+    let mut next = 1.0 - position.fract();
+    let remaining = (duration - position).max(0.0).fract();
+    if remaining > 0.0 {
+        next = next.min(remaining);
+    }
+    let pixels = (width * ui.ctx().pixels_per_point()) as f64;
+    if pixels >= 1.0 {
+        let per_pixel = duration / pixels;
+        let into = position / per_pixel;
+        next = next.min((into.floor() + 1.0 - into) * per_pixel);
+    }
+    ui.ctx()
+        .request_repaint_after(Duration::from_secs_f64(next.max(0.004) + 0.002));
+}
+
+/// The frame-cost readout from Settings → Performance, in the top right corner.
+pub fn frame_cost(app: &App, ui: &Ui) {
+    let (Some(report), true) = (&app.perf, app.config.show_frame_cost) else {
+        return;
+    };
+    let gpu = match (report.gpu_ms, report.gpu_busy_ms) {
+        (Some(ms), Some(busy)) => format!("GPU {ms:.3} ms a frame · busy {:.2}%", busy / 10.0),
+        (None, Some(_)) => "GPU idle".to_string(),
+        _ => "GPU timing not supported here".to_string(),
+    };
+    let cpu = match report.process_cpu {
+        Some(share) => format!(
+            "CPU {:.2} ms a frame · Psst uses {share:.2}% of the processor",
+            report.cpu_ms
+        ),
+        None => format!("CPU {:.2} ms a frame", report.cpu_ms),
+    };
+    let names = ["input", "resize", "timer", "app", "lyrics"];
+    let why: Vec<String> = names
+        .iter()
+        .zip(report.wakes)
+        .filter(|(_, n)| *n > 0)
+        .map(|(name, n)| format!("{name} {n}"))
+        .collect();
+    let lines = [
+        format!(
+            "{} frames a second · {} interface · {} lyrics",
+            report.frames, report.interface, report.lyrics
+        ),
+        gpu,
+        cpu,
+        if why.is_empty() {
+            "Nothing to draw".to_string()
+        } else {
+            format!("Woken by {}", why.join(", "))
+        },
+    ];
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("frame-cost"),
+    ));
+    let galleys: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let color = if i == 0 { theme::TEXT } else { theme::TEXT_DIM };
+            painter.layout_no_wrap(line.clone(), theme::body(11.5), color)
+        })
+        .collect();
+    let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 24.0;
+    let height = galleys.iter().map(|g| g.size().y + 3.0).sum::<f32>() + 18.0;
+    let screen = ui.ctx().content_rect();
+    let rect = Rect::from_min_size(
+        egui::pos2(
+            screen.right() - width - 14.0,
+            screen.top() + theme::TITLE_BAR + 10.0,
+        ),
+        vec2(width, height),
+    );
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(10),
+        theme::SURFACE_TOP.gamma_multiply(0.96),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0, theme::BORDER),
+        StrokeKind::Inside,
+    );
+    let mut y = rect.top() + 9.0;
+    for galley in galleys {
+        let h = galley.size().y;
+        painter.galley(egui::pos2(rect.left() + 12.0, y), galley, theme::TEXT);
+        y += h + 3.0;
+    }
+}
+
 pub fn toasts(app: &mut App, ui: &mut Ui) {
     if app.toasts.is_empty() {
         return;

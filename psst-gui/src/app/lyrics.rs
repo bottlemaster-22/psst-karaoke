@@ -380,7 +380,7 @@ impl Lyrics {
         size: [u32; 2],
         scale: f32,
         player: &Player,
-        _config: &Config,
+        timer: Option<&psst_lyrics::GpuTimer>,
     ) -> bool {
         let Some(effective) = self.effective() else {
             return false;
@@ -416,7 +416,7 @@ impl Lyrics {
                 self.sync(player, false);
                 let stage = self.stage.as_mut().unwrap();
                 stage.resize(w, h, scale);
-                stage.render(view);
+                stage.render_timed(view, timer);
                 true
             }
             LyricsView::Dynamic => {
@@ -445,7 +445,7 @@ impl Lyrics {
                 kinetic.set_film(Some(film), cover.as_deref());
                 kinetic.resize(w, h);
                 self.sync(player, false);
-                self.kinetic.as_mut().unwrap().render(view);
+                self.kinetic.as_mut().unwrap().render_timed(view, timer);
                 true
             }
         }
@@ -847,6 +847,9 @@ fn transport(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
         0.1,
     );
     let thickness = 3.0 + 2.0 * hover;
+    if app.player.is_playing() && shown > 0.0 && !response.dragged() {
+        widgets::repaint_progress(ui, position, duration, track.width());
+    }
     let fraction = if duration > 0.0 {
         (position / duration).clamp(0.0, 1.0) as f32
     } else {

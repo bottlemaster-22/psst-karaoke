@@ -242,6 +242,7 @@ fn transport(app: &mut App, ui: &mut Ui, rect: Rect) {
     let position = app.player.position();
     let response = ui.interact(line, Id::unique("bar-progress"), Sense::click_and_drag());
     let hovering = response.hovered() || response.dragged();
+    let dragging = response.dragged();
     let hover = ui.ctx().animate_bool(response.id.with("h"), hovering);
     let drag_id = Id::unique("bar-progress-drag");
     let mut shown = if duration > Duration::ZERO {
@@ -290,6 +291,14 @@ fn transport(app: &mut App, ui: &mut Ui, rect: Rect) {
     } else {
         position
     };
+    if app.player.is_playing() && !dragging {
+        widgets::repaint_progress(
+            ui,
+            position.as_secs_f64(),
+            duration.as_secs_f64(),
+            track_rect.width(),
+        );
+    }
     ui.painter().text(
         pos2(line.left() - 12.0, line.center().y),
         Align2::RIGHT_CENTER,

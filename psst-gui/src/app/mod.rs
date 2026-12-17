@@ -64,6 +64,8 @@ pub struct Toast {
 }
 
 pub struct App {
+    /// The last second of drawing, measured while Settings asks to show it.
+    pub perf: Option<crate::perf::Report>,
     pub ctx: egui::Context,
     pub gpu: Gpu,
     pub window: Arc<Window>,
@@ -147,6 +149,7 @@ impl App {
             artwork_url: None,
             select: tracks::Selection::default(),
             settings: pages::SettingsUi::default(),
+            perf: None,
             scroll_to_top: false,
             gpu,
             window,
@@ -281,9 +284,15 @@ impl App {
     }
 
     /// Draws the lyrics under the interface when they have the window. True when it drew.
-    pub fn render_stage(&mut self, view: &wgpu::TextureView, size: [u32; 2], scale: f32) -> bool {
+    pub fn render_stage(
+        &mut self,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+        scale: f32,
+        timer: Option<&psst_lyrics::GpuTimer>,
+    ) -> bool {
         self.lyrics
-            .render(&self.gpu, view, size, scale, &self.player, &self.config)
+            .render(&self.gpu, view, size, scale, &self.player, timer)
     }
 
     pub fn exiting(&mut self, window: &Window) {
@@ -497,12 +506,8 @@ impl App {
         }
         chrome::window_edges(self, ui);
         widgets::toasts(self, ui);
+        widgets::frame_cost(self, ui);
         self.images.end_frame();
-
-        // Keep the clock in the player bar moving while music plays.
-        if self.player.is_playing() && self.lyrics.view.is_none() {
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
-        }
     }
 
     fn keyboard(&mut self, ui: &mut Ui) {

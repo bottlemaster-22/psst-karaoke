@@ -45,3 +45,92 @@ pub fn lower_priority() {
         libc::setpriority(libc::PRIO_PROCESS, 0, 10);
     }
 }
+
+/// Whether this system can say when another window covers Psst; see [`covered`].
+pub const KNOWS_WHEN_COVERED: bool = cfg!(windows);
+
+/// Whether the window in front, usually a game, covers this one completely. `None` where the
+/// system cannot tell. Windows sends no event for this, so it is asked now and then.
+pub fn covered(window: &Window) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::{
+            Foundation::{HWND, RECT},
+            Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+            UI::WindowsAndMessaging::{
+                GetForegroundWindow, GetWindow, GetWindowRect, IsIconic, IsWindowVisible,
+                GW_HWNDNEXT,
+            },
+        };
+        let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let ours = handle.hwnd.get() as HWND;
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_null() || front == ours {
+            return Some(false);
+        }
+        if unsafe { IsWindowVisible(front) == 0 || IsIconic(front) != 0 } {
+            return Some(false);
+        }
+        let mut cloaked: u32 = 0;
+        unsafe {
+            DwmGetWindowAttribute(
+                front,
+                DWMWA_CLOAKED as u32,
+                &mut cloaked as *mut u32 as *mut _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+        if cloaked != 0 {
+            return Some(false);
+        }
+        // The front window must sit above this one: clicking the desktop makes the desktop
+        // the front window, and it is behind everything.
+        let mut below = unsafe { GetWindow(front, GW_HWNDNEXT) };
+        let mut above = false;
+        for _ in 0..1024 {
+            if below.is_null() {
+                break;
+            }
+            if below == ours {
+                above = true;
+                break;
+            }
+            below = unsafe { GetWindow(below, GW_HWNDNEXT) };
+        }
+        if !above {
+            return Some(false);
+        }
+        let bounds = |hwnd: HWND| -> Option<RECT> {
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let framed = unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                    &mut rect as *mut RECT as *mut _,
+                    std::mem::size_of::<RECT>() as u32,
+                )
+            } == 0;
+            (framed || unsafe { GetWindowRect(hwnd, &mut rect) } != 0).then_some(rect)
+        };
+        let (cover, us) = (bounds(front)?, bounds(ours)?);
+        Some(
+            cover.left <= us.left
+                && cover.top <= us.top
+                && cover.right >= us.right
+                && cover.bottom >= us.bottom,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}

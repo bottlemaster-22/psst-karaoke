@@ -175,6 +175,11 @@ impl Stage {
 
     /// Advances the animation and draws a frame into `target`, clearing it.
     pub fn render(&mut self, target: &wgpu::TextureView) {
+        self.render_timed(target, None);
+    }
+
+    /// [`Self::render`], timing its passes on the GPU with `timer`.
+    pub fn render_timed(&mut self, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
         let now = Instant::now();
         let dt = self
             .last_render
@@ -199,7 +204,7 @@ impl Stage {
             overlay_from: self.scene.overlay_from(),
             redraw_backdrop: self.scene.backdrop_moved(),
         };
-        self.renderer.render(target, &frame);
+        self.renderer.render(target, &frame, timer);
     }
 
     /// When the next frame is due, given the last one and the display: `None` while nothing

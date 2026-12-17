@@ -167,13 +167,18 @@ impl Kinetic {
 
     /// Draws the frame for the current song time into `target`, clearing it.
     pub fn render(&mut self, target: &wgpu::TextureView) {
+        self.render_timed(target, None);
+    }
+
+    /// [`Self::render`], timing its passes on the GPU with `timer`.
+    pub fn render_timed(&mut self, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
         self.last_render = Some(Instant::now());
         self.dirty = false;
         let size = [self.width as f32, self.height as f32];
         let t = self.clock.now() as f32;
         let Some(film) = self.film.clone() else {
             self.renderer
-                .render(target, size, t, [0.047, 0.047, 0.051], &[]);
+                .render(target, size, t, [0.047, 0.047, 0.051], &[], timer);
             return;
         };
         self.composer
@@ -190,7 +195,7 @@ impl Kinetic {
         }
         self.renderer.sync_atlas(&mut self.text.atlas);
         self.renderer
-            .render(target, size, t, clear, &self.composer.instances);
+            .render(target, size, t, clear, &self.composer.instances, timer);
     }
 
     /// When the next frame is due: at the frame cap while playing, otherwise only after a

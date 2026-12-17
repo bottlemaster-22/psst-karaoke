@@ -82,6 +82,8 @@ pub struct Config {
     pub fps_cap: FpsCap,
     pub gpu_power: GpuPower,
     pub pause_when_covered: bool,
+    /// Shows what drawing costs, over the window.
+    pub show_frame_cost: bool,
     pub low_priority: bool,
 
     // Integrations
@@ -149,6 +151,7 @@ impl Default for Config {
             fps_cap: FpsCap::Display,
             gpu_power: GpuPower::LowPower,
             pause_when_covered: true,
+            show_frame_cost: false,
             low_priority: true,
             media_keys: true,
             lastfm_session_key: None,

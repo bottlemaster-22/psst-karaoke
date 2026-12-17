@@ -18,6 +18,7 @@ use winit::{
 use crate::{
     app::App,
     data::{config::GpuPower, Config},
+    perf::{Perf, Wake},
     theme,
 };
 
@@ -83,8 +84,16 @@ struct Running {
     shown: bool,
     minimized: bool,
     occluded: bool,
+    /// Another window, usually a game, covers this one completely.
+    covered: bool,
+    focused: bool,
+    cover_checked: Option<Instant>,
     refresh_hz: f64,
     last_frame: Option<Instant>,
+    /// Frame accounting, while Settings shows it or PSST_FRAME_STATS is set.
+    perf: Option<Perf>,
+    timer: Option<psst_lyrics::GpuTimer>,
+    perf_env: bool,
 }
 
 impl ApplicationHandler<UserEvent> for Shell {
@@ -125,8 +134,15 @@ impl ApplicationHandler<UserEvent> for Shell {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(run) = &mut self.running else { return };
-        let response = run.egui_state.on_window_event(&run.window, &event);
+        // egui asks to repaint after every redraw too: passing those on made each frame order
+        // the next, forever. Only real input and window changes count.
+        let response = if matches!(event, WindowEvent::RedrawRequested) {
+            egui_winit::EventResponse::default()
+        } else {
+            run.egui_state.on_window_event(&run.window, &event)
+        };
         if response.repaint {
+            run.wake(Wake::Input);
             run.egui_dirty = true;
             run.window.request_redraw();
         }
@@ -143,6 +159,7 @@ impl ApplicationHandler<UserEvent> for Shell {
                     run.surface.configure(&run.gpu.device, &run.surface_config);
                     run.refresh_hz = refresh_rate(&run.window);
                 }
+                run.wake(Wake::Resize);
                 run.egui_dirty = true;
                 run.window.request_redraw();
             }
@@ -158,6 +175,10 @@ impl ApplicationHandler<UserEvent> for Shell {
                 }
             }
             WindowEvent::Moved(_) => run.refresh_hz = refresh_rate(&run.window),
+            WindowEvent::Focused(focused) => {
+                run.focused = focused;
+                run.cover_checked = None;
+            }
             WindowEvent::RedrawRequested if run.frame() => {
                 run.app.exiting(&run.window);
                 event_loop.exit();
@@ -171,9 +192,12 @@ impl ApplicationHandler<UserEvent> for Shell {
         let now = Instant::now();
         // Background work landed: let the app take it in, even while hidden.
         if run.app.pump() {
+            run.wake(Wake::App);
             run.egui_dirty = true;
         }
-        let hidden = run.minimized || run.occluded;
+        let perf_due = run.measure();
+        let cover_due = run.check_cover(now);
+        let hidden = run.minimized || run.occluded || run.covered;
         let mut wake: Option<Instant> = run.app.next_tick();
         let mut soon = |at: Instant| wake = Some(wake.map_or(at, |w: Instant| w.min(at)));
         if !hidden {
@@ -182,6 +206,9 @@ impl ApplicationHandler<UserEvent> for Shell {
             }
             if let Some(due) = run.egui_due {
                 if due <= now {
+                    if let Some(perf) = &mut run.perf {
+                        perf.wake(Wake::Timer);
+                    }
                     run.egui_dirty = true;
                     run.egui_due = None;
                     run.window.request_redraw();
@@ -192,6 +219,9 @@ impl ApplicationHandler<UserEvent> for Shell {
             let cap = run.app.fps_cap(run.refresh_hz);
             if let Some(due) = run.app.stage_next_frame(run.refresh_hz, cap) {
                 if due <= now + Duration::from_micros(900) {
+                    if let Some(perf) = &mut run.perf {
+                        perf.wake(Wake::Lyrics);
+                    }
                     run.window.request_redraw();
                 } else {
                     soon(due);
@@ -200,6 +230,12 @@ impl ApplicationHandler<UserEvent> for Shell {
         } else if let Some(due) = run.egui_due {
             // Hidden: keep egui's clock ticking slowly, without drawing.
             soon(due.max(now + Duration::from_millis(500)));
+        }
+        if let Some(due) = perf_due {
+            soon(due);
+        }
+        if let Some(due) = cover_due {
+            soon(due);
         }
         event_loop.set_control_flow(match wake {
             Some(at) => ControlFlow::WaitUntil(at),
@@ -287,6 +323,8 @@ impl Running {
         );
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("psst"),
+            // Lets Settings → Performance time each frame on the GPU; costs nothing unused.
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
@@ -357,15 +395,26 @@ impl Running {
             shown: false,
             minimized: false,
             occluded: false,
+            covered: false,
+            focused: true,
+            cover_checked: None,
             refresh_hz,
             last_frame: None,
+            perf: None,
+            timer: None,
+            perf_env: std::env::var_os("PSST_FRAME_STATS").is_some_and(|v| v != "0"),
         })
     }
 
     /// Draws one frame. Returns true when the interface asked to close the window.
     fn frame(&mut self) -> bool {
+        let started = Instant::now();
         if self.app.pump() {
+            self.wake(Wake::App);
             self.egui_dirty = true;
+        }
+        if let (Some(perf), Some(timer)) = (&mut self.perf, &mut self.timer) {
+            perf.gpu(timer.collect(&self.gpu.device));
         }
         if self.minimized {
             return false;
@@ -391,6 +440,9 @@ impl Running {
             let input = self.egui_state.take_egui_input(&self.window);
             let app = &mut self.app;
             let output = self.ctx.run_ui(input, |ui| app.ui(ui));
+            if let Some(perf) = &mut self.perf {
+                perf.causes(self.ctx.repaint_causes());
+            }
             self.egui_state
                 .handle_platform_output(&self.window, output.platform_output);
             if let Some(viewport) = output.viewport_output.get(&ViewportId::ROOT) {
@@ -427,7 +479,10 @@ impl Running {
             return true;
         }
 
-        let texture = match self.surface.get_current_texture() {
+        let waiting = Instant::now();
+        let acquired = self.surface.get_current_texture();
+        let waited = waiting.elapsed();
+        let texture = match acquired {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
@@ -471,6 +526,7 @@ impl Running {
             &view,
             [size.width, size.height],
             self.window.scale_factor() as f32,
+            self.timer.as_ref(),
         );
         let mut encoder = self
             .gpu
@@ -512,21 +568,97 @@ impl Running {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.pass()),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             let mut pass = pass.forget_lifetime();
             self.renderer.render(&mut pass, &self.jobs, &self.screen);
         }
+        let timed = self.timer.as_mut().and_then(|t| t.resolve(&mut encoder));
         buffers.push(encoder.finish());
+        // Psst's own work ends here; submitting and presenting belong to the driver.
+        let prepared = started.elapsed().saturating_sub(waited);
         self.gpu.queue.submit(buffers);
+        if let (Some(timer), Some(slot)) = (&self.timer, timed) {
+            timer.submitted(slot);
+        }
         self.window.pre_present_notify();
         self.gpu.queue.present(texture);
         self.free_textures(&textures);
         self.last_frame = Some(Instant::now());
+        if let Some(perf) = &mut self.perf {
+            perf.frame(run_ui, staged, prepared);
+        }
         self.show();
         false
+    }
+
+    /// While another window has focus, asks now and then whether it covers this one, and
+    /// stops drawing while it does. Gives when to ask again.
+    fn check_cover(&mut self, now: Instant) -> Option<Instant> {
+        const EVERY: Duration = Duration::from_millis(500);
+        let watch = crate::platform::KNOWS_WHEN_COVERED
+            && !self.focused
+            && !self.minimized
+            && self.app.config.pause_when_covered;
+        if !watch {
+            self.cover_checked = None;
+            if self.covered {
+                self.covered = false;
+                self.egui_dirty = true;
+                self.window.request_redraw();
+            }
+            return None;
+        }
+        if self.cover_checked.is_none_or(|at| now >= at + EVERY) {
+            self.cover_checked = Some(now);
+            let covered = crate::platform::covered(&self.window).unwrap_or(false);
+            if covered != self.covered {
+                self.covered = covered;
+                if !covered {
+                    self.egui_dirty = true;
+                    self.window.request_redraw();
+                }
+            }
+        }
+        self.cover_checked.map(|at| at + EVERY)
+    }
+
+    fn wake(&mut self, why: Wake) {
+        if let Some(perf) = &mut self.perf {
+            perf.wake(why);
+        }
+    }
+
+    /// Starts or stops frame accounting as Settings asks, and hands out each second's report.
+    /// Gives when to look again.
+    fn measure(&mut self) -> Option<Instant> {
+        let wanted = self.perf_env || self.app.config.show_frame_cost;
+        if !wanted {
+            self.perf = None;
+            self.timer = None;
+            self.app.perf = None;
+            return None;
+        }
+        if self.perf.is_none() {
+            self.perf = Some(Perf::new(self.perf_env));
+            self.timer = psst_lyrics::GpuTimer::new(&self.gpu.device, &self.gpu.queue);
+        }
+        let perf = self.perf.as_mut()?;
+        if let Some(timer) = &mut self.timer {
+            perf.gpu(timer.collect(&self.gpu.device));
+        }
+        if let Some(report) = perf.tick(self.timer.is_some()) {
+            self.app.perf = Some(report);
+            if self.app.config.show_frame_cost {
+                // The numbers on screen change once a second.
+                perf.wake(Wake::App);
+                self.egui_dirty = true;
+                self.window.request_redraw();
+            }
+        }
+        Some(perf.next_report())
     }
 
     /// Shows the window the first time it is called; it starts hidden so it never flashes

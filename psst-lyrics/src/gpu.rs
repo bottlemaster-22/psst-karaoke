@@ -542,7 +542,12 @@ impl Renderer {
         self.label_glyphs.set(&self.device, &self.queue, glyphs);
     }
 
-    pub fn render(&mut self, target: &wgpu::TextureView, frame: &Frame) {
+    pub fn render(
+        &mut self,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        timer: Option<&crate::GpuTimer>,
+    ) {
         let mut globals = frame.globals;
         globals.text[2] = if self.srgb_output { 1.0 } else { 0.0 };
         self.queue
@@ -588,7 +593,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.pass()),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -610,7 +615,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.pass()),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

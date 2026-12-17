@@ -1042,6 +1042,15 @@ fn performance(app: &mut App, ui: &mut Ui) {
             app.toast("Applies after a restart");
         }
     }
+    row(
+        ui,
+        "Show what drawing costs",
+        "Frames each second and why they ran, and the time they take on the GPU and CPU, \
+         in the window's corner. Updates once a second.",
+        |ui| {
+            widgets::toggle(ui, &mut app.config.show_frame_cost, app.accent);
+        },
+    );
 }
 
 fn storage(app: &mut App, ui: &mut Ui) {

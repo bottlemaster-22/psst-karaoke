@@ -137,7 +137,7 @@ impl Offscreen {
             overlay_from: self.scene.overlay_from(),
             redraw_backdrop: self.scene.backdrop_moved(),
         };
-        self.renderer.render(&self.view, &frame);
+        self.renderer.render(&self.view, &frame, None);
     }
 
     fn read_back(&self, width: u32, height: u32) -> Result<image::RgbaImage, String> {
