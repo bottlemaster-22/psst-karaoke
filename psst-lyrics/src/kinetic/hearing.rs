@@ -801,10 +801,11 @@ impl Heard {
         let ac = autocorrelate(&o, known, max_lag);
         let (period, _) = find_period(&ac, prefer);
         let local = smooth(&o, (period / 32.0).max(1.0));
-        let frames = track(&local, period, 100.0);
+        let mut frames = track(&local, period, 100.0);
         if frames.len() < 4 {
             return None;
         }
+        self.onto_the_kick(from, &mut frames, &o, period);
 
         // How hard each beat hits: the biggest onset right at it.
         let peak = |f: usize| -> f32 {
@@ -867,6 +868,61 @@ impl Heard {
             clarity,
             ratio,
         })
+    }
+
+    /// Heads nod on the kick. A tracker following everything that starts can as well land on
+    /// the snare between the kicks, a backbeat that makes every move on the beat look late or
+    /// early; when the kick lands between the beats found more than on them, the beats move
+    /// half a beat onto it.
+    fn onto_the_kick(&self, from: usize, frames: &mut Vec<usize>, o: &[f32], period: f32) {
+        let n = o.len();
+        let half = (period * 0.5).round() as usize;
+        let peak = |v: &[f32], f: usize| -> f32 {
+            let a = (from + f).saturating_sub(3);
+            let b = (from + f + 4).min(from + n).min(v.len());
+            (a..b).filter(|&i| self.known[i]).map(|i| v[i]).fold(0.0, f32::max)
+        };
+        let (mut on, mut off, mut count) = (0.0f32, 0.0f32, 0);
+        for &f in frames.iter() {
+            if f + half >= n || !self.known[from + f] {
+                continue;
+            }
+            on += peak(&self.low, f);
+            off += peak(&self.low, f + half);
+            count += 1;
+        }
+        if count < 8 || off <= on * 1.25 {
+            return;
+        }
+        // Moved, and each settled on the strongest start within a few frames, kick first.
+        let settle = |f: usize| -> usize {
+            let a = f.saturating_sub(3);
+            let b = (f + 4).min(n);
+            (a..b)
+                .max_by(|&x, &y| {
+                    let sx = o[x] + 2.0 * self.low[from + x];
+                    let sy = o[y] + 2.0 * self.low[from + y];
+                    sx.total_cmp(&sy)
+                })
+                .unwrap_or(f)
+        };
+        let mut moved: Vec<usize> = Vec::with_capacity(frames.len() + 1);
+        if let Some(&first) = frames.first() {
+            if first >= half {
+                moved.push(settle(first - half));
+            }
+        }
+        for &f in frames.iter() {
+            if f + half < n {
+                let g = settle(f + half);
+                if moved.last().is_none_or(|&last| g > last) {
+                    moved.push(g);
+                }
+            }
+        }
+        if moved.len() >= 4 {
+            *frames = moved;
+        }
     }
 
     /// The beats that start a bar: the kick tends to land on one and three, the snare on two
@@ -1638,6 +1694,48 @@ mod tests {
             assert_eq!(k.rem_euclid(4), 0, "downbeat at {t} is beat {k}");
         }
         assert!(hearing.clarity > 0.5, "clarity {}", hearing.clarity);
+    }
+
+    #[test]
+    fn half_time_beats_land_on_the_kick_not_the_snare() {
+        // Synth pop at 170 a minute, heard in half time: a kick on one and three, a clap on
+        // two and four much louder than it, and a bass note under each kick.
+        let bpm = 170.0;
+        let seconds = 40.0;
+        let n = (seconds * RATE as f32) as usize;
+        let mut audio = vec![0.0f32; n];
+        let beat = 60.0 / bpm;
+        let mut noise = Noise(11);
+        let mut k = 0;
+        let mut t = 0.3;
+        while t < seconds {
+            let i0 = (t * RATE as f32) as usize;
+            let end = (i0 + RATE as usize / 3).min(n);
+            for (j, s) in audio[i0.min(end)..end].iter_mut().enumerate() {
+                let dt = j as f32 / RATE as f32;
+                if k % 2 == 0 {
+                    let f = 50.0 + 50.0 * (-dt * 30.0).exp();
+                    *s += 0.5 * (std::f32::consts::TAU * f * dt).sin() * (-dt * 10.0).exp();
+                } else {
+                    *s += 0.9 * noise.next() * (-dt * 14.0).exp();
+                }
+            }
+            t += beat;
+            k += 1;
+        }
+        let m = listen(&audio, 1024).hear(seconds).unwrap().music;
+        let kicks = |b: f32| {
+            let k = ((b - 0.3) / (2.0 * beat)).round();
+            (b - (0.3 + k * 2.0 * beat)).abs()
+        };
+        let on: Vec<f32> = m.beats.iter().copied().filter(|&b| b > 3.0 && b < 37.0).collect();
+        let near = on.iter().filter(|&&b| kicks(b) < 0.03).count();
+        assert!(
+            near * 10 >= on.len() * 9,
+            "{near} of {} beats on the kick at tempo {}",
+            on.len(),
+            m.tempo
+        );
     }
 
     #[test]
