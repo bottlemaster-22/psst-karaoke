@@ -648,7 +648,9 @@ impl WebApi {
                         DataTypename::Playlist => {
                             playlist.push_back(Playlist {
                                 id: id.into(),
-                                name: Arc::from(item.content.data.name.clone().unwrap()),
+                                name: Arc::from(
+                                    item.content.data.name.clone().unwrap_or_default(),
+                                ),
                                 images: Some(item.content.data.images.as_ref().map_or_else(
                                     Vector::new,
                                     |images| {
@@ -709,7 +711,12 @@ impl WebApi {
                         DataTypename::Artist => artist.push_back(Artist {
                             id: id.into(),
                             name: Arc::from(
-                                item.content.data.profile.as_ref().unwrap().name.clone(),
+                                item.content
+                                    .data
+                                    .profile
+                                    .as_ref()
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_default(),
                             ),
                             images: item.content.data.visuals.as_ref().map_or_else(
                                 Vector::new,
@@ -729,7 +736,9 @@ impl WebApi {
                         }),
                         DataTypename::Album => album.push_back(Arc::new(Album {
                             id: id.into(),
-                            name: Arc::from(item.content.data.name.clone().unwrap()),
+                            name: Arc::from(
+                                item.content.data.name.clone().unwrap_or_default(),
+                            ),
                             album_type: AlbumType::Album,
                             images: item.content.data.cover_art.as_ref().map_or_else(
                                 Vector::new,
@@ -2154,7 +2163,9 @@ impl WebApi {
         let parsed = url::Url::parse(uri).map_err(|err| Error::WebApiError(err.to_string()))?;
 
         let protocol = parsed.scheme();
-        let base_uri = parsed.host_str().unwrap();
+        let base_uri = parsed
+            .host_str()
+            .ok_or_else(|| Error::WebApiError(format!("Not an image address: {uri}")))?;
         let path = parsed.path().trim_start_matches('/');
 
         let mut queries = std::collections::HashMap::new();
