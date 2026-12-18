@@ -20,13 +20,18 @@ impl Composer {
         let lines = c.shot.lines();
         // The page takes one side; down the other its key word stands on end, the last word
         // that carried a line, changing as each is sung. Pages take turns at the sides.
-        let keyed = words.iter().any(|w| w.emphasis) && c.w > c.h * 1.2;
+        let keyed = words.iter().any(|w| c.stands_alone(w)) && c.w > c.h * 1.2;
         let word_right = c.shot.seed.is_multiple_of(2);
         let (width, height) = (c.w * if keyed { 0.66 } else { 0.8 }, c.h * 0.78);
         let gap = m.cap * 0.62;
         // One size for the page, as big as fits with no line taking more than three rows, each
-        // line broken into rows of even length.
-        let mut s = (c.h * 0.095).min(c.u * 0.125) / m.cap;
+        // line broken into rows of even length. A line alone is set bigger.
+        let big = match lines.len() {
+            1 => 1.45,
+            2 => 1.2,
+            _ => 1.0,
+        };
+        let mut s = (c.h * 0.095).min(c.u * 0.125) * big / m.cap;
         let mut flows: Vec<Flow> = Vec::with_capacity(lines.len());
         let mut total = 0.0;
         for _ in 0..18 {
@@ -147,7 +152,7 @@ impl Composer {
     /// page: it lands as it is sung and stays until the next.
     fn key_word(&mut self, text: &mut TextEngine, c: &Ctx, strip: [f32; 2], right: bool) {
         let words = &c.shot.words;
-        let Some(i) = words.iter().rposition(|w| w.emphasis && c.sung(w)) else { return };
+        let Some(i) = words.iter().rposition(|w| c.stands_alone(w) && c.sung(w)) else { return };
         let word = &words[i];
         let face = c.film.faces.display;
         let Some(shape) = self.word_shape(text, face, word) else { return };
@@ -656,6 +661,7 @@ mod tests {
             aside: false,
             rhyme: 0,
             icon: false,
+            spelled: 0,
         }
     }
 

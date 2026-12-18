@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use super::music::Music;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 5;
+pub const FILM_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -602,6 +602,10 @@ pub struct Shot {
     pub back: Option<Back>,
     /// The picture the layout uses, when it uses one.
     pub picture: u8,
+    /// Ad-libs and backing vocals over the shot: set small, around its words rather than
+    /// among them, each as it is sung.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adlibs: Vec<Word>,
 }
 
 impl Shot {
@@ -641,6 +645,10 @@ pub struct Word {
     /// The word that brings the shot's pictogram.
     #[serde(default)]
     pub icon: bool,
+    /// A letter of a word spelled out, G-R-E-Y, which comes on by itself: which such word of
+    /// its line it belongs to, counting from 1. 0 for a word sung whole.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub spelled: u8,
 }
 
 /// What a word does on its own, from what it means or how it is sung.
@@ -719,6 +727,10 @@ pub enum Layout {
     Cutout,
     /// Letters cut from different magazines.
     Ransom,
+    /// A word spelled out, its letters stamped on one by one.
+    Spell,
+    /// A line over the intro, before the beat comes in: letterboxed, like a film's opening.
+    Subtitle,
     /// A page of fast lines that builds up as they are sung.
     Flow,
     /// A wall of words lighting up as they are sung.
@@ -731,7 +743,7 @@ pub enum Layout {
 
 impl Layout {
     /// Every layout that sets sung words.
-    pub const SUNG: [Layout; 20] = [
+    pub const SUNG: [Layout; 22] = [
         Layout::Giant,
         Layout::Burst,
         Layout::Neon,
@@ -752,6 +764,8 @@ impl Layout {
         Layout::Ransom,
         Layout::Flow,
         Layout::Wall,
+        Layout::Spell,
+        Layout::Subtitle,
     ];
 }
 
@@ -766,4 +780,8 @@ pub enum Enter {
     Punch,
     /// The frame whips sideways.
     Whip,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }

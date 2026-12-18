@@ -382,6 +382,8 @@ Sound: boom bang pow pop crash bam wham splash skrrt skrr skrt brr brrr grr woo 
 struct Entry {
     idea: Idea,
     icon: Option<char>,
+    /// One of the first words listed for the idea: the thing itself, not a turn of phrase.
+    head: bool,
 }
 
 fn table() -> &'static HashMap<String, Entry> {
@@ -395,13 +397,17 @@ fn table() -> &'static HashMap<String, Entry> {
             let Some(idea) = idea_named(name.trim()) else {
                 continue;
             };
-            for item in words.split_whitespace() {
+            for (n, item) in words.split_whitespace().enumerate() {
                 let (word, icon) = match item.split_once('=') {
                     Some((w, i)) => (w, i.chars().next()),
                     None => (item, None),
                 };
                 // The first idea a word is listed under wins.
-                map.entry(word.replace('-', " ")).or_insert(Entry { idea, icon });
+                map.entry(word.replace('-', " ")).or_insert(Entry {
+                    idea,
+                    icon,
+                    head: n < 2 || word.contains('-'),
+                });
             }
         }
         map
@@ -570,6 +576,73 @@ pub fn idea(word: &str) -> Option<(Idea, Option<char>)> {
     None
 }
 
+/// Ideas a pictogram can stand for on its own: things, not feelings, directions or times.
+pub fn pictorial(idea: Idea) -> bool {
+    use Idea::*;
+    matches!(
+        idea,
+        Fire | Rain
+            | Tears
+            | Ocean
+            | Ice
+            | Love
+            | Kiss
+            | Money
+            | Diamond
+            | Royal
+            | Moon
+            | Stars
+            | Sun
+            | Holy
+            | Devil
+            | Death
+            | Ghost
+            | Blood
+            | Weapon
+            | Car
+            | Space
+            | Drink
+            | Smoke
+            | Drugs
+            | Flower
+            | Storm
+            | Chains
+            | Key
+            | Snake
+            | Butterfly
+            | Beast
+            | Phone
+            | Camera
+            | Robot
+            | Alien
+            | Wedding
+            | Gamble
+            | Hospital
+    )
+}
+
+/// The pictogram a word brings, if any: its own, or its idea's when the word is the thing
+/// itself. "Fire" brings a flame; "burning" and "see" bring nothing.
+pub fn icon_for(word: &str) -> Option<char> {
+    let w = bare(word);
+    if w.is_empty() {
+        return None;
+    }
+    let table = table();
+    for form in stems(&w) {
+        if let Some(entry) = table.get(&form) {
+            if entry.icon.is_some() {
+                return entry.icon;
+            }
+            if entry.head && pictorial(entry.idea) {
+                return treatment(entry.idea).icons.first().copied();
+            }
+            return None;
+        }
+    }
+    None
+}
+
 /// Ideas of two-word phrases in a line ("shooting star", "bling bling"), by word index.
 pub fn phrase_ideas(words: &[String]) -> Vec<(usize, Idea, Option<char>)> {
     let table = table();
@@ -650,6 +723,20 @@ pub const STOPWORDS: &[&str] = &[
     "i've", "i'd", "we're", "they're", "ain't", "cause", "'cause", "let", "let's", "yo", "hey",
     "ya", "ima", "imma", "y'all", "em", "'em", "aye",
 ];
+
+/// Calls a rapper or a backing singer throws in around the lines.
+const ADLIBS: &[&str] = &[
+    "yeah", "yeh", "yea", "ayy", "ay", "aye", "ayo", "uh", "uhh", "huh", "woo", "woah", "whoa",
+    "skrrt", "skrt", "skrrrt", "brr", "brrr", "grr", "yuh", "yah", "ooh", "oh", "ah", "hey",
+    "ha", "haha", "sheesh", "yessir", "uh-huh", "mmm", "mm", "hmm", "ugh", "wooh", "bow", "pew",
+    "okay", "ok", "what", "go", "damn", "yo", "ya", "eh",
+];
+
+/// A word thrown in rather than sung: "yeah", "ayy", "skrrt".
+pub fn is_adlib(word: &str) -> bool {
+    let w = bare(word);
+    !w.is_empty() && ADLIBS.contains(&w.as_str())
+}
 
 pub fn is_stopword(word: &str) -> bool {
     STOPWORDS.contains(&bare(word).as_str())

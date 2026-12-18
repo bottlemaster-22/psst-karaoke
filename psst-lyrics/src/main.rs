@@ -16,7 +16,8 @@ psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH
                                --frames N --into SECONDS --all-kinds --times T1,T2,..
                                --columns N, and for a song of your own --lrc FILE --title T
                                --artist A --genres G1,G2 --cover IMAGE --photo IMAGE
-                               --analysis JSON --bpm N --look NAME
+                               --analysis JSON --bpm N --look NAME, and with --bpm, as if
+                               heard with an intro until --intro SECONDS
 psst-lyrics --film-bench N     measure the CPU cost of a Dynamic Lyrics frame (takes the
                                --film options)";
 
@@ -109,6 +110,9 @@ fn run() -> Result<(), String> {
             "--cover" => film_shot.cover = Some(PathBuf::from(value("--cover")?)),
             "--photo" => film_shot.photos.push(PathBuf::from(value("--photo")?)),
             "--analysis" => film_shot.analysis = Some(PathBuf::from(value("--analysis")?)),
+            "--intro" => {
+                film_shot.intro = Some(value("--intro")?.parse().map_err(|_| "--intro needs seconds")?)
+            }
             "--bpm" => {
                 film_shot.bpm = Some(value("--bpm")?.parse().map_err(|_| "--bpm needs a number")?)
             }

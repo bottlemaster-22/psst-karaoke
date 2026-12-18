@@ -271,7 +271,8 @@ impl App {
             .map(|i| i.url.to_string());
         self.artwork_url = cover;
         if let Some(track) = &track {
-            if self.config.dynamic_auto_process && !self.dynamic.has(&track.id) {
+            let wanted = self.config.dynamic_auto_process || self.dynamic.outdated(&track.id);
+            if wanted && !self.dynamic.has(&track.id) && !self.dynamic.is_queued(&track.id) {
                 self.dynamic
                     .enqueue(vec![track.clone()], &self.jobs, &self.config);
             }

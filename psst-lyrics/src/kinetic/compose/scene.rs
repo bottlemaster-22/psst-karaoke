@@ -608,6 +608,16 @@ impl Composer {
 
     /// Light, scanlines and texture over the frame, and a flash on the song's biggest hits.
     pub(super) fn overlays(&mut self, c: &Ctx) {
+        // An intro's letterbox, still while the words under it move.
+        if c.shot.layout == Layout::Subtitle {
+            // It closes in once, at the first line of the intro.
+            let me = current_shot(&c.film.shots, c.shot.start);
+            let open = me > 0 && c.film.shots[me - 1].layout == Layout::Subtitle;
+            let r = if open { 1.0 } else { ease_out_cubic(clamp01(c.local / 0.5)) };
+            let bar = c.h * 0.1 * r;
+            self.rect([0.0, 0.0, c.w, bar], [0.0, 0.0, 0.0, 0.94]);
+            self.rect([0.0, c.h - bar, c.w, bar], [0.0, 0.0, 0.0, 0.94]);
+        }
         let pal = c.pal;
         let (w, h) = (c.w, c.h);
         let center = c.center();

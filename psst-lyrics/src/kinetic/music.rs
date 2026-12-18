@@ -125,6 +125,53 @@ impl Music {
         }
     }
 
+    /// The bar playing at `t`: its number and how far through it, 0..1.
+    pub fn bar_at(&self, t: f32) -> Option<(usize, f32)> {
+        let (i, _) = self.beat_at(t)?;
+        let k = self.downbeats.partition_point(|&d| d as usize <= i);
+        if k == 0 {
+            return None;
+        }
+        let start = self.beats[self.downbeats[k - 1] as usize];
+        let end = self
+            .downbeats
+            .get(k)
+            .and_then(|&d| self.beats.get(d as usize).copied())
+            .unwrap_or(start + self.beat_len() * 4.0);
+        let f = ((t - start) / (end - start).max(0.1)).clamp(0.0, 1.0);
+        Some((k - 1, f))
+    }
+
+    /// The nearest `div`th of a beat to `t`, when within half a step of it.
+    pub fn on_grid(&self, t: f32, div: f32) -> Option<f32> {
+        let (b, _) = self.beat_at(t)?;
+        let len = self
+            .beats
+            .get(b + 1)
+            .map_or(self.beat_len(), |n| n - self.beats[b]);
+        let step = len / div;
+        let snapped = self.beats[b] + ((t - self.beats[b]) / step).round() * step;
+        ((snapped - t).abs() <= step * 0.45).then_some(snapped)
+    }
+
+    /// Pulls the words of a line onto the grid, all but the first, whose time is the line's
+    /// own: sung words land on eighths, or sixteenths when `fast`. `shift` is how far the
+    /// music runs ahead of the words. They keep their order.
+    pub fn snap_words(&self, times: &mut [f32], fast: bool, shift: f32) {
+        if self.source != Source::Audio || self.beats.len() <= 4 {
+            return;
+        }
+        let div = if fast { 4.0 } else { 2.0 };
+        for i in 1..times.len() {
+            if let Some(snapped) = self.on_grid(times[i] + shift, div) {
+                let snapped = snapped - shift;
+                if snapped > times[i - 1] + 0.04 {
+                    times[i] = snapped;
+                }
+            }
+        }
+    }
+
     /// 1 at a hit, gone after half a second.
     pub fn hit(&self, t: f32) -> f32 {
         let i = self.hits.partition_point(|&h| h <= t);
@@ -656,5 +703,44 @@ mod tests {
             })
             .collect();
         assert!(guess_beat(&random).is_none());
+    }
+
+    #[test]
+    fn words_snap_to_the_grid_and_bars_are_counted() {
+        let (beats, downbeats) = grid(0.5, 0.0, 20.0);
+        let music = Music {
+            source: Source::Audio,
+            tempo: 120.0,
+            beats,
+            downbeats,
+            ..Music::default()
+        };
+        // Eighths of a 0.5 s beat are 0.25 s apart; halfway between two is too close to call.
+        assert_eq!(music.on_grid(1.16, 2.0), Some(1.25));
+        assert_eq!(music.on_grid(1.34, 2.0), Some(1.25));
+        assert_eq!(music.on_grid(1.125, 2.0), None);
+        let mut times = [1.0, 1.21, 1.47, 1.79];
+        music.snap_words(&mut times, false, 0.0);
+        assert_eq!(times, [1.0, 1.25, 1.5, 1.75]);
+        // The first word keeps the line's own time; order holds.
+        let mut tight = [2.02, 2.05, 2.08];
+        music.snap_words(&mut tight, true, 0.0);
+        assert_eq!(tight[0], 2.02);
+        assert!(tight[1] > tight[0] && tight[2] > tight[1]);
+        // With the music running ahead of the words, they land on its grid.
+        let mut shifted = [1.0, 1.08];
+        music.snap_words(&mut shifted, false, 0.1);
+        assert!((shifted[1] + 0.1 - 1.25).abs() < 1e-5);
+        let (bar, f) = music.bar_at(2.5).unwrap();
+        assert_eq!(bar, 1);
+        assert!((f - 0.25).abs() < 1e-4);
+        // A guessed beat leaves the words alone.
+        let guessed = Music {
+            source: Source::Lyrics,
+            ..music.clone()
+        };
+        let mut same = [1.0, 1.13];
+        guessed.snap_words(&mut same, false, 0.0);
+        assert_eq!(same, [1.0, 1.13]);
     }
 }

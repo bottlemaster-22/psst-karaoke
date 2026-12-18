@@ -556,6 +556,127 @@ impl Composer {
         }
     }
 
+    /// Ad-libs over the shot: smaller and tilted, in the part of the screen the shot's words
+    /// leave free, each landing as it is sung and gone a moment after its phrase.
+    pub(super) fn adlibs(&mut self, text: &mut TextEngine, c: &Ctx, from: usize) {
+        let words = &c.shot.adlibs;
+        if words.is_empty() {
+            return;
+        }
+        // What the layout drew in type: the ad-libs keep off it.
+        let glyph = Paint::Glyph as u32 as f32;
+        let mut taken: Vec<[f32; 4]> = self.instances[from..]
+            .iter()
+            .filter(|q| q.paint() == glyph && q.color[3] > 0.2)
+            .map(|q| {
+                let (hw, hh) = (q.size[0] * 0.5, q.size[1] * 0.5);
+                [q.center[0] - hw, q.center[1] - hh, q.center[0] + hw, q.center[1] + hh]
+            })
+            .collect();
+        if let Some((at, size)) = self.spot {
+            taken.push([at[0] - size, at[1] - size, at[0] + size, at[1] + size]);
+        }
+        // Words sung close together make a phrase, and go together.
+        let mut phrases: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut start = 0;
+        for k in 1..=words.len() {
+            if k == words.len() || words[k].at - (words[k - 1].at + words[k - 1].hold) > 0.6 {
+                phrases.push(start..k);
+                start = k;
+            }
+        }
+        let face = match c.look {
+            Look::Neon | Look::Dream => c.film.faces.script,
+            _ => c.film.faces.label,
+        };
+        let m = self.metrics(text, face);
+        let cap = c.u * 0.06;
+        let s = cap / m.cap;
+        let plate = matches!(
+            c.look,
+            Look::Street | Look::Poster | Look::Zine | Look::Swiss | Look::Cover | Look::Retro
+        );
+        let margin = c.u * 0.04;
+        const ZONES: [[f32; 2]; 8] = [
+            [0.76, 0.15],
+            [0.24, 0.86],
+            [0.76, 0.86],
+            [0.24, 0.15],
+            [0.5, 0.1],
+            [0.5, 0.9],
+            [0.86, 0.5],
+            [0.14, 0.5],
+        ];
+        for (p, range) in phrases.iter().enumerate() {
+            let last = &words[range.end - 1];
+            let end = last.at + last.hold.max(0.3) + 0.9;
+            if c.t < words[range.start].at - 0.03 || c.t > end + 0.3 {
+                continue;
+            }
+            let fade = 1.0 - clamp01((c.t - end) / 0.3);
+            let shapes: Vec<Option<Arc<Shape>>> =
+                range.clone().map(|k| self.word_shape(text, face, &words[k])).collect();
+            let space = m.space * s;
+            let width = shapes.iter().flatten().map(|sh| sh.width() * s).sum::<f32>()
+                + space * (range.len() - 1) as f32;
+            let half = [(width * 0.5 + cap * 0.4).min(c.w * 0.5 - margin), cap * 0.95];
+            // The zone covering the least type; phrases take turns so they don't stack.
+            let place = |z: [f32; 2]| {
+                [
+                    (z[0] * c.w).clamp(margin + half[0], c.w - margin - half[0]),
+                    (z[1] * c.h).clamp(margin + half[1], c.h - margin - half[1]),
+                ]
+            };
+            let turn = p + c.shot.seed as usize;
+            let mut best = (f32::MAX, place(ZONES[turn % ZONES.len()]));
+            for j in 0..ZONES.len() {
+                let at = place(ZONES[(turn + j) % ZONES.len()]);
+                let r = [at[0] - half[0], at[1] - half[1], at[0] + half[0], at[1] + half[1]];
+                let cover: f32 = taken
+                    .iter()
+                    .map(|t| {
+                        let w = (r[2].min(t[2]) - r[0].max(t[0])).max(0.0);
+                        let h = (r[3].min(t[3]) - r[1].max(t[1])).max(0.0);
+                        w * h
+                    })
+                    .sum::<f32>()
+                    + j as f32;
+                if cover < best.0 {
+                    best = (cover, at);
+                }
+            }
+            let at = best.1;
+            taken.push([at[0] - half[0], at[1] - half[1], at[0] + half[0], at[1] + half[1]]);
+            let tilt = (c.rand(90 + p as u32) - 0.5) * 0.22 * c.motion.min(1.0);
+            let (sin, cos) = tilt.sin_cos();
+            let color = if plate {
+                readable(c.pal.ink, c.pal.pop, &c.pal)
+            } else {
+                legible(c.pal.pop, c.stage, 3.0)
+            };
+            if plate && c.t >= words[range.start].at - 0.03 {
+                let r = ease_out_back(clamp01((c.t - words[range.start].at + 0.03) / 0.22));
+                let size = [(width + cap * 0.8) * r, cap * 1.7 * r];
+                self.box_at(at, size, tilt, with_alpha(c.pal.pop, 0.95 * fade), cap * 0.25);
+            }
+            let mut x = -width * 0.5;
+            for (j, k) in range.clone().enumerate() {
+                let Some(shape) = shapes[j].clone() else { continue };
+                let w = shape.width() * s;
+                let word = &words[k];
+                let dx = x + w * 0.5;
+                x += w + space;
+                let Some((alpha, lift, grow)) = c.reveal(word, Reveal::Pop) else { continue };
+                let center = [at[0] + dx * cos, at[1] + dx * sin - lift];
+                let mut ink = Ink::new(color, alpha * fade);
+                if !plate {
+                    ink = ink.glow(mix(c.stage, [0.0; 3], 0.5), 0.7 * alpha * fade, 1.0);
+                }
+                self.put_centered(&shape, center, s * grow, tilt, 0.0, ink);
+            }
+        }
+    }
+
     /// The shot's pictogram, popping up when the word it belongs to is sung.
     pub(super) fn shot_icon(&mut self, text: &mut TextEngine, c: &Ctx) {
         let Some(icon) = c.shot.icon else { return };

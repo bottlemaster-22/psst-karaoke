@@ -154,6 +154,10 @@ struct Line {
     text: String,
     words: Vec<String>,
     aside: Vec<bool>,
+    /// Per word: which word spelled out it is a letter of, counting from 1; 0 for none.
+    spelled: Vec<u8>,
+    /// The whole line is thrown in: ad-libs or a backing vocal.
+    adlib: bool,
     key: String,
     syllables: f32,
     /// Seconds the line takes to sing.
@@ -224,6 +228,25 @@ pub fn direct(input: &FilmInput) -> Film {
     } else {
         Vec::new()
     };
+    // Lines that are all ad-libs ride over the shot before. When most lines look like that,
+    // the parentheses mean something else.
+    let calls = lines.iter().filter(|l| l.adlib).count();
+    let mut adlib_lines = Vec::new();
+    if calls > 0 && calls * 5 <= lines.len() * 2 {
+        let (thrown, sung): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|l| l.adlib);
+        adlib_lines = thrown;
+        lines = sung;
+        for i in 0..lines.len() {
+            let next = lines.get(i + 1).map_or(duration, |n| n.start);
+            lines[i].next = next.max(lines[i].start + 0.3);
+        }
+    }
+    // Where the beat comes in, when the song was heard: before it, an intro.
+    let intro_end = input
+        .hearing
+        .filter(|h| h.coverage >= 0.6)
+        .and_then(|h| h.intro_end)
+        .filter(|&e| e > 2.5 && e < duration * 0.5);
 
     // The beat and loudness: heard as it played, from Spotify's analysis, or guessed from the
     // lines. A hearing without a clear beat still knows the loudness and the sections.
@@ -254,6 +277,7 @@ pub fn direct(input: &FilmInput) -> Film {
         }
     }
     time_lines(&mut lines, &music);
+    time_lines(&mut adlib_lines, &music);
 
     let meanings: Vec<Meaning> = lines.iter().map(meaning).collect();
     let title_words: Vec<String> = input.title.split_whitespace().map(clean_word).collect();
@@ -270,7 +294,7 @@ pub fn direct(input: &FilmInput) -> Film {
         .map(|l| counts.get(l.key.as_str()).copied().unwrap_or(0) >= 2)
         .collect();
 
-    let mut sections = find_sections(&lines, &hook, &heard, duration);
+    let mut sections = find_sections(&lines, &hook, &heard, intro_end, duration);
     rate_sections(&mut sections, &lines, &heard, &music);
 
     if music.energy.is_empty() {
@@ -282,6 +306,13 @@ pub fn direct(input: &FilmInput) -> Film {
             .filter(|s| s.role == Role::Chorus && s.lines.start < lines.len())
             .map(|s| lines[s.lines.start].start)
             .collect();
+    }
+    // The beat coming in after the intro hits.
+    if let Some(e) = intro_end {
+        if !music.hits.iter().any(|&h| (h - e).abs() < 1.5) {
+            let at = music.hits.partition_point(|&h| h < e);
+            music.hits.insert(at, e);
+        }
     }
 
     let cover_stats = input.cover.map(cover_stats);
@@ -316,7 +347,7 @@ pub fn direct(input: &FilmInput) -> Film {
         title_words,
         held_last: false,
     };
-    director.plan(input, &lines, &meanings, &sections, &music, duration);
+    director.plan(input, &lines, &meanings, &sections, &music, intro_end, duration);
     director.fill_pauses(&music);
 
     let mut film = Film {
@@ -336,7 +367,30 @@ pub fn direct(input: &FilmInput) -> Film {
         pictures,
     };
     tidy(&mut film);
+    thin_icons(&mut film.shots);
+    attach_adlibs(&mut film, &adlib_lines);
     film
+}
+
+/// Pictograms are a treat: one every twelve seconds at most, and the same one not again
+/// within half a minute, except where a chorus comes back with the one it had.
+fn thin_icons(shots: &mut [Shot]) {
+    let mut last = f32::MIN;
+    let mut seen: HashMap<char, f32> = HashMap::new();
+    for shot in shots.iter_mut() {
+        let Some(icon) = shot.icon else { continue };
+        let returning = shot.repeat > 0 && seen.contains_key(&icon);
+        let soon = shot.start - last < 12.0 || seen.get(&icon).is_some_and(|&t| shot.start - t < 30.0);
+        if soon && !returning {
+            shot.icon = None;
+            for w in shot.words.iter_mut() {
+                w.icon = false;
+            }
+            continue;
+        }
+        last = shot.start;
+        seen.insert(icon, shot.start);
+    }
 }
 
 /// The lines worth showing, with when each starts and how long it has.
@@ -362,6 +416,7 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             .max(start + 0.3);
         let mut words = Vec::new();
         let mut aside = Vec::new();
+        let mut spelled: Vec<u8> = Vec::new();
         let mut depth = 0i32;
         for token in line.text.split_whitespace() {
             let opens = token.matches('(').count() as i32;
@@ -369,13 +424,30 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             let inside = depth > 0 || opens > 0;
             depth = (depth + opens - closes).max(0);
             if token.chars().any(|c| c.is_alphanumeric() || "$#%&@".contains(c)) {
-                words.push(token.to_string());
-                aside.push(inside);
+                // A word spelled out, G-R-E-Y or U.S.A., is sung a letter at a time.
+                match spelled_out(token) {
+                    Some(letters) => {
+                        let group = spelled.iter().copied().max().unwrap_or(0).saturating_add(1);
+                        for letter in letters {
+                            words.push(letter);
+                            aside.push(inside);
+                            spelled.push(group);
+                        }
+                    }
+                    None => {
+                        words.push(token.to_string());
+                        aside.push(inside);
+                        spelled.push(0);
+                    }
+                }
             }
         }
         if words.is_empty() {
             continue;
         }
+        letter_runs(&words, &mut spelled);
+        trailing_calls(&words, &mut aside);
+        let adlib = aside.iter().all(|&a| a) || words.iter().all(|w| lexicon::is_adlib(w));
         let syllables: f32 = words
             .iter()
             .map(|w| syllables(w) + if lexicon::drawn_out(w) { 2.0 } else { 0.0 })
@@ -387,12 +459,112 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             key: normalize(&line.text),
             words,
             aside,
+            spelled,
+            adlib,
             syllables,
             sung: 0.0,
             span: 0.0,
         });
     }
     lines
+}
+
+/// The letters of a word spelled out with dashes or dots: G-R-E-Y, U.S.A.
+fn spelled_out(token: &str) -> Option<Vec<String>> {
+    let core = token.trim_matches(|c: char| !c.is_alphanumeric());
+    if !core.contains(['-', '.']) {
+        return None;
+    }
+    let parts: Vec<&str> = core.split(['-', '.']).collect();
+    let letters = parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| p.chars().count() == 1 && p.chars().all(char::is_alphanumeric));
+    letters.then(|| parts.iter().map(|p| p.to_uppercase()).collect())
+}
+
+/// Single capitals in a row spell a word too: G R E Y.
+fn letter_runs(words: &[String], spelled: &mut [u8]) {
+    let letter = |w: &str| {
+        let core = w.trim_matches(|c: char| !c.is_alphanumeric());
+        core.chars().count() == 1 && core.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    };
+    let mut i = 0;
+    while i < words.len() {
+        let mut j = i;
+        while j < words.len() && spelled[j] == 0 && letter(&words[j]) {
+            j += 1;
+        }
+        if j - i >= 3 {
+            let group = spelled.iter().copied().max().unwrap_or(0).saturating_add(1);
+            spelled[i..j].fill(group);
+        }
+        i = j.max(i + 1);
+    }
+}
+
+/// Calls thrown in around a line, set off by a comma, are ad-libs: "..., yeah" at its end,
+/// "Uh, ..." at its start. Only when the line still has words of its own.
+fn trailing_calls(words: &[String], aside: &mut [bool]) {
+    let n = words.len();
+    let tail = words.iter().rev().take_while(|w| lexicon::is_adlib(w)).count();
+    if tail > 0 && n - tail >= 2 && words[n - tail - 1].ends_with(',') {
+        aside[n - tail..].fill(true);
+    }
+    let head = words.iter().take_while(|w| lexicon::is_adlib(w)).count();
+    if head > 0 && n - head >= 2 && words[head - 1].ends_with(',') {
+        aside[..head].fill(true);
+    }
+}
+
+/// Splits off a shot line's ad-libs: asides at its end, or at its start, while words are left
+/// to sing. Asides in the middle stay where they are sung.
+fn split_adlibs(mut words: Vec<Word>) -> (Vec<Word>, Vec<Word>) {
+    let tail = words.iter().rev().take_while(|w| w.aside).count();
+    let mut adlibs = Vec::new();
+    if tail > 0 && words.len() - tail >= 2 {
+        adlibs = words.split_off(words.len() - tail);
+    }
+    let head = words.iter().take_while(|w| w.aside).count();
+    if head > 0 && words.len() - head >= 2 {
+        let rest = words.split_off(head);
+        let mut lead = std::mem::replace(&mut words, rest);
+        lead.append(&mut adlibs);
+        adlibs = lead;
+    }
+    (words, adlibs)
+}
+
+/// Lines that are all ad-libs ride over the shot up when they are sung rather than taking
+/// the screen from the line they answer.
+fn attach_adlibs(film: &mut Film, calls: &[Line]) {
+    for line in calls {
+        if film.shots.is_empty() {
+            return;
+        }
+        let i = super::compose::current_shot(&film.shots, line.start);
+        let shot = &mut film.shots[i];
+        let weights: Vec<f32> = line.words.iter().map(|w| syllables(w) + 0.45).collect();
+        let total: f32 = weights.iter().sum::<f32>().max(0.001);
+        let span = (line.next - line.start).clamp(0.3, (line.syllables * 0.24).max(0.5));
+        let mut at = line.start;
+        for (k, w) in line.words.iter().enumerate() {
+            let hold = span * weights[k] / total;
+            shot.adlibs.push(Word {
+                text: w.clone(),
+                at: at.clamp(shot.start, shot.end),
+                hold: hold.max(0.05),
+                emphasis: false,
+                fx: Fx::None,
+                tint: lexicon::tint(w),
+                aside: true,
+                rhyme: 0,
+                icon: false,
+                spelled: line.spelled[k],
+            });
+            at += hold;
+        }
+    }
 }
 
 /// How long each line takes to sing and how long it stays up. Singers mostly sing until the
@@ -433,25 +605,7 @@ fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
         at += line.sung * w / total;
     }
     // On the recording's own grid, sung words land on eighths or sixteenths.
-    if music.source == Source::Audio && music.beats.len() > 4 {
-        let fast = line.pace() > 4.5;
-        let div = if fast { 4.0 } else { 2.0 };
-        for i in 1..times.len() {
-            let t = times[i];
-            if let Some((b, _)) = music.beat_at(t) {
-                let len = music
-                    .beats
-                    .get(b + 1)
-                    .map_or(music.beat_len(), |n| n - music.beats[b]);
-                let step = len / div;
-                let k = ((t - music.beats[b]) / step).round();
-                let snapped = music.beats[b] + k * step;
-                if (snapped - t).abs() <= step * 0.45 && snapped > times[i - 1] + 0.04 {
-                    times[i] = snapped;
-                }
-            }
-        }
-    }
+    music.snap_words(&mut times, line.pace() > 4.5, 0.0);
     let end = line.end();
     (0..times.len())
         .map(|i| {
@@ -465,10 +619,18 @@ fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
 fn meaning(line: &Line) -> Meaning {
     let mut ideas: Vec<Option<(Idea, Option<char>)>> =
         line.words.iter().map(|w| lexicon::idea(w)).collect();
+    // Only a word that is the thing itself brings a pictogram.
+    let mut pictures: Vec<Option<char>> = line.words.iter().map(|w| lexicon::icon_for(w)).collect();
     for (i, idea, icon) in lexicon::phrase_ideas(&line.words) {
         ideas[i] = Some((idea, icon));
+        pictures[i] = icon.or_else(|| {
+            lexicon::pictorial(idea)
+                .then(|| lexicon::treatment(idea).icons.first().copied())
+                .flatten()
+        });
         if i + 1 < ideas.len() {
             ideas[i + 1] = None;
+            pictures[i + 1] = None;
         }
     }
     let mut scores: HashMap<Idea, f32> = HashMap::new();
@@ -476,13 +638,13 @@ fn meaning(line: &Line) -> Meaning {
     let mut icon_at = None;
     let mut best_icon_score = 0.0;
     for (k, entry) in ideas.iter().enumerate() {
-        let Some((idea, own)) = entry else { continue };
+        let Some((idea, _)) = entry else { continue };
         let t = lexicon::treatment(*idea);
         // Later words land harder; the last word of a line most.
         let place = 0.8 + 0.4 * (k as f32 + 1.0) / line.words.len() as f32;
         let score = t.weight * place;
         *scores.entry(*idea).or_default() += score;
-        let pic = own.or_else(|| t.icons.first().copied());
+        let pic = pictures[k];
         if pic.is_some() && score > best_icon_score {
             best_icon_score = score;
             icon = pic;
@@ -510,6 +672,7 @@ fn find_sections(
     lines: &[Line],
     hook: &[bool],
     heard: &[HeardSection],
+    intro_end: Option<f32>,
     duration: f32,
 ) -> Vec<Section> {
     let mut sections = Vec::new();
@@ -528,6 +691,13 @@ fn find_sections(
             cuts.push(i);
         }
     }
+    // Lines before the beat comes in are the intro, a section of their own.
+    let in_intro = |k: usize| intro_end.is_some_and(|e| lines[k].start < e - 0.3);
+    let intro = (0..lines.len()).take_while(|&k| in_intro(k)).count();
+    if intro > 0 && intro < lines.len() && !cuts.contains(&intro) {
+        cuts.push(intro);
+        cuts.sort_unstable();
+    }
     cuts.push(lines.len());
     let mut ranges: Vec<std::ops::Range<usize>> =
         cuts.windows(2).map(|w| w[0]..w[1]).filter(|r| !r.is_empty()).collect();
@@ -537,6 +707,11 @@ fn find_sections(
     while i < ranges.len() {
         if ranges.len() > 1 && ranges[i].len() < 2 {
             let r = ranges[i].clone();
+            // The intro stays apart, however short.
+            if intro > 0 && (r.end == intro || r.start == intro) {
+                i += 1;
+                continue;
+            }
             let pause_before = r.start > 0 && lines[r.start].start - lines[r.start - 1].end() > 3.0;
             let pause_after =
                 r.end < lines.len() && lines[r.end].start - lines[r.end - 1].end() > 3.0;
@@ -581,11 +756,18 @@ fn find_sections(
         } else {
             None
         };
+        let role = if r.end <= intro {
+            Role::Intro
+        } else if chorus {
+            Role::Chorus
+        } else {
+            Role::Verse
+        };
         sections.push(Section {
             start: lines[r.start].start,
             end: lines[r.end - 1].end(),
             lines: r,
-            role: if chorus { Role::Chorus } else { Role::Verse },
+            role,
             group,
             energy: 0.5,
         });
@@ -615,6 +797,7 @@ fn rate_sections(sections: &mut [Section], lines: &[Line], heard: &[HeardSection
         let mut energy = match s.role {
             Role::Chorus => 0.75,
             Role::Bridge => 0.42,
+            Role::Intro => 0.32,
             _ => 0.52,
         } + ((pace - 3.0) / 6.0).clamp(-0.1, 0.15);
         if music.source == Source::Audio && !music.energy.is_empty() {
@@ -810,8 +993,9 @@ fn choose_look(
     let mut score: HashMap<Look, f32> = Look::ALL.iter().map(|&l| (l, 0.3)).collect();
     let mut add = |look: Look, w: f32| *score.entry(look).or_default() += w;
 
+    // The genre says most about how a song should look, when it is known.
     for (look, w) in genre_scores(input.genres) {
-        add(look, w * 1.6);
+        add(look, w * 2.2);
     }
 
     // The words: every idea leans toward some looks.
@@ -836,9 +1020,10 @@ fn choose_look(
             total += 3.0;
         }
     }
+    // A few words lean the look, but never outweigh the genre.
     if total > 0.0 {
         for (look, w) in leanings {
-            add(look, w / total.sqrt() * 0.9);
+            add(look, (w / total.sqrt() * 0.9).min(0.8));
         }
     }
 
@@ -885,7 +1070,7 @@ fn choose_look(
     let top = options[0].1;
     let close: Vec<(Look, f32)> = options
         .into_iter()
-        .filter(|(_, s)| *s >= top * 0.82)
+        .filter(|(_, s)| *s >= top * 0.88)
         .map(|(l, s)| (l, s * s))
         .collect();
     rng.weighted(&close)
@@ -1262,6 +1447,7 @@ struct Director {
 }
 
 impl Director {
+    #[allow(clippy::too_many_arguments)]
     fn plan(
         &mut self,
         input: &FilmInput,
@@ -1269,6 +1455,7 @@ impl Director {
         meanings: &[Meaning],
         sections: &[Section],
         music: &Music,
+        intro_end: Option<f32>,
         duration: f32,
     ) {
         let first = lines.first().map_or(duration, |l| l.start);
@@ -1286,10 +1473,16 @@ impl Director {
             let scene = self.scene_for(Role::Intro, 0.0, first, 0.35, None, &[], None);
             self.scenes.push(scene);
             if first > 2.0 {
-                let title_end = if first > 16.0 { 9.0 } else { first };
+                // The title holds until the beat comes in, when that was heard.
+                let title_end = match intro_end {
+                    Some(e) if e >= 3.0 && e < first - 1.0 => e,
+                    _ if first > 16.0 => 9.0,
+                    _ => first,
+                };
                 self.title(input, 0.0, title_end);
                 if title_end < first {
-                    self.interlude(title_end, first, 0.3);
+                    let energy = if intro_end == Some(title_end) { 0.65 } else { 0.3 };
+                    self.interlude(title_end, first, energy);
                 }
             }
         }
@@ -1320,6 +1513,18 @@ impl Director {
             );
             self.scenes.push(scene);
             self.section_shots(section, lines, meanings, music);
+        }
+
+        // The first shot once the beat is in lands hard.
+        if let Some(e) = intro_end {
+            if let Some(shot) = self
+                .shots
+                .iter_mut()
+                .filter(|s| s.start >= e - 0.35)
+                .min_by(|a, b| a.start.total_cmp(&b.start))
+            {
+                shot.enter = if shot.energy > 0.6 { Enter::Flash } else { Enter::Punch };
+            }
         }
 
         // After the last line.
@@ -1445,7 +1650,7 @@ impl Director {
             if weight >= 0.9 && t.particles != Particles::None {
                 particles = t.particles;
             }
-            if weight >= 0.8 {
+            if weight >= 0.8 && lexicon::pictorial(idea) {
                 motif = meanings.iter().rev().find_map(|m| match m.main {
                     Some((i, _)) if i == idea => m.icon,
                     _ => None,
@@ -1507,6 +1712,12 @@ impl Director {
     fn section_shots(&mut self, section: &Section, lines: &[Line], meanings: &[Meaning], music: &Music) {
         // Each section starts fresh, so a chorus comes out the same every time.
         self.held_last = false;
+        if section.role == Role::Intro {
+            for i in section.lines.clone() {
+                self.intro_shot(section, &lines[i], &meanings[i], music);
+            }
+            return;
+        }
         let range = section.lines.clone();
         let section_lines = &lines[range.clone()];
         let mut paces: Vec<f32> = section_lines.iter().map(|l| l.pace()).collect();
@@ -1530,6 +1741,32 @@ impl Director {
             }
             i = j;
         }
+    }
+
+    /// A line sung over the intro, before the beat comes in: small and letterboxed, like a
+    /// film's opening, so the song proper lands harder when it starts.
+    fn intro_shot(&mut self, section: &Section, line: &Line, meaning: &Meaning, music: &Music) {
+        let (words, adlibs) = split_adlibs(self.words_of(line, meaning, music, Layout::Subtitle));
+        let (ink, accent) = self.slots(false);
+        self.shots.push(Shot {
+            start: line.start,
+            end: line.end(),
+            layout: Layout::Subtitle,
+            words,
+            breaks: Vec::new(),
+            seed: self.rng.next_u64() as u32,
+            energy: section.energy.min(0.4),
+            chorus: false,
+            repeat: 0,
+            enter: Enter::Cut,
+            face: self.reading_face(),
+            ink,
+            accent,
+            icon: None,
+            back: None,
+            picture: 0,
+            adlibs,
+        });
     }
 
     /// Short lines sung in quick succession, shown together one under another, each coming in
@@ -1562,11 +1799,14 @@ impl Director {
         };
         let mut words = Vec::new();
         let mut breaks = Vec::new();
+        let mut adlibs = Vec::new();
         for k in range.clone() {
             if k > range.start {
                 breaks.push(words.len() as u16);
             }
-            words.extend(self.words_of(&lines[k], &meanings[k], music, design.layout));
+            let (sung, thrown) = split_adlibs(self.words_of(&lines[k], &meanings[k], music, design.layout));
+            words.extend(sung);
+            adlibs.extend(thrown);
         }
         let enter = if range.start == section.lines.start {
             Enter::Cut
@@ -1594,6 +1834,7 @@ impl Director {
             icon: design.icon,
             back: design.back,
             picture: design.picture,
+            adlibs,
         });
     }
 
@@ -1672,22 +1913,23 @@ impl Director {
         order.into_iter().find(|&face| reads(face)).unwrap_or(Face::Inter)
     }
 
-    /// Pages of fast lines: up to three lines each, as few pages as the limits allow, with the
-    /// lines shared out evenly between them.
+    /// Pages of fast lines: a line or two each, as few pages as the limits allow, with the
+    /// lines shared out evenly between them. More would leave the screen sitting still.
     fn pages(&mut self, section: &Section, lines: &[Line], meanings: &[Meaning], music: &Music) {
         let look = self.look;
         let wall = matches!(look, Look::Swiss | Look::Street | Look::Poster) && self.rng.chance(0.35);
         let layout = if wall { Layout::Wall } else { Layout::Flow };
         // A line heard before keeps its own design, even inside a fast verse.
         let own = |director: &Self, k: usize| {
-            director
-                .designs
-                .get(&lines[k].key)
-                .is_some_and(|d| d.layout != Layout::Flow && d.layout != Layout::Wall)
+            lines[k].spelled.iter().any(|&s| s > 0)
+                || director
+                    .designs
+                    .get(&lines[k].key)
+                    .is_some_and(|d| d.layout != Layout::Flow && d.layout != Layout::Wall)
         };
         let fits = |a: usize, b: usize| {
             let words: usize = lines[a..b].iter().map(|l| l.words.len()).sum();
-            b - a == 1 || (b - a <= 3 && words <= 30 && lines[b - 1].end() - lines[a].start <= 8.0)
+            b - a == 1 || (b - a <= 2 && words <= 14 && lines[b - 1].end() - lines[a].start <= 5.5)
         };
         let mut i = section.lines.start;
         while i < section.lines.end {
@@ -1738,11 +1980,14 @@ impl Director {
         let end = lines[j - 1].end();
         let mut all = Vec::new();
         let mut breaks = Vec::new();
+        let mut adlibs = Vec::new();
         for k in i..j {
             if k > i {
                 breaks.push(all.len() as u16);
             }
-            all.extend(self.words_of(&lines[k], &meanings[k], music, layout));
+            let (sung, thrown) = split_adlibs(self.words_of(&lines[k], &meanings[k], music, layout));
+            all.extend(sung);
+            adlibs.extend(thrown);
         }
         rhyme(&mut all, &breaks);
         let energy = section.energy;
@@ -1750,12 +1995,16 @@ impl Director {
         let icon = meanings[i..j].iter().find_map(|m| m.icon);
         let face = self.reading_face();
         let (ink, accent) = self.slots(section.role == Role::Chorus);
+        // Each new page arrives with a move of its own.
         let enter = if i == section.lines.start {
             Enter::Cut
-        } else if energy > 0.7 && self.rng.chance(0.3) {
-            Enter::Punch
         } else {
-            Enter::Cut
+            self.rng.weighted(&[
+                (Enter::Cut, 1.0),
+                (Enter::Whip, 0.5 + energy),
+                (Enter::Zoom, 0.8),
+                (Enter::Punch, energy * 1.2),
+            ])
         };
         let shot = Shot {
             start,
@@ -1774,6 +2023,7 @@ impl Director {
             icon: icon.filter(|_| main.is_some_and(|m| m.1 >= 0.8)),
             back: None,
             picture: 0,
+            adlibs,
         };
         for line in &lines[i..j] {
             self.designs.entry(line.key.clone()).or_insert(Design {
@@ -1822,7 +2072,7 @@ impl Director {
                 design
             }
         };
-        let mut words = self.words_of(line, meaning, music, design.layout);
+        let (mut words, adlibs) = split_adlibs(self.words_of(line, meaning, music, design.layout));
         if design.layout == Layout::Flow {
             rhyme(&mut words, &[]);
         }
@@ -1852,6 +2102,7 @@ impl Director {
             icon: design.icon,
             back: design.back,
             picture: design.picture,
+            adlibs,
         });
     }
 
@@ -1864,7 +2115,10 @@ impl Director {
         let slow = per_word >= 0.32;
         let pictured = self.has_cover || self.pictures > 0;
         use Layout::*;
+        // A word spelled out gets its letters stamped on, one by one.
+        let spelling = line.spelled.iter().filter(|&&s| s > 0).count() >= 2;
         let mut options: Vec<(Layout, f32)> = match n {
+            _ if spelling => vec![(Spell, 1.0)],
             0..=2 => vec![
                 (Giant, 3.0),
                 (Neon, 1.2),
@@ -1947,7 +2201,9 @@ impl Director {
                 *w *= 1.3;
             }
             if let Some(pos) = self.recent.iter().rev().position(|k| k == layout) {
-                *w *= [0.06, 0.3, 0.65, 0.85][pos.min(3)];
+                if !spelling {
+                    *w *= [0.06, 0.3, 0.65, 0.85][pos.min(3)];
+                }
             }
             if in_page && !matches!(layout, Flow | Stack | Blocks | Giant | Split | Tile) {
                 *w *= 0.4;
@@ -1976,12 +2232,19 @@ impl Director {
         } else {
             0
         };
+        // A line starts at its own time, so its entrance can hit hard.
         let enter = if energy > 0.75 {
-            self.rng.weighted(&[(Enter::Cut, 1.0), (Enter::Punch, 0.6), (Enter::Shake, 0.4), (Enter::Flash, 0.25)])
+            self.rng.weighted(&[
+                (Enter::Cut, 0.8),
+                (Enter::Punch, 0.8),
+                (Enter::Whip, 0.6),
+                (Enter::Shake, 0.5),
+                (Enter::Flash, 0.25),
+            ])
         } else if energy > 0.5 {
-            self.rng.weighted(&[(Enter::Cut, 1.5), (Enter::Zoom, 0.5), (Enter::Whip, 0.3)])
+            self.rng.weighted(&[(Enter::Cut, 1.0), (Enter::Zoom, 0.8), (Enter::Whip, 0.6), (Enter::Punch, 0.4)])
         } else {
-            self.rng.weighted(&[(Enter::Cut, 2.0), (Enter::Zoom, 0.4)])
+            self.rng.weighted(&[(Enter::Cut, 1.2), (Enter::Zoom, 0.8), (Enter::Whip, 0.3)])
         };
         Design {
             layout,
@@ -2015,8 +2278,8 @@ impl Director {
         }
         use Layout::*;
         match layout {
-            Giant | Echo | Blocks | Tile | Split | Cutout | Marquee | Wall => faces.display,
-            Flow => self.reading_face(),
+            Giant | Echo | Blocks | Tile | Split | Cutout | Marquee | Wall | Spell => faces.display,
+            Flow | Subtitle => self.reading_face(),
             Burst => {
                 if meaning.main.is_some_and(|(i, _)| matches!(i, Idea::Sound | Idea::Explode)) {
                     faces.shout
@@ -2165,12 +2428,14 @@ impl Director {
                 text: raw.clone(),
                 at: times[i].0,
                 hold: times[i].1,
-                emphasis: emphasis.contains(&i),
-                fx: fx[i],
+                // Each letter of a word spelled out lands on its own.
+                emphasis: emphasis.contains(&i) || line.spelled[i] > 0,
+                fx: if line.spelled[i] > 0 { Fx::None } else { fx[i] },
                 tint: lexicon::tint(raw),
                 aside: line.aside[i],
                 rhyme: 0,
                 icon: meaning.icon.is_some() && meaning.icon_at == Some(i),
+                spelled: line.spelled[i],
             })
             .collect()
     }
@@ -2190,6 +2455,7 @@ impl Director {
                 aside: false,
                 rhyme: 0,
                 icon: false,
+                spelled: 0,
             })
             .collect();
         let seed = self.rng.next_u64() as u32;
@@ -2210,6 +2476,7 @@ impl Director {
             icon: None,
             back: None,
             picture: 0,
+            adlibs: Vec::new(),
         });
     }
 
@@ -2241,6 +2508,7 @@ impl Director {
             icon: None,
             back: None,
             picture,
+            adlibs: Vec::new(),
         });
     }
 
@@ -2258,6 +2526,7 @@ impl Director {
                 aside: false,
                 rhyme: 0,
                 icon: false,
+                spelled: 0,
             })
             .collect();
         let seed = self.rng.next_u64() as u32;
@@ -2278,6 +2547,7 @@ impl Director {
             icon: None,
             back: None,
             picture: 0,
+            adlibs: Vec::new(),
         });
     }
 
@@ -2312,6 +2582,7 @@ impl Director {
                     aside: false,
                     rhyme: 0,
                     icon: false,
+                    spelled: 0,
                 })
                 .collect();
             if words.is_empty() {
@@ -2341,6 +2612,7 @@ impl Director {
                 icon: None,
                 back: None,
                 picture: 0,
+                adlibs: Vec::new(),
             });
             t += span;
             i += 1;
@@ -2397,7 +2669,7 @@ fn rhyme(words: &mut [Word], breaks: &[u16]) {
 /// Where a run of short lines sung in quick succession, starting at line `i`, ends; `i + 1`
 /// when there is no such run.
 fn short_run(lines: &[Line], i: usize, end: usize) -> usize {
-    let short = |l: &Line| (1..=3).contains(&l.words.len());
+    let short = |l: &Line| (1..=3).contains(&l.words.len()) && !l.spelled.iter().any(|&s| s > 0);
     if !short(&lines[i]) {
         return i + 1;
     }
@@ -2579,7 +2851,8 @@ mod tests {
             .filter(|s| matches!(s.layout, Layout::Flow | Layout::Wall))
             .collect();
         assert!(!pages.is_empty(), "fast lines make pages");
-        assert!(pages.iter().any(|p| !p.breaks.is_empty()), "pages hold several lines");
+        // Lines this long get a page each, so the screen keeps moving.
+        assert!(pages.iter().all(|p| p.breaks.is_empty()), "a long line is a page of its own");
         // The chorus scene comes back as it was.
         let choruses: Vec<_> = film.scenes.iter().filter(|s| s.role == Role::Chorus).collect();
         assert!(choruses.len() >= 2);
@@ -2637,5 +2910,123 @@ mod tests {
         for w in shot.words.windows(2) {
             assert!(w[1].at > w[0].at);
         }
+    }
+
+    #[test]
+    fn adlibs_ride_over_the_line_they_answer() {
+        let lyrics = payload(&[
+            (1_000, "I been walking with the dead since seventeen (yeah)"),
+            (4_000, "(Ayy, ayy)"),
+            (5_000, "Uh, every single dollar came at twice the cost"),
+            (9_000, "Hood up in the rain, nobody see me"),
+            (13_000, "end of it all"),
+        ]);
+        let film = direct(&input(&lyrics, 20.0));
+        let first = film
+            .shots
+            .iter()
+            .find(|s| s.words.first().is_some_and(|w| w.text == "I"))
+            .unwrap();
+        // The bracketed call left the line for the ad-libs, and so did the line of calls.
+        assert!(first.words.iter().all(|w| !w.text.contains("yeah")));
+        let calls: Vec<&str> = first.adlibs.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(calls, ["(yeah)", "(Ayy,", "ayy)"]);
+        assert!(film.shots.iter().all(|s| s.words.first().is_none_or(|w| !w.text.starts_with("(Ayy"))));
+        // A call before a comma at the start of a line goes too.
+        let dollar = film
+            .shots
+            .iter()
+            .find(|s| s.words.iter().any(|w| w.text == "dollar"))
+            .unwrap();
+        assert_eq!(dollar.words[0].text, "every");
+        assert_eq!(dollar.adlibs[0].text, "Uh,");
+    }
+
+    #[test]
+    fn words_spelled_out_come_a_letter_at_a_time() {
+        let lyrics = payload(&[
+            (1_000, "G-R-E-Y, G-R-E-Y"),
+            (5_000, "G R E Y, we the ones they fear"),
+            (9_000, "Talking to the night like it owes me"),
+        ]);
+        let film = direct(&input(&lyrics, 15.0));
+        let chant = &film.shots.iter().find(|s| (s.start - 1.0).abs() < 0.01).unwrap();
+        assert_eq!(chant.layout, Layout::Spell);
+        let letters: String = chant.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(letters, "GREYGREY");
+        let groups: Vec<u8> = chant.words.iter().map(|w| w.spelled).collect();
+        assert_eq!(groups, [1, 1, 1, 1, 2, 2, 2, 2]);
+        for w in chant.words.windows(2) {
+            assert!(w[1].at > w[0].at, "each letter has its own moment");
+        }
+        let spaced = &film.shots.iter().find(|s| (s.start - 5.0).abs() < 0.01).unwrap();
+        assert_eq!(spaced.layout, Layout::Spell);
+        assert_eq!(spaced.words.iter().filter(|w| w.spelled == 1).count(), 4);
+        assert_eq!(spaced.words.iter().filter(|w| w.spelled == 0).count(), 5);
+        // Plain capitals are not spelling.
+        assert_eq!(spelled_out("I'M"), None);
+        assert_eq!(spelled_out("x-ray"), None);
+        assert_eq!(spelled_out("U.S.A."), Some(vec!["U".into(), "S".into(), "A".into()]));
+    }
+
+    #[test]
+    fn an_intro_is_set_apart_and_the_beat_lands() {
+        let lyrics = payload(&[
+            (1_500, "They told me the city sleeps but it never does"),
+            (6_000, "It just waits for the ones who stay up"),
+            (11_000, "I been walking with the dead since seventeen"),
+            (14_000, "Hood up in the rain nobody see me"),
+            (17_000, "Candles in the window for the ones I lost"),
+        ]);
+        let mut music = Music {
+            source: Source::Audio,
+            tempo: 120.0,
+            ..Music::default()
+        };
+        let (beats, downbeats) = music::grid(0.5, 0.0, 30.0);
+        music.beats = beats;
+        music.downbeats = downbeats;
+        let hearing = Hearing {
+            music,
+            feel: Feel::default(),
+            sections: Vec::new(),
+            key: None,
+            clarity: 0.9,
+            intro_end: Some(10.6),
+            coverage: 1.0,
+        };
+        let film = direct(&FilmInput {
+            hearing: Some(&hearing),
+            ..input(&lyrics, 30.0)
+        });
+        let sung: Vec<&Shot> = film.shots.iter().filter(|s| !s.words.is_empty() && s.start > 1.0).collect();
+        assert_eq!(sung[0].layout, Layout::Subtitle);
+        assert_eq!(sung[1].layout, Layout::Subtitle);
+        assert_ne!(sung[2].layout, Layout::Subtitle);
+        assert!(matches!(sung[2].enter, Enter::Flash | Enter::Punch));
+        assert!(film.music.hits.iter().any(|&h| (h - 10.6).abs() < 0.01));
+        assert!(film.scenes.iter().any(|s| s.role == Role::Intro));
+    }
+
+    #[test]
+    fn pictograms_come_from_things_not_turns_of_phrase() {
+        let lyrics = payload(&[
+            (1_000, "I see the time slipping up and down again"),
+            (5_000, "Set the whole world on fire"),
+            (9_000, "Lone wolf running through the night"),
+        ]);
+        let film = direct(&input(&lyrics, 15.0));
+        let shot_of = |word: &str| {
+            film.shots
+                .iter()
+                .find(|s| s.words.iter().any(|w| w.text == word))
+                .unwrap()
+        };
+        assert_eq!(shot_of("slipping").icon, None);
+        assert_eq!(lexicon::icon_for("fire"), Some('🔥'));
+        assert_eq!(lexicon::icon_for("burning"), None);
+        assert_eq!(lexicon::icon_for("see"), None);
+        assert_eq!(lexicon::icon_for("time"), None);
+        assert!(lexicon::icon_for("wolf").is_some());
     }
 }

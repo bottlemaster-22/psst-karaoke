@@ -328,6 +328,8 @@ pub struct FilmShot {
     pub analysis: Option<PathBuf>,
     /// A steady beat at this tempo, standing in for Spotify's analysis.
     pub bpm: Option<f32>,
+    /// With a steady beat: the song as if heard, the drums coming in this many seconds in.
+    pub intro: Option<f32>,
     /// A look to use instead of the one the song suggests.
     pub look: Option<kinetic::Look>,
     /// Song times to show, instead of one frame per shot.
@@ -353,6 +355,7 @@ impl Default for FilmShot {
             photos: Vec::new(),
             analysis: None,
             bpm: None,
+            intro: None,
             look: None,
             at: Vec::new(),
             columns: 3,
@@ -481,6 +484,22 @@ fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), Stri
         (None, Some(bpm)) => Some(steady_beat(bpm, duration)),
         (None, None) => None,
     };
+    // A steady beat heard in full, with an intro before the drums.
+    let hearing = match (shot.intro, &analysis) {
+        (Some(end), Some(a)) => {
+            let (music, feel, sections) = a.hear(duration);
+            Some(kinetic::hearing::Hearing {
+                music,
+                feel,
+                sections,
+                key: None,
+                clarity: 1.0,
+                intro_end: Some(end),
+                coverage: 1.0,
+            })
+        }
+        _ => None,
+    };
     let input = kinetic::FilmInput {
         track_id: &id,
         title: &title,
@@ -490,7 +509,7 @@ fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), Stri
         lyrics: &lyrics,
         cover: Some(&art),
         analysis: analysis.as_ref(),
-        hearing: None,
+        hearing: hearing.as_ref(),
         genres: &shot.genres,
         pictures: &pictures,
         look: shot.look,

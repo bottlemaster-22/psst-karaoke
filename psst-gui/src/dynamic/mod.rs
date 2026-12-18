@@ -154,6 +154,15 @@ impl Dynamic {
             .is_some_and(|r| r.film && r.version == kinetic::FILM_VERSION)
     }
 
+    /// A film was made for the song by an older version of the director: it is made again
+    /// when the song plays, without asking.
+    pub fn outdated(&self, id: &TrackId) -> bool {
+        self.index
+            .tracks
+            .get(&id.0.to_base62())
+            .is_some_and(|r| r.film && r.version != kinetic::FILM_VERSION)
+    }
+
     pub fn count(&self) -> usize {
         self.index
             .tracks

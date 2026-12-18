@@ -264,6 +264,13 @@ struct Ctx<'a> {
     pulse: f32,
     bar: f32,
     hit: f32,
+    /// Swings -1..1 and back over two bars, through 0 on each downbeat; 0 without a beat.
+    sway: f32,
+    /// The words sit on a beat that was heard, so a word's moment is a moment in the music.
+    /// Otherwise only a line's first word has a time of its own: the rest are spread by guess.
+    grid: bool,
+    /// Seconds until the next shot starts.
+    until_next: f32,
     /// The colour behind the words.
     stage: [f32; 3],
 }
@@ -319,6 +326,41 @@ impl Ctx<'_> {
 
     fn age(&self, word: &Word) -> f32 {
         self.t - word.at
+    }
+
+    /// The word starts a line, so its time is the lyrics' own.
+    fn leads(&self, word: &Word) -> bool {
+        let words = &self.shot.words;
+        words.first().is_some_and(|w| w.at == word.at)
+            || self
+                .shot
+                .breaks
+                .iter()
+                .any(|&b| words.get(b as usize).is_some_and(|w| w.at == word.at))
+    }
+
+    /// A word's moment can carry a hit: it is on the beat, or it starts a line.
+    fn firm(&self, word: &Word) -> bool {
+        self.grid || self.leads(word)
+    }
+
+    /// The word means something on its own, so it can be set apart from its line: it names a
+    /// thing, a colour or the song, or it is shouted. "Seventeen" or "back" alone would be a
+    /// word out of context.
+    fn stands_alone(&self, word: &Word) -> bool {
+        if !word.emphasis || word.aside || word.spelled > 0 {
+            return false;
+        }
+        let bare = crate::kinetic::lexicon::bare(&word.text);
+        let letters: Vec<char> = word.text.chars().filter(|c| c.is_alphabetic()).collect();
+        word.tint.is_some()
+            || crate::kinetic::lexicon::idea(&word.text).is_some_and(|(i, _)| i != crate::kinetic::lexicon::Idea::Number)
+            || (letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()))
+            || self
+                .film
+                .title
+                .split_whitespace()
+                .any(|t| crate::kinetic::lexicon::bare(t) == bare)
     }
 
     fn sung(&self, word: &Word) -> bool {
@@ -377,6 +419,12 @@ impl Ctx<'_> {
                 Some((alpha + (1.0 - alpha) * r, 0.0, 1.0 + 0.04 * (1.0 - r) * m))
             }
             _ if age < -0.03 => None,
+            // A guessed moment gets a soft entrance: a hard one off the beat looks like a
+            // mistake.
+            Reveal::Slam | Reveal::Pop if !self.firm(word) => {
+                let r = ease_out_cubic(clamp01((age + 0.03) / 0.2));
+                Some((r, (1.0 - r) * self.u * 0.025 * m, 1.0 - (1.0 - r) * 0.12 * m))
+            }
             Reveal::Pop => {
                 let r = ease_out_back(clamp01((age + 0.03) / 0.24));
                 Some((clamp01((age + 0.03) / 0.08), 0.0, 1.0 - (1.0 - r) * 0.45 * m.max(0.2)))
@@ -425,6 +473,9 @@ pub struct Composer {
     pub live: Option<Arc<Music>>,
     /// How far the music runs ahead of the words: the song's own lyric timing.
     pub music_shift: f32,
+    /// The current shot with its words on the live beat, and what it was made for: the
+    /// shot, the beat and the shift.
+    retimed: Option<((usize, usize, u32), Shot)>,
 }
 
 impl Composer {
@@ -440,6 +491,7 @@ impl Composer {
             scan: None,
             live: None,
             music_shift: 0.0,
+            retimed: None,
         }
     }
 
@@ -665,7 +717,17 @@ impl Composer {
             return film.palette.bg;
         }
         let index = current_shot(&film.shots, t);
-        let shot = &film.shots[index];
+        let live = self.live.clone().filter(|_| film.music.source != Source::Audio);
+        // The beat: heard in the recording, or heard live while it plays. A beat guessed from
+        // the lines is only a guess, and the picture doesn't move to it.
+        let music: &Music = live.as_deref().unwrap_or(&film.music);
+        let heard = music.source == Source::Audio;
+        // Words of a film made before the song was heard go onto the beat heard live.
+        let retimed = match &live {
+            Some(live) if heard => Some(self.retime(film, index, live)),
+            _ => None,
+        };
+        let shot = retimed.as_ref().map_or(&film.shots[index], |(_, s)| s);
         let scene = &film.scenes[film.scene_at(t + TRANSITION * 0.5)];
         let motion = if options.reduce_motion {
             0.0
@@ -674,14 +736,11 @@ impl Composer {
         };
         let pal = film.palette.toned(scene.tone);
         let back = shot.back.unwrap_or(scene.back);
-        // The beat: heard in the recording, or heard live while it plays. A beat guessed from
-        // the lines is only a guess, and the picture doesn't move to it.
-        let music: &Music = match &self.live {
-            Some(live) if film.music.source != Source::Audio => live,
-            _ => &film.music,
-        };
-        let heard = music.source == Source::Audio;
         let mt = if heard { t + self.music_shift } else { t };
+        let sway = match music.bar_at(mt) {
+            Some((bar, f)) if heard => (std::f32::consts::PI * (bar as f32 + f)).sin(),
+            _ => 0.0,
+        };
         let stage = if back == Back::Paper { pal.paper } else { pal.bg };
         let c = Ctx {
             film,
@@ -701,7 +760,15 @@ impl Composer {
             energy: music.energy_at(mt),
             pulse: if heard { music.pulse(mt) } else { 0.0 },
             bar: if heard { music.bar_pulse(mt) } else { 0.0 },
-            hit: music.hit(mt),
+            // A film made without the beat still knows where its choruses hit.
+            hit: if live.is_some() {
+                music.hit(mt).max(film.music.hit(t))
+            } else {
+                music.hit(mt)
+            },
+            sway,
+            grid: heard,
+            until_next: film.shots.get(index + 1).map_or(f32::MAX, |n| n.start - t),
             stage,
         };
 
@@ -739,11 +806,14 @@ impl Composer {
             Layout::Bubbles => self.bubbles(text, &c),
             Layout::Cutout => self.cutout(text, &c),
             Layout::Ransom => self.ransom(text, &c),
+            Layout::Spell => self.spell(text, &c),
+            Layout::Subtitle => self.subtitle(text, &c),
             Layout::Flow => self.flow_page(text, &c),
             Layout::Wall => self.wall(text, &c),
             Layout::Interlude => self.interlude(text, &c),
             Layout::Outro => self.outro(text, &c),
         }
+        self.adlibs(text, &c, content);
         if shot.icon.is_some() && !matches!(shot.layout, Layout::Interlude | Layout::Title | Layout::Outro) {
             self.shot_icon(text, &c);
         }
@@ -754,7 +824,33 @@ impl Composer {
         self.transitions(&c);
         self.finish(&c, options);
         self.blend(Blend::Normal);
+        self.retimed = retimed;
         clear
+    }
+
+    /// Shot `index` with its words pulled onto `live`, the beat heard as the song plays:
+    /// made once a shot, and again when the beat changes.
+    fn retime(&mut self, film: &Film, index: usize, live: &Arc<Music>) -> ((usize, usize, u32), Shot) {
+        let key = (index, Arc::as_ptr(live) as usize, self.music_shift.to_bits());
+        if let Some((k, shot)) = self.retimed.take() {
+            if k == key {
+                return (k, shot);
+            }
+        }
+        let mut shot = film.shots[index].clone();
+        for range in shot.lines() {
+            let words = &mut shot.words[range];
+            let Some(last) = words.last() else { continue };
+            let end = last.at + last.hold;
+            let mut times: Vec<f32> = words.iter().map(|w| w.at).collect();
+            let fast = words.len() as f32 / (end - times[0]).max(0.1) > 3.4;
+            live.snap_words(&mut times, fast, self.music_shift);
+            for (k, word) in words.iter_mut().enumerate() {
+                word.at = times[k];
+                word.hold = (times.get(k + 1).copied().unwrap_or(end) - word.at).clamp(0.05, 4.0);
+            }
+        }
+        (key, shot)
     }
 }
 
@@ -783,14 +879,11 @@ fn camera(c: &Ctx, options: &Options) -> Camera {
     if options.reduce_motion {
         return cam;
     }
-    // Pages are read, not watched: they barely move.
-    let calm = if matches!(
-        c.shot.layout,
-        Layout::Flow | Layout::Wall | Layout::Typewriter | Layout::Bubbles
-    ) {
-        0.35
-    } else {
-        1.0
+    // Pages are read as well as watched: they move less. So does an intro, waiting.
+    let calm = match c.shot.layout {
+        Layout::Flow | Layout::Wall | Layout::Typewriter | Layout::Bubbles => 0.6,
+        Layout::Subtitle => 0.45,
+        _ => 1.0,
     };
     let k = c.motion * calm;
     let since = c.local;
@@ -821,25 +914,54 @@ fn camera(c: &Ctx, options: &Options) -> Camera {
             cam.zoom *= 1.0 + 0.03 * (1.0 - ease_out_cubic(since / 0.2)) * k;
         }
     }
-    // Emphasized words kick the camera.
-    for word in c.shot.words.iter().filter(|w| w.emphasis) {
-        let age = c.t - word.at;
-        if (0.0..0.22).contains(&age) {
-            let r = 1.0 - age / 0.22;
-            cam.zoom *= 1.0 + 0.04 * r * r * k * (0.6 + c.shot.energy);
+    // Every shot travels while it is up: a push, a drift, a roll or a rise over its length,
+    // so nothing sits still. It zooms in enough to keep the frame's edges covered.
+    let p = ease_in_out_sine(clamp01(since / c.len.max(0.5)));
+    let travel = k * (0.7 + 0.5 * c.shot.energy);
+    let side = if c.rand(402) > 0.5 { 1.0 } else { -1.0 };
+    match c.shot.seed % 4 {
+        0 => cam.zoom *= 1.0 + 0.08 * p * travel,
+        1 => {
+            cam.offset[0] += (p - 0.5) * c.w * 0.04 * side * travel;
+            cam.zoom *= 1.0 + 0.045 * travel;
+        }
+        2 => {
+            cam.rot += (p - 0.5) * 0.035 * side * travel;
+            cam.zoom *= 1.0 + (0.03 + 0.03 * p) * travel;
+        }
+        _ => {
+            cam.offset[1] += (0.5 - p) * c.h * 0.035 * travel;
+            cam.zoom *= 1.0 + 0.04 * travel;
         }
     }
-    // The beat: a breath on each beat, more on the bar, a kick on the big moments.
+    // Into the cut: the last moment of a shot leans toward the next.
+    if c.until_next < 0.16 && c.local > 0.4 {
+        let r = 1.0 - c.until_next.max(0.0) / 0.16;
+        cam.zoom *= 1.0 + 0.05 * r * r * k;
+    }
+    // Emphasized words kick the camera when they land on the beat or start a line. A kick at
+    // a guessed moment would be a kick off the beat.
+    for word in c.shot.words.iter().filter(|w| w.emphasis) {
+        let age = c.t - word.at;
+        if (0.0..0.22).contains(&age) && c.firm(word) {
+            let r = 1.0 - age / 0.22;
+            cam.zoom *= 1.0 + 0.05 * r * r * k * (0.6 + c.shot.energy);
+        }
+    }
+    // The beat: a bump on each beat, more on the bar, a sway across bars, a kick on the big
+    // moments. Without a heard beat these are all 0.
     let loud = 0.35 + c.energy;
-    cam.zoom *= 1.0 + (c.pulse * 0.006 + c.bar * 0.01) * k * loud + c.hit * 0.035 * k;
+    cam.zoom *= 1.0 + (c.pulse * 0.014 + c.bar * 0.016) * k * loud + c.hit * 0.05 * k;
+    cam.rot += c.sway * 0.011 * k * loud;
+    cam.offset[0] += c.sway * c.u * 0.006 * k * loud;
     if c.hit > 0.4 && c.energy > 0.6 {
-        let a = c.u * 0.006 * c.hit * k;
+        let a = c.u * 0.008 * c.hit * k;
         cam.offset[0] += (c.t * 83.0).sin() * a;
         cam.offset[1] += (c.t * 67.0).cos() * a;
     }
     // A slow drift so held shots breathe.
-    cam.offset[0] += (c.t * 0.31).sin() * c.u * 0.004 * k;
-    cam.offset[1] += (c.t * 0.23).cos() * c.u * 0.004 * k;
+    cam.offset[0] += (c.t * 0.31).sin() * c.u * 0.005 * k;
+    cam.offset[1] += (c.t * 0.23).cos() * c.u * 0.005 * k;
     cam
 }
 
@@ -1092,6 +1214,10 @@ fn clamp01(x: f32) -> f32 {
 
 fn ease_out_cubic(x: f32) -> f32 {
     1.0 - (1.0 - clamp01(x)).powi(3)
+}
+
+fn ease_in_out_sine(x: f32) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::PI * x).cos()
 }
 
 fn ease_in_out_cubic(x: f32) -> f32 {
@@ -1384,6 +1510,7 @@ mod tests {
             icon: None,
             back: None,
             picture: 0,
+            adlibs: Vec::new(),
         };
         let shots = [shot(0.0), shot(2.0), shot(5.0)];
         assert_eq!(current_shot(&shots, -1.0), 0);
@@ -1420,5 +1547,66 @@ mod tests {
             assert!((f(1.0) - 1.0).abs() < 1e-4);
         }
         assert!(tent(0.5) > 0.99 && tent(0.0) < 1e-4 && tent(1.0) < 1e-4);
+    }
+
+    /// A film made before the song was heard puts its words on the beat once it is heard
+    /// live: all but each line's first, which keeps the lyrics' own time.
+    #[test]
+    fn words_land_on_a_beat_heard_live() {
+        use crate::ipc::{LyricLine, LyricsPayload, LyricsStatus};
+        use super::super::director::{direct, FilmInput};
+        let lines = ["one two three four five six seven", "and back again we go"];
+        let payload = LyricsPayload {
+            track_id: "live".into(),
+            status: LyricsStatus::Synced,
+            lines: lines
+                .iter()
+                .enumerate()
+                .map(|(i, text)| LyricLine {
+                    start_ms: 2_030 + i as u64 * 4_000,
+                    end_ms: 0,
+                    text: text.to_string(),
+                })
+                .collect(),
+        };
+        let film = direct(&FilmInput {
+            track_id: "live",
+            title: "Live",
+            artist: "Someone",
+            album: "Album",
+            duration: 14.0,
+            lyrics: &payload,
+            cover: None,
+            analysis: None,
+            hearing: None,
+            genres: &[],
+            pictures: &[],
+            look: None,
+        });
+        assert_ne!(film.music.source, Source::Audio);
+        let (beats, downbeats) = super::super::music::grid(0.5, 0.0, 14.0);
+        let mut composer = Composer::new();
+        composer.live = Some(Arc::new(Music {
+            source: Source::Audio,
+            tempo: 120.0,
+            beats,
+            downbeats,
+            ..Music::default()
+        }));
+        let mut text = TextEngine::new();
+        let t = 2.5;
+        let index = current_shot(&film.shots, t);
+        composer.compose(&film, &mut text, t, [640.0, 360.0], &Options::default());
+        let (_, shot) = composer.retimed.as_ref().expect("the shot was retimed");
+        let before = &film.shots[index];
+        assert_eq!(shot.words[0].at, before.words[0].at);
+        let on = shot.words[1..]
+            .iter()
+            .filter(|w| ((w.at / 0.25).round() * 0.25 - w.at).abs() < 1e-3)
+            .count();
+        assert!(on * 2 >= shot.words.len() - 1, "{on} of {} on the grid", shot.words.len() - 1);
+        for pair in shot.words.windows(2) {
+            assert!(pair[1].at > pair[0].at);
+        }
     }
 }

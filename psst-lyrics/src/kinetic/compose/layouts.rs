@@ -166,6 +166,135 @@ impl Composer {
         self.spot = Some(([c.w * 0.85, c.h * 0.16], c.u * 0.15));
     }
 
+    /// A word spelled out: its letters on a row of tiles, each stamped on as it is sung, with
+    /// the line in small type above. A word that names a colour comes in that colour, and GREY
+    /// carries a 59, like the number on a jersey.
+    pub(super) fn spell(&mut self, text: &mut TextEngine, c: &Ctx) {
+        let words = &c.shot.words;
+        // One word spelled out at a time: the last one begun, so a chant stamps it again.
+        let mut groups: Vec<u8> = words.iter().map(|w| w.spelled).filter(|&g| g > 0).collect();
+        groups.dedup();
+        let Some(&first) = groups.first() else {
+            return self.giant(text, c);
+        };
+        let begun = |g: u8| words.iter().find(|w| w.spelled == g).is_some_and(|w| c.sung(w));
+        let group = groups.iter().rev().copied().find(|&g| begun(g)).unwrap_or(first);
+        let letters: Vec<usize> = (0..words.len()).filter(|&i| words[i].spelled == group).collect();
+        if letters.len() < 2 {
+            return self.giant(text, c);
+        }
+        let n = letters.len();
+        let k = c.motion.min(1.0);
+        let spelled: String = letters.iter().map(|&i| words[i].text.as_str()).collect();
+        // The rest of the line above; a chant of the word alone gets a pip for each time round.
+        let chant = words.iter().all(|w| w.spelled > 0);
+        if !chant {
+            self.caption(text, c, c.h * 0.16, c.current());
+        }
+        let face = c.shot.face;
+        let m = self.metrics(text, face);
+        let gap = c.u * 0.022;
+        // Room at the sides for the camera's moves.
+        let cell = ((c.w * 0.8 - gap * (n - 1) as f32) / n as f32).min(c.h * 0.38);
+        let total = cell * n as f32 + gap * (n - 1) as f32;
+        let y = c.h * 0.54;
+        let tile = crate::kinetic::lexicon::tint(&spelled).map_or_else(|| c.accent(), |t| legible(t, c.stage, 1.8));
+        let letter = readable(c.stage, tile, &c.pal);
+        let shadow = mix(c.stage, [0.0; 3], 0.55);
+        for (j, &i) in letters.iter().enumerate() {
+            let word = &words[i];
+            let center = [c.w * 0.5 - total * 0.5 + cell * 0.5 + (cell + gap) * j as f32, y];
+            let age = c.age(word);
+            if age < -0.03 {
+                // The tiles to come wait as outlines.
+                let edge = (c.u * 0.004).max(1.5);
+                self.frame_at(center, [cell, cell], 0.0, with_alpha(c.text(), 0.16), edge, cell * 0.06);
+                continue;
+            }
+            let r = ease_out_expo(clamp01((age + 0.03) / 0.18));
+            let land = 1.0 + (1.0 - r) * 0.9 * k;
+            let tilt = c.jitter(30 + j as u32) * 0.07 * k;
+            let alpha = clamp01((age + 0.03) / 0.06);
+            let size = [cell * land, cell * land];
+            let drop = cell * 0.05 * r;
+            self.box_at([center[0] + drop, center[1] + drop], size, tilt, with_alpha(shadow, alpha * 0.6), cell * 0.06);
+            self.box_at(center, size, tilt, with_alpha(tile, alpha), cell * 0.06);
+            if let Some(shape) = self.word_shape(text, face, word) {
+                let s = (cell * 0.62 / m.cap).min(cell * 0.74 / shape.width().max(1.0)) * land;
+                self.put_centered(&shape, center, s, tilt, 0.0, Ink::new(letter, alpha));
+            }
+            // A ring knocked out from the tile as it lands.
+            if (0.0..0.3).contains(&age) {
+                let p = age / 0.3;
+                let stroke = (cell * 0.03 * (1.0 - p)).max(1.0);
+                self.ring(center, cell * (0.55 + 0.35 * p), stroke, with_alpha(tile, (1.0 - p) * 0.8));
+            }
+        }
+        if chant && groups.len() > 1 {
+            let d = (c.u * 0.012).max(3.0);
+            let step = d * 2.6;
+            let row = y + cell * 0.5 + c.u * 0.06;
+            let here = groups.iter().position(|&g| g == group).unwrap_or(0);
+            for (gi, _) in groups.iter().enumerate() {
+                let x = c.w * 0.5 + (gi as f32 - (groups.len() - 1) as f32 * 0.5) * step;
+                let color = if gi == here {
+                    with_alpha(tile, 1.0)
+                } else if gi < here {
+                    with_alpha(c.text(), 0.55)
+                } else {
+                    with_alpha(c.text(), 0.18)
+                };
+                self.box_at([x, row], [d, d], 0.0, color, d * 0.5);
+            }
+        }
+        let tag = match spelled.as_str() {
+            "GREY" => Some("59"),
+            _ => None,
+        };
+        if let (Some(tag), Some(&last)) = (tag, letters.last()) {
+            let age = c.age(&words[last]) - 0.12;
+            let label = c.film.faces.label;
+            if age > 0.0 {
+                if let Some(shape) = self.shape(text, label, tag) {
+                    let lm = self.metrics(text, label);
+                    let r = ease_out_back(clamp01(age / 0.3));
+                    let s = cell * 0.2 / lm.cap * r;
+                    // Stuck on the last tile's corner, like a number on a jersey.
+                    let at = [c.w * 0.5 + total * 0.5 - cell * 0.08, y - cell * 0.46];
+                    let size = [shape.width() * s + cell * 0.12, lm.cap * s + cell * 0.1];
+                    self.box_at(at, size, 0.12, with_alpha(c.accent(), clamp01(age / 0.1)), cell * 0.03);
+                    let ink = Ink::new(readable(c.stage, c.accent(), &c.pal), clamp01(age / 0.1));
+                    self.put_centered(&shape, at, s, 0.12, 0.0, ink);
+                }
+            }
+        }
+        self.spot = Some(([c.w * 0.86, c.h * 0.17], c.u * 0.13));
+    }
+
+    /// A line over the intro, before the beat comes in: low on the screen, like the subtitles
+    /// of a film's opening, the words lighting as they are sung. The letterbox is an overlay.
+    pub(super) fn subtitle(&mut self, text: &mut TextEngine, c: &Ctx) {
+        let n = c.shot.words.len();
+        if n == 0 {
+            return;
+        }
+        let face = c.shot.face;
+        let Some(b) = self.block(text, c, face, 0..n, [c.w * 0.74, c.h * 0.2], 2, c.u * 0.05, Align::Center) else {
+            return;
+        };
+        let center = [c.w * 0.5, c.h * 0.72];
+        let color = legible(c.pal.ink, c.stage, 7.0);
+        for k in 0..b.flow.words.len() {
+            let Some((at, i)) = b.at(k, center) else { continue };
+            let Some(shape) = b.shapes[i - b.first].clone() else { continue };
+            let word = &c.shot.words[i];
+            let lit = if word.emphasis && c.sung(word) { c.accent() } else { color };
+            let ink = Ink::new(lit, 1.0).glow(mix(c.stage, [0.0; 3], 0.6), 0.55, 0.8);
+            self.lay(c, i, &shape, b.m, at, b.s, ink, Reveal::Ghost(0.22), 0.0, 0.0);
+        }
+        self.spot = Some(([c.w * 0.86, c.h * 0.22], c.u * 0.12));
+    }
+
     /// The line's big word inside a comic burst, the rest around it.
     pub(super) fn burst(&mut self, text: &mut TextEngine, c: &Ctx) {
         let words = &c.shot.words;
@@ -1285,6 +1414,7 @@ mod tests {
                 aside: false,
                 rhyme: 0,
                 icon: false,
+                spelled: 0,
             })
             .collect()
     }
