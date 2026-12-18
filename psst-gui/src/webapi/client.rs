@@ -57,6 +57,8 @@ pub struct WebApi {
     local_track_manager: Mutex<LocalTrackManager>,
     /// The most items loaded for one list; Settings can change it.
     paginated_limit: AtomicUsize,
+    /// Until when Spotify asked this app to stop calling the Web API.
+    cooldown: Mutex<Option<std::time::Instant>>,
     webapi_token: Mutex<Option<WebApiToken>>,
     webapi_client_id: Mutex<Option<String>>,
     // First-party session credentials, used for `api-partner.spotify.com`
@@ -88,6 +90,7 @@ impl WebApi {
             cache: WebApiCache::new(cache_base),
             local_track_manager: Mutex::new(LocalTrackManager::new()),
             paginated_limit: AtomicUsize::new(paginated_limit),
+            cooldown: Mutex::new(None),
             webapi_token: Mutex::new(None),
             webapi_client_id: Mutex::new(None),
             session: Mutex::new(None),
@@ -251,26 +254,44 @@ impl WebApi {
         }
     }
 
-    fn with_retry(f: impl Fn() -> Result<Response<Body>, Error>) -> Result<Response<Body>, Error> {
+    fn with_retry(&self, request: &RequestBuilder) -> Result<Response<Body>, Error> {
         const MAX_RETRIES: u32 = 4;
         // Spotify can ask to wait for hours; don't block a worker that long.
         const MAX_RETRY_AFTER_SECS: u64 = 30;
 
+        // Only the Web API proper counts against the developer app's quota.
+        let quota = !request.partner_auth && request.base_uri == "api.spotify.com";
+        if quota {
+            let until = *self.cooldown.lock();
+            if let Some(left) =
+                until.and_then(|t| t.checked_duration_since(std::time::Instant::now()))
+            {
+                return Err(Error::WebApiError(slow_down(left)));
+            }
+        }
         let mut attempt = 0;
         loop {
-            let response = f()?;
+            let response = self.request(request)?;
             let status = response.status();
-            if status == StatusCode::TOO_MANY_REQUESTS && attempt < MAX_RETRIES {
+            if status == StatusCode::TOO_MANY_REQUESTS {
                 let secs = response
                     .headers()
                     .get("Retry-After")
                     .and_then(|secs| secs.to_str().ok()?.trim().parse::<u64>().ok())
                     .unwrap_or(1 << attempt);
-                if secs <= MAX_RETRY_AFTER_SECS {
+                if secs <= MAX_RETRY_AFTER_SECS && attempt < MAX_RETRIES {
                     log::warn!("rate limited by Spotify, retrying in {secs}s");
                     thread::sleep(Duration::from_secs(secs));
                     attempt += 1;
                     continue;
+                }
+                if quota {
+                    // Asking again early only makes Spotify wait longer, so every call
+                    // holds off until then, up to ten minutes before trying once more.
+                    let wait = Duration::from_secs(secs.clamp(30, 600));
+                    log::warn!("Spotify asked to wait {secs}s; holding Web API calls");
+                    *self.cooldown.lock() = Some(std::time::Instant::now() + wait);
+                    return Err(Error::WebApiError(slow_down(wait)));
                 }
             }
             if !status.is_success() {
@@ -289,6 +310,11 @@ impl WebApi {
         body: Option<serde_json::Value>,
     ) -> Result<Option<serde_json::Value>, Error> {
         let url = format!("https://api.spotify.com/v1/me/player{path}");
+        // While Spotify has asked to wait, don't ask: it only makes the wait longer.
+        let until = *self.cooldown.lock();
+        if until.is_some_and(|t| t > std::time::Instant::now()) {
+            return Err(Error::WebApiStatus(429));
+        }
         let auth = format!("Bearer {}", self.access_token()?);
         let body = body.unwrap_or_else(|| json!({}));
         let response = match method {
@@ -306,6 +332,15 @@ impl WebApi {
         };
         let mut response = response.map_err(|err| Error::WebApiError(err.to_string()))?;
         let status = response.status().as_u16();
+        if status == 429 {
+            let secs = response
+                .headers()
+                .get("Retry-After")
+                .and_then(|secs| secs.to_str().ok()?.trim().parse::<u64>().ok())
+                .unwrap_or(5);
+            let wait = Duration::from_secs(secs.clamp(1, 600));
+            *self.cooldown.lock() = Some(std::time::Instant::now() + wait);
+        }
         if !(200..300).contains(&status) {
             return Err(Error::WebApiStatus(status));
         }
@@ -319,13 +354,13 @@ impl WebApi {
     /// Send a request with an empty JSON object, throw away the response body.
     /// Use for POST/PUT/DELETE requests.
     fn send_empty_json(&self, request: &RequestBuilder) -> Result<(), Error> {
-        Self::with_retry(|| self.request(request)).map(|_| ())
+        self.with_retry(request).map(|_| ())
     }
 
     /// Send a request and return the deserialized JSON body.  Use for GET
     /// requests.
     fn load<T: DeserializeOwned>(&self, request: &RequestBuilder) -> Result<T, Error> {
-        let mut response = Self::with_retry(|| self.request(request))?;
+        let mut response = self.with_retry(request)?;
         response
             .body_mut()
             .read_json()
@@ -345,7 +380,7 @@ impl WebApi {
             let value = serde_json::from_reader(file)?;
             Ok(Cached::new(value, cached_at))
         } else {
-            let response = Self::with_retry(|| self.request(request))?;
+            let response = self.with_retry(request)?;
             let body = {
                 let mut reader = response.into_body().into_reader();
                 let mut body = Vec::new();
@@ -1590,7 +1625,7 @@ impl WebApi {
 
     /// The body of a response, uncached.
     fn load_raw(&self, request: &RequestBuilder) -> Result<Vec<u8>, Error> {
-        let response = Self::with_retry(|| self.request(request))?;
+        let response = self.with_retry(request)?;
         let mut body = Vec::new();
         response.into_body().into_reader().read_to_end(&mut body)?;
         Ok(body)
@@ -2236,7 +2271,7 @@ impl WebApi {
             .set_protocol(protocol)
             .set_base_uri(base_uri);
 
-        let response = Self::with_retry(|| self.request(&request))?;
+        let response = self.with_retry(&request)?;
         let mut body = Vec::new();
         response.into_body().into_reader().read_to_end(&mut body)?;
 
@@ -2276,6 +2311,20 @@ enum Method {
     Put,
     Delete,
     Get,
+}
+
+/// What to say while Spotify has asked the app to wait.
+fn slow_down(wait: Duration) -> String {
+    let minutes = wait.as_secs().div_ceil(60);
+    let when = if minutes <= 1 {
+        "a minute".to_string()
+    } else {
+        format!("{minutes} minutes")
+    };
+    format!(
+        "Spotify asked Psst to slow down. Try again in {when}; the limit belongs to your \
+         developer app and clears on its own."
+    )
 }
 
 // Creating a new URI builder so aid in the creation of uris with extendable queries.
