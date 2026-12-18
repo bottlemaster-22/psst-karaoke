@@ -78,6 +78,9 @@ pub struct SettingsUi {
     clearing: bool,
     storage_filter: String,
     storage_sort: StorageSort,
+    /// Where Soloist was found, and when that was looked up, so the disk is not asked
+    /// on every frame.
+    soloist_found: Option<(std::time::Instant, Option<std::path::PathBuf>)>,
 }
 
 /// The order of the per-song list in Settings → Storage.
@@ -169,7 +172,9 @@ impl SettingsUi {
         if let Some(storage) = &mut self.storage {
             let storage = Arc::make_mut(storage);
             let before: u64 = storage.entries.iter().map(|e| e.size).sum();
-            storage.entries.retain(|e| which.is_some_and(|id| e.id != *id));
+            storage
+                .entries
+                .retain(|e| which.is_some_and(|id| e.id != *id));
             let after: u64 = storage.entries.iter().map(|e| e.size).sum();
             storage.dynamic_total = storage.dynamic_total.saturating_sub(before - after);
         }
@@ -406,10 +411,23 @@ fn playback(app: &mut App, ui: &mut Ui) {
         app.toast("Soloist key saved");
     }
 
-    let found = soloist::wanted(&app.config)
-        .map(|(exe, _)| exe)
-        .or_else(soloist::default_binary)
-        .filter(|p| p.is_file());
+    let fresh = app
+        .settings
+        .soloist_found
+        .as_ref()
+        .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(2));
+    if !fresh || save_key {
+        let found = soloist::wanted(&app.config)
+            .map(|(exe, _)| exe)
+            .or_else(soloist::default_binary)
+            .filter(|p| p.is_file());
+        app.settings.soloist_found = Some((std::time::Instant::now(), found));
+    }
+    let found = app
+        .settings
+        .soloist_found
+        .as_ref()
+        .and_then(|(_, f)| f.clone());
     let detail = match &found {
         Some(path) => format!("Using {}", path.display()),
         None => "Not installed yet. Psst can download it straight from Spotify.".to_string(),
@@ -477,6 +495,7 @@ fn playback(app: &mut App, ui: &mut Ui) {
     if save_path {
         let path = app.settings.soloist_path.trim().to_string();
         app.config.soloist_path = (!path.is_empty()).then_some(path);
+        app.settings.soloist_found = None;
         app.save_now();
         reattach(app);
     }
@@ -666,6 +685,7 @@ fn start_download(app: &mut App) {
             jobs.send(Box::new(move |app: &mut App| match result {
                 Ok(path) => {
                     app.settings.download = Some(Ok(100));
+                    app.settings.soloist_found = None;
                     app.toast(format!("Soloist installed at {}", path.display()));
                     if app.config.soloist_path.is_none() || app.config.uses_soloist() {
                         reattach(app);
@@ -1564,15 +1584,19 @@ fn advanced(app: &mut App, ui: &mut Ui) {
     }
     row(
         ui,
-        "Songs per request",
-        "Larger loads big playlists in fewer requests.",
+        "Longest list",
+        "Playlists and Liked Songs stop loading after this many songs. Fewer opens huge lists faster.",
         |ui| {
-            widgets::segmented(
+            if widgets::segmented(
                 ui,
                 &mut app.config.paginated_limit,
-                &[(500, "500"), (250, "250"), (100, "100")],
+                &[(2000, "2,000"), (5000, "5,000"), (10_000, "10,000")],
                 app.accent,
-            );
+            )
+            .changed()
+            {
+                crate::webapi::WebApi::global().set_list_cap(app.config.paginated_limit);
+            }
         },
     );
     row(

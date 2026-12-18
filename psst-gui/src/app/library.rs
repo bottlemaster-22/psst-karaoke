@@ -107,6 +107,34 @@ pub struct Library {
 }
 
 impl Library {
+    /// Ends every load still waiting, after a job that should have finished one broke.
+    /// Loads that do finish later still land.
+    pub fn unstick(&mut self) {
+        fn fail<T>(load: &mut Load<T>) {
+            if load.is_loading() {
+                *load = Load::Failed("Something went wrong loading this. Try again.".into());
+            }
+        }
+        fail(&mut self.profile);
+        fail(&mut self.playlists);
+        fail(&mut self.albums);
+        fail(&mut self.artists);
+        fail(&mut self.liked);
+        fail(&mut self.top_tracks);
+        self.shelves.iter_mut().for_each(fail);
+        for page in self.playlist_pages.values_mut() {
+            fail(&mut page.info);
+            fail(&mut page.tracks);
+        }
+        self.album_pages.values_mut().for_each(fail);
+        for page in self.artist_pages.values_mut() {
+            fail(&mut page.artist);
+            fail(&mut page.overview);
+            fail(&mut page.albums);
+        }
+        self.searches.values_mut().for_each(fail);
+    }
+
     /// The things every page leans on.
     pub fn load_all(&mut self, jobs: &Jobs) {
         self.load_profile(jobs);

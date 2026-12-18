@@ -34,8 +34,7 @@ impl Jobs {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         pool.execute(move || {
-            let apply = job();
-            if tx.send(apply).is_ok() {
+            if tx.send(guarded(job)).is_ok() {
                 ctx.request_repaint();
             }
         });
@@ -61,12 +60,13 @@ impl Jobs {
     pub fn spawn_thread(&self, name: &str, job: impl FnOnce() -> Apply + Send + 'static) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
-        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
-            let apply = job();
-            if tx.send(apply).is_ok() {
-                ctx.request_repaint();
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                if tx.send(guarded(job)).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
         if let Err(err) = spawned {
             log::error!("cannot start a thread for {name}: {err}");
         }
@@ -85,5 +85,22 @@ impl Jobs {
 
     pub fn ctx(&self) -> &egui::Context {
         &self.ctx
+    }
+}
+
+/// Runs a job, and if it panics, hands back a fix-up instead of nothing, so a page
+/// waiting on it shows an error rather than loading forever.
+fn guarded(job: impl FnOnce() -> Apply) -> Apply {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(apply) => apply,
+        Err(panic) => {
+            let what = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            log::error!("a background job panicked: {what}");
+            Box::new(|app: &mut App| app.job_failed())
+        }
     }
 }

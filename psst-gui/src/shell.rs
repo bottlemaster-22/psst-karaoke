@@ -477,6 +477,7 @@ impl Running {
             };
         }
         if close {
+            textures.clear();
             return true;
         }
 
@@ -487,13 +488,13 @@ impl Running {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                self.apply_textures(&textures, false);
+                self.skip_textures(&mut textures);
                 return false;
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface
                     .configure(&self.gpu.device, &self.surface_config);
-                self.apply_textures(&textures, false);
+                self.skip_textures(&mut textures);
                 self.egui_dirty = true;
                 self.window.request_redraw();
                 return false;
@@ -506,21 +507,21 @@ impl Running {
                     }
                     Err(err) => log::error!("lost the window surface: {err}"),
                 }
-                self.apply_textures(&textures, false);
+                self.skip_textures(&mut textures);
                 self.egui_dirty = true;
                 self.window.request_redraw();
                 return false;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 log::error!("the surface rejected a frame");
-                self.apply_textures(&textures, false);
+                self.skip_textures(&mut textures);
                 return false;
             }
         };
         let view = texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.apply_textures(&textures, true);
+        self.apply_textures(&textures);
 
         // The lyrics draw first, into the whole window; the interface goes on top.
         let staged = self.app.render_stage(
@@ -587,6 +588,7 @@ impl Running {
         self.window.pre_present_notify();
         self.gpu.queue.present(texture);
         self.free_textures(&textures);
+        textures.clear();
         self.last_frame = Some(Instant::now());
         if let Some(perf) = &mut self.perf {
             perf.frame(run_ui, staged, prepared);
@@ -672,7 +674,14 @@ impl Running {
         }
     }
 
-    fn apply_textures(&mut self, textures: &egui::TexturesDelta, _drawn: bool) {
+    /// Keeps the interface's textures up to date through a frame that is not drawn.
+    fn skip_textures(&mut self, textures: &mut egui::TexturesDelta) {
+        self.apply_textures(textures);
+        self.free_textures(textures);
+        textures.clear();
+    }
+
+    fn apply_textures(&mut self, textures: &egui::TexturesDelta) {
         for (id, deltas) in &textures.set {
             for delta in deltas {
                 self.renderer

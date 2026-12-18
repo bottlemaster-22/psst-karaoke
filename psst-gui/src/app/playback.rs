@@ -90,10 +90,12 @@ fn start_engine(
     let mut error = None;
     if config.uses_soloist() {
         match soloist::wanted(config) {
-            Some((exe, key)) => match Soloist::start(exe, key, config, events.clone(), notify.clone()) {
-                Ok(engine) => return (Some(Engine::Soloist(engine)), None),
-                Err(err) => error = Some(err),
-            },
+            Some((exe, key)) => {
+                match Soloist::start(exe, key, config, events.clone(), notify.clone()) {
+                    Ok(engine) => return (Some(Engine::Soloist(engine)), None),
+                    Err(err) => error = Some(err),
+                }
+            }
             None => {
                 error = Some("Soloist needs its API key. Add it in Settings → Playback.".into())
             }

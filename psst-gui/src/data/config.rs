@@ -25,7 +25,10 @@ const CONFIG_FILENAME: &str = "config.json";
 const PROXY_ENV_VAR: &str = "SOCKS_PROXY";
 
 /// The one-time changes made to settings from older builds; see [`Config::migrate`].
-const SETTINGS_REV: u32 = 1;
+const SETTINGS_REV: u32 = 2;
+
+/// The most songs loaded for one playlist or for Liked Songs.
+pub const DEFAULT_LIST_CAP: usize = 10_000;
 
 /// Everything Psst remembers between runs.  Unknown or missing fields fall
 /// back to their defaults, so configs from older builds keep working.
@@ -170,7 +173,7 @@ impl Default for Config {
             lastfm_api_secret: None,
             lastfm_enable: false,
             proxy: None,
-            paginated_limit: 500,
+            paginated_limit: DEFAULT_LIST_CAP,
             window: None,
             maximized: false,
         }
@@ -231,6 +234,11 @@ impl Config {
             // Drawing at a 144 Hz display's full rate cost a lot of GPU for little gain.
             self.fps_cap = FpsCap::Fps60;
         }
+        if self.settings_rev < 2 {
+            // This was shown as "songs per request", but it cut every list short
+            // at that many songs, so long playlists and Liked Songs lost the rest.
+            self.paginated_limit = DEFAULT_LIST_CAP;
+        }
         self.settings_rev = SETTINGS_REV;
     }
 
@@ -240,7 +248,7 @@ impl Config {
         self.seek_step_secs = self.seek_step_secs.clamp(1, 60);
         self.lyrics_offset_ms = self.lyrics_offset_ms.clamp(-5000, 5000);
         self.soloist_cache_mb = self.soloist_cache_mb.clamp(256, 32768);
-        self.paginated_limit = self.paginated_limit.clamp(50, 10_000);
+        self.paginated_limit = self.paginated_limit.clamp(1000, 20_000);
         self.lyrics_hide_controls_secs = self.lyrics_hide_controls_secs.clamp(1, 30);
     }
 
@@ -648,6 +656,7 @@ mod tests {
         assert_eq!(config.fps_cap, FpsCap::Fps60);
         assert_eq!(config.unfocused_fps, Unfocused::Fps30);
         assert_eq!(config.settings_rev, SETTINGS_REV);
+        assert_eq!(config.paginated_limit, DEFAULT_LIST_CAP);
         assert!(config.has_credentials());
         assert_eq!(config.soloist_key_value(), Some("key"));
         assert_eq!(config.webapi_client_id.as_deref(), Some("client"));

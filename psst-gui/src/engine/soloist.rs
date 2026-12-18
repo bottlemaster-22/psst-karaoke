@@ -72,7 +72,10 @@ impl Quality {
 
 enum Ctl {
     Run(Command),
-    Prefs { enumeration: u8, normalize: bool },
+    Prefs {
+        enumeration: u8,
+        normalize: bool,
+    },
     Restart,
     /// Stop Soloist, empty its cache while it is stopped, and start it again.
     ClearCache,

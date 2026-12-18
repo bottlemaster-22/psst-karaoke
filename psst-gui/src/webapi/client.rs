@@ -24,7 +24,10 @@ use psst_core::{
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::json;
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    OnceLock,
+};
 use time::{Date, Month};
 use ureq::{
     http::{Response, StatusCode},
@@ -52,7 +55,8 @@ pub struct WebApi {
     agent: Agent,
     cache: WebApiCache,
     local_track_manager: Mutex<LocalTrackManager>,
-    paginated_limit: usize,
+    /// The most items loaded for one list; Settings can change it.
+    paginated_limit: AtomicUsize,
     webapi_token: Mutex<Option<WebApiToken>>,
     webapi_client_id: Mutex<Option<String>>,
     // First-party session credentials, used for `api-partner.spotify.com`
@@ -83,7 +87,7 @@ impl WebApi {
             agent: agent.build().into(),
             cache: WebApiCache::new(cache_base),
             local_track_manager: Mutex::new(LocalTrackManager::new()),
-            paginated_limit,
+            paginated_limit: AtomicUsize::new(paginated_limit),
             webapi_token: Mutex::new(None),
             webapi_client_id: Mutex::new(None),
             session: Mutex::new(None),
@@ -91,6 +95,15 @@ impl WebApi {
             client_token_provider,
             token_sink: OnceLock::new(),
         }
+    }
+
+    fn list_cap(&self) -> usize {
+        self.paginated_limit.load(Ordering::Relaxed)
+    }
+
+    /// Changes the most items loaded for one list, for loads after this.
+    pub fn set_list_cap(&self, cap: usize) {
+        self.paginated_limit.store(cap, Ordering::Relaxed);
     }
 
     // Similar to how librespot does this https://github.com/librespot-org/librespot/blob/dev/core/src/version.rs
@@ -352,8 +365,8 @@ impl WebApi {
         request: &RequestBuilder,
         mut func: impl FnMut(Page<T>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        // TODO: Some result sets, like very long playlists and saved tracks/albums can
-        // be very big.  Implement virtualized scrolling and lazy-loading of results.
+        // Lists load whole, up to the cap in Settings. Tables only draw the rows
+        // on screen, so long lists stay cheap to show.
         let mut limit = 50;
         let mut offset = 0;
         loop {
@@ -362,16 +375,14 @@ impl WebApi {
                 .query("limit".to_string(), limit.to_string())
                 .query("offset".to_string(), offset.to_string());
             let page: Page<T> = self.load(&req)?;
-
-            let page_total = page.total;
-            let page_offset = page.offset;
-            let page_limit = page.limit;
+            let total = page.total;
+            // Unavailable items are dropped while parsing, so step by the page
+            // size Spotify used rather than by how many items came back.
+            let step = page.limit.clamp(1, 50);
             func(page)?;
-
-            if page_total > offset && offset < self.paginated_limit {
-                limit = page_limit;
-                offset = page_offset + page_limit;
-            } else {
+            offset += step;
+            limit = step;
+            if offset >= total || offset >= self.list_cap() {
                 break Ok(());
             }
         }
@@ -410,7 +421,7 @@ impl WebApi {
                 let page_limit = page.limit;
                 func(page)?;
 
-                if page_total > offset && offset < self.paginated_limit {
+                if page_total > offset && offset < self.list_cap() {
                     limit = page_limit;
                     offset = page_offset + page_limit;
                 } else {
@@ -648,9 +659,7 @@ impl WebApi {
                         DataTypename::Playlist => {
                             playlist.push_back(Playlist {
                                 id: id.into(),
-                                name: Arc::from(
-                                    item.content.data.name.clone().unwrap_or_default(),
-                                ),
+                                name: Arc::from(item.content.data.name.clone().unwrap_or_default()),
                                 images: Some(item.content.data.images.as_ref().map_or_else(
                                     Vector::new,
                                     |images| {
@@ -736,9 +745,7 @@ impl WebApi {
                         }),
                         DataTypename::Album => album.push_back(Arc::new(Album {
                             id: id.into(),
-                            name: Arc::from(
-                                item.content.data.name.clone().unwrap_or_default(),
-                            ),
+                            name: Arc::from(item.content.data.name.clone().unwrap_or_default()),
                             album_type: AlbumType::Album,
                             images: item.content.data.cover_art.as_ref().map_or_else(
                                 Vector::new,
@@ -1460,7 +1467,8 @@ impl WebApi {
         match self.load_raw(&spclient) {
             Ok(bytes) => Ok(bytes),
             Err(first) => {
-                let web = RequestBuilder::new(format!("v1/audio-analysis/{track_id}"), Method::Get, None);
+                let web =
+                    RequestBuilder::new(format!("v1/audio-analysis/{track_id}"), Method::Get, None);
                 self.load_raw(&web).map_err(|second| {
                     Error::WebApiError(format!("client service: {first}; Web API: {second}"))
                 })
@@ -1485,7 +1493,8 @@ impl WebApi {
         match result {
             Ok(found) => Ok(found.data.genres),
             Err(_) => {
-                let found: Cached<Genres> = self.load_cached(&request.partner_auth(), "artist", id)?;
+                let found: Cached<Genres> =
+                    self.load_cached(&request.partner_auth(), "artist", id)?;
                 Ok(found.data.genres)
             }
         }
@@ -1896,7 +1905,7 @@ impl WebApi {
             }
             offset += PAGE;
             if playlist.content.items.is_empty()
-                || offset >= playlist.content.total_count.min(self.paginated_limit)
+                || offset >= playlist.content.total_count.min(self.list_cap())
             {
                 break Ok(tracks);
             }

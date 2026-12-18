@@ -87,6 +87,9 @@ struct KeptEntry {
 pub struct Dynamic {
     dir: PathBuf,
     index: Index,
+    /// The songs with a current film, so asking costs no allocation; kept in step
+    /// with `index` by `changed`.
+    ready: HashSet<TrackId>,
     queue: VecDeque<Arc<Track>>,
     queued: HashSet<TrackId>,
     busy: bool,
@@ -103,6 +106,7 @@ impl Dynamic {
         let mut dynamic = Self {
             dir,
             index,
+            ready: HashSet::new(),
             queue: VecDeque::new(),
             queued: HashSet::new(),
             busy: false,
@@ -110,7 +114,24 @@ impl Dynamic {
             cancelled: false,
         };
         dynamic.reconcile();
+        dynamic.rebuild_ready();
         dynamic
+    }
+
+    fn rebuild_ready(&mut self) {
+        self.ready = self
+            .index
+            .tracks
+            .iter()
+            .filter(|(_, r)| r.film && r.version == kinetic::FILM_VERSION)
+            .filter_map(|(key, _)| TrackId::try_from(key.clone()).ok())
+            .collect();
+    }
+
+    /// Saves the index after a change, and brings `ready` up to date.
+    fn changed(&mut self) {
+        self.rebuild_ready();
+        self.save();
     }
 
     /// Drops index entries whose folders were deleted by hand.
@@ -148,10 +169,7 @@ impl Dynamic {
     /// A film made by this version of the director is saved for the song. Films from an
     /// older one count as missing, so they are made again.
     pub fn has(&self, id: &TrackId) -> bool {
-        self.index
-            .tracks
-            .get(&id.0.to_base62())
-            .is_some_and(|r| r.film && r.version == kinetic::FILM_VERSION)
+        self.ready.contains(id)
     }
 
     /// A film was made for the song by an older version of the director: it is made again
@@ -203,7 +221,7 @@ impl Dynamic {
     pub fn set_offset(&mut self, id: &TrackId, offset_ms: i32) {
         let record = self.index.tracks.entry(id.0.to_base62()).or_default();
         record.offset_ms = offset_ms.clamp(-10_000, 10_000);
-        self.save();
+        self.changed();
     }
 
     pub fn entries(&self) -> Vec<Entry> {
@@ -256,20 +274,24 @@ impl Dynamic {
                 self.index.tracks.remove(&key);
             }
         }
-        self.save();
+        self.changed();
     }
 
     /// Forgets every film at once; their folders are deleted on a thread of their own.
     pub fn clear_all(&mut self, jobs: &Jobs) {
-        let mut folders: Vec<PathBuf> =
-            self.index.tracks.keys().map(|key| self.dir.join(key)).collect();
+        let mut folders: Vec<PathBuf> = self
+            .index
+            .tracks
+            .keys()
+            .map(|key| self.dir.join(key))
+            .collect();
         folders.push(self.dir.join(ARTISTS));
         delete_later(folders, jobs);
         self.index.tracks.retain(|_, r| r.offset_ms != 0);
         for record in self.index.tracks.values_mut() {
             record.film = false;
         }
-        self.save();
+        self.changed();
     }
 
     pub fn cancel(&mut self) {
@@ -335,7 +357,7 @@ impl Dynamic {
                 let key = track.id.0.to_base62();
                 record.offset_ms = self.index.tracks.get(&key).map_or(0, |r| r.offset_ms);
                 self.index.tracks.insert(key, record);
-                self.save();
+                self.changed();
             }
             Err(err) => log::warn!("dynamic lyrics for {} failed: {err}", track.name),
         }
@@ -374,7 +396,10 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
             Err(err) => log::info!("dynamic lyrics: no genres for {}: {err}", artist.name),
         }
         let wanted = if n == 0 { 4 } else { 1 };
-        for (k, kept) in artist_pictures(dir, &api, &artist.id, wanted).into_iter().enumerate() {
+        for (k, kept) in artist_pictures(dir, &api, &artist.id, wanted)
+            .into_iter()
+            .enumerate()
+        {
             pictures.push(kinetic::PictureInput {
                 kind: if n == 0 && k > 0 {
                     kinetic::PictureKind::Gallery
@@ -391,7 +416,10 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
     let analysis = match api.get_audio_analysis(&id) {
         Ok(bytes) => kinetic::music::Analysis::from_json(&bytes),
         Err(err) => {
-            log::info!("dynamic lyrics: no audio analysis for {}: {err}", track.name);
+            log::info!(
+                "dynamic lyrics: no audio analysis for {}: {err}",
+                track.name
+            );
             None
         }
     };
@@ -466,7 +494,8 @@ fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> 
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    kept.photos.retain(|p| safe_path(dir, &p.file).is_some_and(|path| path.is_file()));
+    kept.photos
+        .retain(|p| safe_path(dir, &p.file).is_some_and(|path| path.is_file()));
     // Each fetch keeps up to four, so what was fetched in the last month is all there is.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -493,8 +522,12 @@ fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> 
         if photos.len() >= wanted.max(4) {
             break;
         }
-        let Ok(bytes) = api.get_image_bytes(url) else { continue };
-        let Some(photo) = psst_lyrics::keep_photo(&bytes) else { continue };
+        let Ok(bytes) = api.get_image_bytes(url) else {
+            continue;
+        };
+        let Some(photo) = psst_lyrics::keep_photo(&bytes) else {
+            continue;
+        };
         let name = format!("{k}.jpg");
         if fs::write(folder.join(&name), &photo.jpeg).is_err() {
             continue;

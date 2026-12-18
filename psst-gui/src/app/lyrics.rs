@@ -71,6 +71,13 @@ pub struct Lyrics {
 }
 
 impl Lyrics {
+    /// Stops waiting for a film whose job broke.
+    pub fn unstick(&mut self) {
+        if matches!(self.film, FilmState::Loading) {
+            self.film = FilmState::None;
+        }
+    }
+
     pub fn new(config: &Config) -> Self {
         let mut lyrics = Self {
             view: None,

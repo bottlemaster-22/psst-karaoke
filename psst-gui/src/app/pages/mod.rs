@@ -280,15 +280,24 @@ pub fn grid(app: &mut App, ui: &mut Ui, cards: &[Card], min_width: f32) -> Vec<R
     rects
 }
 
-/// A titled row of cards that scrolls sideways.
+/// A titled row of cards that pages sideways. Cards are sized so a whole
+/// number of them fill the row, and paging moves by whole pages, so no card
+/// is ever cut off at the right edge.
 pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card]) {
     if cards.is_empty() {
         return;
     }
-    let card_w = 168.0;
     let gap = 20.0;
+    let width = ui.available_width();
+    let columns = ((width + gap) / (156.0 + gap)).floor().clamp(1.0, 10.0);
+    let card_w = ((width - gap * (columns - 1.0)) / columns).min(230.0);
+    let pitch = card_w + gap;
     let id = Id::unique(("shelf", key));
-    let step_id = id.with("step");
+    let seen_id = id.with("seen");
+    // Where the row was last frame: (offset, furthest offset).
+    let (offset, furthest): (f32, f32) = ui.data(|d| d.get_temp(seen_id)).unwrap_or((0.0, 0.0));
+    let overflows = cards.len() as f32 > columns;
+    let mut target = None;
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
@@ -296,26 +305,27 @@ pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card])
                 .font(theme::display(21.0))
                 .color(theme::TEXT),
         );
+        if !overflows {
+            return;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let page = (ui.available_width() * 0.8).max(card_w + gap);
-            if widgets::icon_button(ui, Icon::ChevronRight, 28.0, "").clicked() {
-                ui.data_mut(|d| d.insert_temp(step_id, page));
+            let page = columns * pitch;
+            if pager_button(ui, Icon::ChevronRight, offset < furthest - 1.0) {
+                target = Some(snap(offset + page, pitch).min(furthest));
             }
-            let back = widgets::icon_button(ui, Icon::Back, 28.0, "");
-            if back.clicked() {
-                ui.data_mut(|d| d.insert_temp(step_id, -page));
+            if pager_button(ui, Icon::Back, offset > 1.0) {
+                target = Some(snap(offset - page, pitch).max(0.0));
             }
         });
     });
     ui.add_space(12.0);
-    let step: Option<f32> = ui.data_mut(|d| d.remove_temp(step_id));
-    egui::ScrollArea::horizontal()
+    let out = egui::ScrollArea::horizontal()
         .id_salt(id)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
-            if let Some(step) = step {
-                ui.scroll_with_delta(vec2(-step, 0.0));
+            if let Some(target) = target {
+                ui.scroll_with_delta(vec2(offset - target, 0.0));
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -326,7 +336,36 @@ pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card])
                 }
             });
         });
+    let seen = (
+        out.state.clamped_offset().x,
+        (out.content_size.x - out.inner_rect.width()).max(0.0),
+    );
+    if seen != (offset, furthest) {
+        ui.data_mut(|d| d.insert_temp(seen_id, seen));
+        // The arrows were drawn from last frame's numbers.
+        ui.ctx().request_repaint();
+    }
     ui.add_space(26.0);
+}
+
+/// The nearest card edge to an offset.
+fn snap(offset: f32, pitch: f32) -> f32 {
+    ((offset / pitch).round() * pitch).max(0.0)
+}
+
+fn pager_button(ui: &mut Ui, icon: Icon, enabled: bool) -> bool {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), sense);
+    widgets::paint_icon_button(ui, rect, &response, icon, None, enabled);
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    } else {
+        false
+    }
 }
 
 fn card_menu(app: &mut App, response: &Response, card: &Card) {

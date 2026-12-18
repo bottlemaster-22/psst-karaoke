@@ -60,8 +60,14 @@ pub enum LibraryTab {
 pub struct Toast {
     pub text: String,
     pub error: bool,
+    pub born: Instant,
     pub until: Instant,
+    /// Dismissed with a click: fading out, and no longer held by the pointer.
+    pub closing: bool,
 }
+
+/// How long a toast takes to fade out at the end of its time.
+pub const TOAST_FADE: Duration = Duration::from_millis(240);
 
 pub struct App {
     /// The last second of drawing, measured while Settings asks to show it.
@@ -322,7 +328,8 @@ impl App {
     /// When the app needs to look at something again without input.
     pub fn next_tick(&self) -> Option<Instant> {
         let mut at = self.save_at;
-        if let Some(t) = self.toasts.iter().map(|t| t.until).min() {
+        // A toast starts fading out a little before it goes.
+        if let Some(t) = self.toasts.iter().map(|t| t.until - TOAST_FADE).min() {
             at = Some(at.map_or(t, |a: Instant| a.min(t)));
         }
         at
@@ -419,6 +426,13 @@ impl App {
         });
     }
 
+    /// A background job panicked; nothing it would have finished will arrive.
+    pub fn job_failed(&mut self) {
+        self.lib.unstick();
+        self.lyrics.unstick();
+        self.toast_error("Something went wrong in the background. Try that again.");
+    }
+
     pub fn toast(&mut self, text: impl Into<String>) {
         self.push_toast(text.into(), false);
     }
@@ -428,12 +442,21 @@ impl App {
     }
 
     fn push_toast(&mut self, text: String, error: bool) {
+        let now = Instant::now();
+        // The same message again only renews the one on screen.
+        let born = self
+            .toasts
+            .iter()
+            .find(|t| t.text == text)
+            .map_or(now, |t| t.born);
         self.toasts.retain(|t| t.text != text);
         let secs = if error { 7 } else { 3 };
         self.toasts.push(Toast {
             text,
             error,
-            until: Instant::now() + Duration::from_secs(secs),
+            born,
+            until: now + Duration::from_secs(secs),
+            closing: false,
         });
         if self.toasts.len() > 3 {
             self.toasts.remove(0);

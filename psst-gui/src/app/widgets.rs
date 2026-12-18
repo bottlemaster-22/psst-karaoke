@@ -506,47 +506,117 @@ pub fn frame_cost(app: &App, ui: &Ui) {
     }
 }
 
+/// Short notes over the bottom of the window. They slide in, stay while the
+/// pointer is on them, fade out at the end of their time, and go on a click.
 pub fn toasts(app: &mut App, ui: &mut Ui) {
     if app.toasts.is_empty() {
         return;
     }
-    let screen = ui.ctx().content_rect();
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Tooltip,
-        Id::unique("toasts"),
-    ));
-    let mut y = screen.bottom() - theme::PLAYER_BAR - 16.0;
-    for toast in app.toasts.iter().rev() {
-        let font = theme::medium(13.0);
-        let max = (screen.width() - 120.0).clamp(200.0, 560.0);
-        let galley = painter.layout(toast.text.clone(), font, theme::TEXT, max);
-        let size = galley.size() + vec2(36.0, 22.0);
-        let rect = Rect::from_min_size(pos2(screen.center().x - size.x * 0.5, y - size.y), size);
-        painter.rect(
-            rect,
-            CornerRadius::same(10),
-            if toast.error {
-                Color32::from_rgb(0x3A, 0x16, 0x16)
-            } else {
-                theme::SURFACE_TOP
-            },
-            Stroke::new(
-                1.0,
-                if toast.error {
-                    theme::DANGER.gamma_multiply(0.6)
-                } else {
-                    theme::BORDER
-                },
-            ),
-            StrokeKind::Inside,
-        );
-        painter.galley(rect.min + vec2(18.0, 11.0), galley, theme::TEXT);
-        y = rect.top() - 8.0;
+    let now = std::time::Instant::now();
+    let fade = super::TOAST_FADE.as_secs_f32();
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let mut bottom = screen.bottom() - 18.0;
+    if app.signed_in && app.lyrics.view.is_none() {
+        bottom -= theme::PLAYER_BAR;
     }
-    let soonest = app.toasts.iter().map(|t| t.until).min();
-    if let Some(at) = soonest {
-        ui.ctx()
-            .request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+    let mut animating = false;
+    let mut closed = None;
+    let mut held = Vec::new();
+    for (i, toast) in app.toasts.iter().enumerate().rev() {
+        let age = now.saturating_duration_since(toast.born).as_secs_f32();
+        let left = toast.until.saturating_duration_since(now).as_secs_f32();
+        let shown = (age / 0.2).min(left / fade).clamp(0.0, 1.0);
+        animating |= shown < 1.0;
+        let ease = 1.0 - (1.0 - shown).powi(3);
+        let max = (screen.width() - 160.0).clamp(200.0, 520.0);
+        let galley = ui
+            .painter()
+            .layout(toast.text.clone(), theme::medium(13.0), theme::TEXT, max);
+        let mark = 18.0;
+        let size = vec2(
+            galley.size().x + mark + 12.0 + 32.0,
+            galley.size().y.max(mark) + 22.0,
+        );
+        let top = bottom - size.y + (1.0 - ease) * 12.0;
+        let at = pos2((screen.center().x - size.x * 0.5).round(), top.round());
+        let response = egui::Area::new(Id::unique(("toast", &toast.text)))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(at)
+            .show(&ctx, |ui| {
+                ui.multiply_opacity(ease);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let painter = ui.painter();
+                painter.add(
+                    egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(110),
+                    }
+                    .as_shape(rect, CornerRadius::same(12)),
+                );
+                let (fill, edge, tint) = if toast.error {
+                    (
+                        Color32::from_rgb(0x34, 0x15, 0x17),
+                        theme::DANGER.gamma_multiply(0.55),
+                        theme::DANGER,
+                    )
+                } else {
+                    (theme::SURFACE_TOP, theme::BORDER, app.accent)
+                };
+                painter.rect(
+                    rect,
+                    CornerRadius::same(12),
+                    fill,
+                    Stroke::new(1.0, edge),
+                    StrokeKind::Inside,
+                );
+                let mark_rect = Rect::from_center_size(
+                    pos2(rect.left() + 16.0 + mark * 0.5, rect.center().y),
+                    Vec2::splat(mark),
+                );
+                painter.circle_filled(mark_rect.center(), mark * 0.5, tint.gamma_multiply(0.22));
+                if toast.error {
+                    painter.text(
+                        mark_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "!",
+                        theme::semibold(12.5),
+                        tint,
+                    );
+                } else {
+                    icons::paint(painter, mark_rect.shrink(4.0), Icon::Check, tint);
+                }
+                let text_at = pos2(
+                    mark_rect.right() + 12.0,
+                    rect.center().y - galley.size().y * 0.5,
+                );
+                painter.galley(text_at, galley, theme::TEXT);
+                response
+            })
+            .inner;
+        if response.clicked() {
+            closed = Some(i);
+        } else if response.hovered() && !toast.closing {
+            held.push(i);
+        }
+        bottom = top - 8.0;
+    }
+    for i in held {
+        let toast = &mut app.toasts[i];
+        toast.until = toast
+            .until
+            .max(now + super::TOAST_FADE + std::time::Duration::from_millis(1200));
+    }
+    if let Some(i) = closed {
+        // Let it fade from where it is rather than vanish.
+        let toast = &mut app.toasts[i];
+        toast.closing = true;
+        toast.until = toast.until.min(now + super::TOAST_FADE);
+    }
+    if animating || closed.is_some() {
+        ctx.request_repaint();
     }
 }
 
