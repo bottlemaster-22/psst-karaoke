@@ -72,7 +72,7 @@ pub fn page(app: &mut App, ui: &mut Ui, tab: LibraryTab) {
             Load::Ready(list) => {
                 let mut items: Vec<_> = list.iter().filter(|p| matches(&p.name)).cloned().collect();
                 if sort == Sort::Name {
-                    items.sort_by_key(|p| p.name.to_lowercase());
+                    items.sort_by_cached_key(|p| p.name.to_lowercase());
                 }
                 let cards: Vec<Card> = items
                     .iter()
@@ -111,7 +111,7 @@ pub fn page(app: &mut App, ui: &mut Ui, tab: LibraryTab) {
                     .cloned()
                     .collect();
                 if sort == Sort::Name {
-                    items.sort_by_key(|a| a.name.to_lowercase());
+                    items.sort_by_cached_key(|a| a.name.to_lowercase());
                 }
                 let cards: Vec<Card> = items
                     .iter()
@@ -150,7 +150,7 @@ pub fn page(app: &mut App, ui: &mut Ui, tab: LibraryTab) {
             Load::Ready(list) => {
                 let mut items: Vec<_> = list.iter().filter(|a| matches(&a.name)).cloned().collect();
                 if sort == Sort::Name {
-                    items.sort_by_key(|a| a.name.to_lowercase());
+                    items.sort_by_cached_key(|a| a.name.to_lowercase());
                 }
                 let cards: Vec<Card> = items
                     .iter()

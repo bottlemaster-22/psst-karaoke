@@ -1358,12 +1358,9 @@ fn storage(app: &mut App, ui: &mut Ui) {
     match app.settings.storage_sort {
         StorageSort::Largest => shown.sort_by_key(|e| std::cmp::Reverse(e.size)),
         StorageSort::Newest => shown.sort_by_key(|e| std::cmp::Reverse(e.processed)),
-        StorageSort::Name => shown.sort_by(|a, b| {
-            a.title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase())
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-        }),
+        StorageSort::Name => {
+            shown.sort_by_cached_key(|e| (e.title.to_lowercase(), e.artist.to_lowercase()))
+        }
     }
     let mut delete: Option<TrackId> = None;
     for entry in shown {

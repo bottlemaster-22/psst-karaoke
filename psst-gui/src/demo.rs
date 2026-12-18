@@ -333,7 +333,13 @@ pub fn fill(app: &mut App) {
     lib.albums = Load::Ready(Arc::new(w.albums.iter().take(6).cloned().collect()));
     lib.saved_albums = w.albums.iter().take(6).map(|a| a.id.clone()).collect();
     lib.artists = Load::Ready(Arc::new(w.artists.clone()));
-    let liked: Vec<Arc<Track>> = w.tracks.iter().step_by(2).cloned().collect();
+    let mut liked: Vec<Arc<Track>> = w.tracks.iter().step_by(2).cloned().collect();
+    // PSST_DEMO_BIG=1 makes Liked Songs ten thousand long, to check long lists stay quick.
+    if std::env::var_os("PSST_DEMO_BIG").is_some() {
+        liked = (0..10_000)
+            .map(|i| w.tracks[i % w.tracks.len()].clone())
+            .collect();
+    }
     lib.liked_ids = liked.iter().map(|t| t.id).collect::<HashSet<_>>();
     lib.liked = Load::Ready(Arc::new(liked));
     lib.top_tracks = Load::Ready(Arc::new(
