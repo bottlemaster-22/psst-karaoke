@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use super::music::Music;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 6;
+pub const FILM_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -29,6 +29,12 @@ pub struct Film {
     pub shots: Vec<Shot>,
     /// Pictures beside the cover. Picture 0 is always the cover; these follow it.
     pub pictures: Vec<Picture>,
+    /// The film's colours: a flat stage, its ink and two accents.
+    #[serde(default)]
+    pub scheme: Scheme,
+    /// The film's type: one face for the words that matter, one for the rest, one for asides.
+    #[serde(default)]
+    pub typo: Typo,
 }
 
 impl Film {
@@ -606,6 +612,9 @@ pub struct Shot {
     /// among them, each as it is sung.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adlibs: Vec<Word>,
+    /// How the page is set.
+    #[serde(default)]
+    pub page: PagePlan,
 }
 
 impl Shot {
@@ -784,4 +793,126 @@ pub enum Enter {
 
 fn is_zero(n: &u8) -> bool {
     *n == 0
+}
+
+/// The colours of a film: a flat stage, the ink on it and two accents, all from one designed
+/// set, picked to sit with the cover.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scheme {
+    pub bg: [f32; 3],
+    pub ink: [f32; 3],
+    pub accent: [f32; 3],
+    pub accent2: [f32; 3],
+}
+
+impl Default for Scheme {
+    fn default() -> Self {
+        Self {
+            bg: [0.02, 0.02, 0.02],
+            ink: [0.95, 0.95, 0.95],
+            accent: [1.0, 0.84, 0.0],
+            accent2: [0.9, 0.2, 0.18],
+        }
+    }
+}
+
+impl Scheme {
+    pub fn get(&self, swatch: Swatch) -> [f32; 3] {
+        match swatch {
+            Swatch::Bg => self.bg,
+            Swatch::Ink => self.ink,
+            Swatch::Accent => self.accent,
+            Swatch::Accent2 => self.accent2,
+        }
+    }
+
+    /// Whether the stage is dark.
+    pub fn dark(&self) -> bool {
+        luma(self.bg) < 0.4
+    }
+}
+
+/// One of a scheme's four colours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Swatch {
+    #[default]
+    Bg,
+    Ink,
+    Accent,
+    Accent2,
+}
+
+impl Swatch {
+    pub const ALL: [Swatch; 4] = [Swatch::Bg, Swatch::Ink, Swatch::Accent, Swatch::Accent2];
+}
+
+/// The type of a film.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Typo {
+    /// The words that matter, set big.
+    pub big: Face,
+    /// Small words, chips and captions.
+    pub small: Face,
+    /// Asides and the odd word set apart.
+    pub flair: Face,
+    /// Words glow on the stage.
+    pub glow: bool,
+}
+
+impl Default for Typo {
+    fn default() -> Self {
+        Self {
+            big: Face::Anton,
+            small: Face::Inter,
+            flair: Face::Caveat,
+            glow: false,
+        }
+    }
+}
+
+/// How a page sets its words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Page {
+    /// A poster: rows of words, each as wide as the block, the words that matter huge and
+    /// the small ones tucked beside them. Builds as it is sung.
+    #[default]
+    Stack,
+    /// The song's name.
+    Title,
+    /// One word at a time, filling the frame.
+    Punch,
+    /// One word under the other, small and wide, down the middle.
+    Column,
+    /// The line over a wall of its strongest word.
+    Wall,
+    /// The strongest word huge with its copies stacked behind it, the rest small.
+    Extrude,
+    /// Big words, with the small ones on labels.
+    Chips,
+    /// A small line in the middle, word by word.
+    Quiet,
+    /// The line round and round on turning rings, its strongest word in the middle.
+    Ring,
+    /// Messages, one bubble per line.
+    Bubbles,
+    /// No words: shapes on the beat.
+    Break,
+    /// After the last line.
+    Outro,
+}
+
+/// How one shot is set: chosen once per film by the art direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PagePlan {
+    pub page: Page,
+    /// The page's stage colour.
+    pub ground: Swatch,
+    /// A flash on the cut into the page.
+    pub flash: bool,
+    /// The block hangs from the left rather than the middle.
+    pub left: bool,
+    /// The stage changes colour with each word.
+    pub strobe: bool,
+    /// The word the page is built on, for walls, rings and extrusions.
+    pub key: u8,
 }

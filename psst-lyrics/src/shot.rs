@@ -649,7 +649,11 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         if line.chars().count() > 48 {
             line = line.chars().take(47).collect::<String>() + "…";
         }
-        format!("{:?}/{:?}/{:?} “{line}”", s.layout, back, s.face)
+        if film.version >= 7 {
+            format!("{:?} on {:?}{} “{line}”", s.page.page, s.page.ground, if s.page.flash { " flash" } else { "" })
+        } else {
+            format!("{:?}/{:?}/{:?} “{line}”", s.layout, back, s.face)
+        }
     };
     let times: Vec<(f64, String)> = if shot.at.is_empty() {
         film.shots
@@ -764,6 +768,30 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
             t = start;
         }
     }
+    // Playing the song through at 60 frames a second on a 60 Hz screen: the frames the pacing
+    // draws, and how many of them run at the cap.
+    let (mut drawn, mut fast_frames) = (0usize, 0usize);
+    let mut t = 0.0f32;
+    let end32 = end as f32;
+    while t < end32 {
+        player.sync(t as f64, false);
+        let built = player.build_frame();
+        let _ = built;
+        drawn += 1;
+        let pace = player.pace();
+        if t < pace.fast_until {
+            fast_frames += 1;
+        }
+        let drift = (pace.drift > 0.0).then(|| (60.0 / pace.drift).round().max(1.0) / 60.0);
+        t = kinetic::next_due(pace, t, t, 1.0 / 60.0, drift);
+    }
+    let paced = format!(
+        "paced playback: {drawn} frames over {end:.0} s = {:.1} a second ({:.0}% of them at the cap), \
+         against {:.0} unpaced",
+        drawn as f64 / end,
+        fast_frames as f64 * 100.0 / drawn.max(1) as f64,
+        end * 60.0
+    );
     let summary = |samples: &mut Vec<f64>| {
         samples.sort_by(f64::total_cmp);
         let mean = samples.iter().sum::<f64>() / samples.len() as f64;
@@ -794,7 +822,8 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
          pixels shaded: {:.1}× the screen on average, {:.1}× at most\n  \
          by paint: {}\n  \
          building the frame (layout, effects, quads): {}\n  \
-         whole frame with upload and submit: {}",
+         whole frame with upload and submit: {}\n  \
+         {paced}",
         warm.as_secs_f64() * 1e3,
         cover / frames as f64,
         cover_max,

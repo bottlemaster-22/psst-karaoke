@@ -1,6 +1,7 @@
 //! Dynamic Lyrics: a film planned once per song by the [`director`] and played back on the GPU,
 //! frame by frame from the song time, inside Psst's own window.
 
+pub mod art;
 mod compose;
 pub mod director;
 pub mod film;
@@ -14,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use compose::{current_shot, Options};
+pub use compose::{current_shot, Options, Pace};
 pub use director::{direct, FilmInput, PictureInput};
 pub use film::*;
 
@@ -37,6 +38,8 @@ pub struct Kinetic {
     width: u32,
     height: u32,
     last_render: Option<Instant>,
+    /// The song time of the frame last drawn.
+    last_t: f32,
     /// A seek we asked for: reports from before it landed are ignored for a moment.
     pending_seek: Option<(f64, Instant)>,
     /// Something changed that a paused frame should show.
@@ -69,6 +72,7 @@ impl Kinetic {
             width: width.max(1),
             height: height.max(1),
             last_render: None,
+            last_t: 0.0,
             pending_seek: None,
             dirty: true,
         }
@@ -254,6 +258,7 @@ impl Kinetic {
         self.dirty = false;
         let size = [self.width as f32, self.height as f32];
         let t = self.clock.now() as f32;
+        self.last_t = t;
         let Some(film) = self.film.clone() else {
             self.composer.instances.clear();
             self.composer.runs.clear();
@@ -294,8 +299,10 @@ impl Kinetic {
         );
     }
 
-    /// When the next frame is due: at the frame cap while playing, otherwise only after a
-    /// change. `None` means nothing needs drawing.
+    /// When the next frame is due. While words come on, the beat kicks or a cut lands, at the
+    /// frame cap; while the page only drifts, at the few frames a second it needs; while
+    /// nothing moves, not until
+    /// the next thing does. `None` means nothing needs drawing.
     pub fn next_frame(&self, refresh_hz: f64, cap_hz: f64) -> Option<Instant> {
         let now = Instant::now();
         if self.dirty || self.last_render.is_none() {
@@ -306,8 +313,32 @@ impl Kinetic {
         }
         let cap = cap_hz.min(refresh_hz).max(1.0);
         // A whole number of display refreshes per frame keeps the motion even.
-        let refreshes = (refresh_hz / cap).round().max(1.0);
-        let interval = Duration::from_secs_f64(refreshes / refresh_hz);
-        Some(self.last_render.map_or(now, |last| last + interval))
+        let every = |fps: f64| (refresh_hz / fps.min(cap)).round().max(1.0) / refresh_hz;
+        let t = self.clock.now() as f32;
+        let pace = self.composer.pace;
+        let drift = (pace.drift > 0.0).then(|| every(pace.drift as f64) as f32);
+        let due = next_due(pace, t, self.last_t, every(cap) as f32, drift);
+        let last = self.last_render.unwrap_or(now);
+        let soonest = last + Duration::from_secs_f64(every(cap));
+        Some((now + Duration::from_secs_f32((due - t).clamp(0.0, 30.0))).max(soonest))
     }
+
+    /// How soon the picture last drawn changes.
+    pub fn pace(&self) -> Pace {
+        self.composer.pace
+    }
+}
+
+/// The song time of the frame after one drawn at `last`, for a page that moves as `pace` says,
+/// at `now`: `fast` and `drift` are the gaps between frames at the cap and while drifting.
+pub fn next_due(pace: Pace, now: f32, last: f32, fast: f32, drift: Option<f32>) -> f32 {
+    let soonest = last + fast;
+    if now < pace.fast_until {
+        return soonest;
+    }
+    let mut due = pace.next.min(now + 30.0);
+    if let Some(drift) = drift {
+        due = due.min(last + drift);
+    }
+    due.max(soonest)
 }

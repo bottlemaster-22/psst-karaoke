@@ -8,6 +8,9 @@ mod draw;
 mod layouts;
 mod pages;
 mod scene;
+mod stage;
+
+pub use stage::Pace;
 
 use std::{collections::HashMap, f32::consts::TAU, sync::Arc, time::Instant};
 
@@ -476,6 +479,12 @@ pub struct Composer {
     /// The current shot with its words on the live beat, and what it was made for: the
     /// shot, the beat and the shift.
     retimed: Option<((usize, usize, u32), Shot)>,
+    /// The page laid out for the screen, kept while it plays.
+    laid: Option<stage::Laid>,
+    /// How soon the picture next changes.
+    pub pace: Pace,
+    /// The size of the stage being drawn.
+    stage: [f32; 2],
 }
 
 impl Composer {
@@ -492,6 +501,9 @@ impl Composer {
             live: None,
             music_shift: 0.0,
             retimed: None,
+            laid: None,
+            pace: Pace::default(),
+            stage: [1.0, 1.0],
         }
     }
 
@@ -713,6 +725,10 @@ impl Composer {
         self.ground = None;
         self.scan = None;
         let (w, h) = (size[0].max(1.0), size[1].max(1.0));
+        self.stage = [w, h];
+        if film.version >= 7 {
+            return self.compose_v7(film, text, t, size, options);
+        }
         if film.shots.is_empty() || film.scenes.is_empty() {
             return film.palette.bg;
         }
@@ -1511,6 +1527,7 @@ mod tests {
             back: None,
             picture: 0,
             adlibs: Vec::new(),
+            page: PagePlan::default(),
         };
         let shots = [shot(0.0), shot(2.0), shot(5.0)];
         assert_eq!(current_shot(&shots, -1.0), 0);

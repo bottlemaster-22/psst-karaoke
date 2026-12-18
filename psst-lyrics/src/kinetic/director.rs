@@ -365,10 +365,13 @@ pub fn direct(input: &FilmInput) -> Film {
         scenes: director.scenes,
         shots: director.shots,
         pictures,
+        scheme: Scheme::default(),
+        typo: Typo::default(),
     };
     tidy(&mut film);
     thin_icons(&mut film.shots);
     attach_adlibs(&mut film, &adlib_lines);
+    super::art::dress(&mut film, input.cover, seed);
     film
 }
 
@@ -1766,6 +1769,7 @@ impl Director {
             back: None,
             picture: 0,
             adlibs,
+            page: PagePlan::default(),
         });
     }
 
@@ -1835,6 +1839,7 @@ impl Director {
             back: design.back,
             picture: design.picture,
             adlibs,
+            page: PagePlan::default(),
         });
     }
 
@@ -2024,6 +2029,7 @@ impl Director {
             back: None,
             picture: 0,
             adlibs,
+            page: PagePlan::default(),
         };
         for line in &lines[i..j] {
             self.designs.entry(line.key.clone()).or_insert(Design {
@@ -2103,6 +2109,7 @@ impl Director {
             back: design.back,
             picture: design.picture,
             adlibs,
+            page: PagePlan::default(),
         });
     }
 
@@ -2477,6 +2484,7 @@ impl Director {
             back: None,
             picture: 0,
             adlibs: Vec::new(),
+            page: PagePlan::default(),
         });
     }
 
@@ -2509,6 +2517,7 @@ impl Director {
             back: None,
             picture,
             adlibs: Vec::new(),
+            page: PagePlan::default(),
         });
     }
 
@@ -2548,6 +2557,7 @@ impl Director {
             back: None,
             picture: 0,
             adlibs: Vec::new(),
+            page: PagePlan::default(),
         });
     }
 
@@ -2613,6 +2623,7 @@ impl Director {
                 back: None,
                 picture: 0,
                 adlibs: Vec::new(),
+                page: PagePlan::default(),
             });
             t += span;
             i += 1;

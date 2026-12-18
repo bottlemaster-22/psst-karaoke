@@ -1,0 +1,663 @@
+//! The art direction of a film: its colours, its type, and how each page is set.
+//!
+//! Colours come from a set of designed schemes rather than straight off the cover: a cover's
+//! own colours are often muddy next to each other, while a scheme is a flat stage, an ink that
+//! reads on it and two accents that belong together. The cover picks the scheme: its strongest
+//! hue, how bright it is and how much colour it has, with the film's look deciding whether the
+//! stage is loud, dark, light or soft.
+//!
+//! Pages follow what lyric videos do: most lines are posters that build as they are sung, a
+//! fast run goes a word at a time, a chorus gets walls, rings and extruded words and keeps the
+//! same design each time it comes back, and soft parts stay small.
+
+use std::collections::HashMap;
+
+use super::{
+    director::{hsv, Rng},
+    film::*,
+    lexicon,
+};
+use crate::cover::Cover;
+
+/// How loud a scheme's stage is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    /// One flat, saturated colour.
+    Loud,
+    /// Near black with bright accents.
+    Dark,
+    /// Paper or cream with strong ink.
+    Light,
+    /// Warm or dusky dark with quiet accents.
+    Soft,
+}
+
+struct Designed {
+    family: Family,
+    /// The hue the scheme is built round, in degrees; `None` for one without colour.
+    hue: Option<f32>,
+    bg: u32,
+    ink: u32,
+    accent: u32,
+    accent2: u32,
+}
+
+const fn d(family: Family, hue: Option<f32>, bg: u32, ink: u32, accent: u32, accent2: u32) -> Designed {
+    Designed {
+        family,
+        hue,
+        bg,
+        ink,
+        accent,
+        accent2,
+    }
+}
+
+use Family::*;
+
+/// Every scheme a film can have.
+const SCHEMES: &[Designed] = &[
+    // A flat colour, white words, black for the hard ones.
+    d(Loud, Some(140.0), 0x0B7A33, 0xFFFFFF, 0x0B0B0B, 0xF4F1E6),
+    d(Loud, Some(228.0), 0x1E3FD0, 0xFFD21F, 0xFF3B7F, 0xFFFFFF),
+    d(Loud, Some(4.0), 0xD7261E, 0xFFF4E0, 0x111111, 0xFFD23F),
+    d(Loud, Some(340.0), 0xF2709C, 0x1A0A12, 0xFFFFFF, 0x7A0F3A),
+    d(Loud, Some(20.0), 0xFF5A1F, 0x1A1A1A, 0xFFFFFF, 0xFFE3C4),
+    d(Loud, Some(268.0), 0x6C2BD9, 0xFFFFFF, 0xFFE14D, 0xFF5FA2),
+    d(Loud, Some(50.0), 0xFFD60A, 0x111111, 0xE8282B, 0xFFFFFF),
+    d(Loud, Some(180.0), 0x0B7373, 0xFFFFFF, 0xFFD23F, 0x0B2A2A),
+    d(Loud, Some(245.0), 0x2D2AE0, 0xD7FF3A, 0xFFFFFF, 0xFF4F8B),
+    d(Loud, Some(300.0), 0xB62BC9, 0xFFFFFF, 0x1B0B2E, 0xFFD84D),
+    // Black, white and one or two bright colours.
+    d(Dark, Some(50.0), 0x121212, 0xFFFFFF, 0xFFD400, 0xE5322D),
+    d(Dark, Some(60.0), 0x141313, 0xFFE600, 0xD11F5A, 0xFFFFFF),
+    d(Dark, Some(190.0), 0x07070B, 0xFFFFFF, 0x26E0FF, 0xFF3DCB),
+    d(Dark, None, 0x050505, 0xF2F2F2, 0xFFFFFF, 0x8A8A8A),
+    d(Dark, Some(0.0), 0x0B0606, 0xF4EDE4, 0xD11A1A, 0xFF6A3D),
+    d(Dark, Some(225.0), 0x0C1633, 0xF6E7C1, 0xE9B949, 0x4C7DFF),
+    d(Dark, Some(110.0), 0x0B1F14, 0xE9F5E1, 0x9BE35A, 0xF2C14E),
+    d(Dark, Some(285.0), 0x1A0B2E, 0xFFFFFF, 0xFF4FB2, 0x8C6BFF),
+    d(Dark, Some(330.0), 0x101010, 0xFFFFFF, 0xFF2E88, 0x3DDCFF),
+    // Paper and cream.
+    d(Light, Some(42.0), 0xF6F0E1, 0x2A2A2A, 0xE9A900, 0xB3261E),
+    d(Light, Some(230.0), 0xF7F7F5, 0x151515, 0x3D5AFE, 0xFF6B57),
+    d(Light, Some(325.0), 0xFAF7F8, 0x121212, 0xE0479E, 0x7A2BD9),
+    d(Light, Some(145.0), 0xF3EFE3, 0x1B1B1B, 0x1F8A4C, 0xE4572E),
+    d(Light, Some(5.0), 0xF2EEE6, 0x141414, 0xE02D1B, 0x2A5CFF),
+    d(Light, Some(180.0), 0xF4EFE6, 0x18302E, 0x0E9E9E, 0xFF7A1A),
+    d(Light, Some(350.0), 0xFDF0F3, 0x1E2A55, 0xF0457F, 0xFFB627),
+    d(Light, Some(265.0), 0xEFE9FB, 0x24123F, 0x7C3AED, 0xFF6B9A),
+    d(Light, None, 0xF4F4F2, 0x111111, 0x111111, 0x8C8C8C),
+    // Warm and dusky darks for slow songs.
+    d(Soft, Some(30.0), 0x17110E, 0xF3E6D3, 0xE7A55C, 0xC0583A),
+    d(Soft, Some(220.0), 0x101826, 0xE8ECF5, 0x9DB8FF, 0xF5B6C6),
+    d(Soft, Some(345.0), 0x1D1013, 0xF7E3E6, 0xE58FA3, 0xC9A27A),
+    d(Soft, Some(120.0), 0x0F1712, 0xE7EFE4, 0x9CC5A1, 0xE3B86A),
+    d(Soft, Some(270.0), 0x15111F, 0xEDE7F7, 0xB49CFF, 0xF2B5D4),
+    d(Soft, None, 0x121212, 0xEAE6E1, 0xBDB6AD, 0x7D766E),
+];
+
+fn rgb(hex: u32) -> [f32; 3] {
+    [
+        ((hex >> 16) & 0xFF) as f32 / 255.0,
+        ((hex >> 8) & 0xFF) as f32 / 255.0,
+        (hex & 0xFF) as f32 / 255.0,
+    ]
+}
+
+/// What the cover's colour is like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoverColour {
+    /// Its strongest hue, in degrees.
+    pub hue: f32,
+    /// How much of it is colour at all, 0..1.
+    pub colour: f32,
+    /// How bright it is, 0..1.
+    pub luma: f32,
+}
+
+/// The cover's strongest hue: the most of saturated, bright pixels, over a smoothed wheel.
+pub fn cover_colour(cover: &Cover) -> CoverColour {
+    let image = cover
+        .mips
+        .iter()
+        .find(|m| m.width() <= 64)
+        .unwrap_or(&cover.backdrop);
+    let mut wheel = [0.0f32; 36];
+    let mut total = 0.0f32;
+    let mut count = 0usize;
+    for p in image.pixels() {
+        let c = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
+        let (h, s, v) = hsv(c);
+        count += 1;
+        if s < 0.18 || v < 0.15 {
+            continue;
+        }
+        // Vivid, bright colour counts most; a little hue on grey barely at all.
+        let w = (s - 0.18) * v * v;
+        wheel[((h / 10.0) as usize).min(35)] += w;
+        total += w;
+    }
+    let mut best = (0usize, -1.0f32);
+    for i in 0..36 {
+        let v = wheel[(i + 35) % 36] * 0.5 + wheel[i] + wheel[(i + 1) % 36] * 0.5;
+        if v > best.1 {
+            best = (i, v);
+        }
+    }
+    CoverColour {
+        hue: best.0 as f32 * 10.0 + 5.0,
+        colour: (total / count.max(1) as f32 * 3.0).clamp(0.0, 1.0),
+        luma: cover.luma,
+    }
+}
+
+fn hue_gap(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
+
+/// How a look wants its stage.
+fn family_for(look: Look, energy: f32, cover: Option<CoverColour>) -> Family {
+    let grey = cover.is_some_and(|c| c.colour < 0.06);
+    let bright = cover.is_some_and(|c| c.luma > 0.62);
+    let dark_cover = cover.is_some_and(|c| c.luma < 0.22);
+    match look {
+        Look::Neon | Look::Chrome | Look::Gothic => Dark,
+        Look::Street => {
+            if energy > 0.62 && !dark_cover && !grey {
+                Loud
+            } else {
+                Dark
+            }
+        }
+        Look::Zine | Look::Swiss | Look::Editorial => Light,
+        Look::Dream | Look::Film => {
+            if bright && !grey {
+                Light
+            } else {
+                Soft
+            }
+        }
+        Look::Poster | Look::Cover | Look::Retro => {
+            if grey {
+                if bright {
+                    Light
+                } else {
+                    Dark
+                }
+            } else if dark_cover && energy < 0.55 {
+                Dark
+            } else {
+                Loud
+            }
+        }
+    }
+}
+
+/// The scheme for a film of `look` with `cover`.
+pub fn scheme_for(look: Look, energy: f32, cover: Option<CoverColour>, rng: &mut Rng) -> Scheme {
+    let family = family_for(look, energy, cover);
+    let candidates: Vec<&Designed> = SCHEMES.iter().filter(|s| s.family == family).collect();
+    let pick = match cover {
+        // A cover with colour: the scheme whose hue is nearest, the colourless one for grey.
+        Some(c) => {
+            let grey = c.colour < 0.06;
+            let mut scored: Vec<(f32, &Designed)> = candidates
+                .iter()
+                .map(|s| {
+                    let score = match (s.hue, grey) {
+                        (None, true) => 0.0,
+                        (None, false) => 80.0,
+                        (Some(_), true) => 120.0,
+                        (Some(h), false) => hue_gap(h, c.hue),
+                    };
+                    (score, *s)
+                })
+                .collect();
+            scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Near ties go either way, so two covers of one colour don't always look alike.
+            let near: Vec<&Designed> = scored
+                .iter()
+                .take_while(|(s, _)| *s <= scored[0].0 + 12.0)
+                .map(|(_, d)| *d)
+                .collect();
+            near[rng.below(near.len())]
+        }
+        None => candidates[rng.below(candidates.len())],
+    };
+    Scheme {
+        bg: rgb(pick.bg),
+        ink: rgb(pick.ink),
+        accent: rgb(pick.accent),
+        accent2: rgb(pick.accent2),
+    }
+}
+
+/// The type for a look.
+pub fn typo_for(look: Look, rng: &mut Rng) -> Typo {
+    let pick = |rng: &mut Rng, faces: &[Face]| faces[rng.below(faces.len())];
+    match look {
+        Look::Poster | Look::Cover => Typo {
+            big: pick(rng, &[Face::Anton, Face::Anton, Face::BarlowCondensed]),
+            small: Face::Inter,
+            flair: pick(rng, &[Face::Caveat, Face::PermanentMarker]),
+            glow: false,
+        },
+        Look::Street | Look::Zine => Typo {
+            big: pick(rng, &[Face::Anton, Face::BarlowCondensed]),
+            small: Face::Inter,
+            flair: Face::PermanentMarker,
+            glow: false,
+        },
+        Look::Neon => Typo {
+            big: pick(rng, &[Face::Unbounded, Face::Syne]),
+            small: Face::Inter,
+            flair: Face::Pacifico,
+            glow: true,
+        },
+        Look::Chrome => Typo {
+            big: Face::Unbounded,
+            small: Face::Inter,
+            flair: Face::Pacifico,
+            glow: false,
+        },
+        Look::Gothic => Typo {
+            big: Face::Anton,
+            small: Face::Inter,
+            flair: Face::Pirata,
+            glow: false,
+        },
+        Look::Dream => Typo {
+            big: Face::DmSerif,
+            small: Face::Inter,
+            flair: Face::DmSerifItalic,
+            glow: true,
+        },
+        Look::Film | Look::Editorial => Typo {
+            big: pick(rng, &[Face::DmSerif, Face::YoungSerif]),
+            small: Face::Inter,
+            flair: Face::DmSerifItalic,
+            glow: false,
+        },
+        Look::Retro => Typo {
+            big: Face::Poppins,
+            small: Face::Poppins,
+            flair: Face::Shrikhand,
+            glow: false,
+        },
+        Look::Swiss => Typo {
+            big: Face::ArchivoBlack,
+            small: Face::Inter,
+            flair: Face::SpaceMono,
+            glow: false,
+        },
+    }
+}
+
+/// WCAG contrast of two sRGB colours.
+pub fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let l = |c: [f32; 3]| 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    let (x, y) = (l(a), l(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// The colours that go on a page's stage: words, the words that matter, and a third.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inks {
+    pub ground: [f32; 3],
+    pub ink: [f32; 3],
+    pub pop: [f32; 3],
+    pub pop2: [f32; 3],
+    /// For shapes and copies that need not be read: the scheme's colour that stands out most
+    /// from the stage, readable or not.
+    pub deco: [f32; 3],
+}
+
+/// The inks for `ground` from `scheme`: the scheme's own ink when it reads, the accents for
+/// the loud words when they read well enough, and never a colour on itself.
+pub fn inks(scheme: &Scheme, ground: Swatch) -> Inks {
+    let g = scheme.get(ground);
+    let others: Vec<[f32; 3]> = Swatch::ALL
+        .iter()
+        .filter(|&&s| s != ground)
+        .map(|&s| scheme.get(s))
+        .collect();
+    let best = others
+        .iter()
+        .copied()
+        .max_by(|a, b| contrast(*a, g).total_cmp(&contrast(*b, g)))
+        .unwrap_or([1.0; 3]);
+    let ink = if ground != Swatch::Ink && contrast(scheme.ink, g) >= 4.5 {
+        scheme.ink
+    } else if ground == Swatch::Ink && contrast(scheme.bg, g) >= 4.5 {
+        scheme.bg
+    } else {
+        best
+    };
+    let colourful = |c: [f32; 3]| {
+        let (_, s, v) = hsv(c);
+        s * v
+    };
+    let mut accents: Vec<[f32; 3]> = others
+        .iter()
+        .copied()
+        .filter(|&c| c != ink && contrast(c, g) >= 2.6)
+        .collect();
+    accents.sort_by(|a, b| colourful(*b).total_cmp(&colourful(*a)));
+    let pop = accents.first().copied().unwrap_or(ink);
+    let pop2 = accents.get(1).copied().unwrap_or(ink);
+    let apart = |c: [f32; 3]| (0..3).map(|k| (c[k] - g[k]).powi(2)).sum::<f32>().sqrt();
+    let deco = others
+        .iter()
+        .copied()
+        .filter(|&c| c != ink && apart(c) > 0.3)
+        .max_by(|a, b| (colourful(*a) + apart(*a) * 0.5).total_cmp(&(colourful(*b) + apart(*b) * 0.5)))
+        .unwrap_or(pop);
+    Inks {
+        ground: g,
+        ink,
+        pop,
+        pop2,
+        deco,
+    }
+}
+
+/// The grounds a scheme can put under a page: its stage, and the colours its other colours
+/// read on.
+fn grounds(scheme: &Scheme) -> Vec<Swatch> {
+    Swatch::ALL
+        .iter()
+        .copied()
+        .filter(|&s| {
+            let g = scheme.get(s);
+            let readable = Swatch::ALL
+                .iter()
+                .filter(|&&o| o != s && contrast(scheme.get(o), g) >= 4.5)
+                .count();
+            s == Swatch::Bg || readable >= 1
+        })
+        .collect()
+}
+
+fn normalize(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The word a page is built on: a word that matters, the longest of them.
+fn key_word(words: &[Word]) -> usize {
+    let score = |w: &Word| {
+        let letters = w.text.chars().filter(|c| c.is_alphanumeric()).count() as f32;
+        let mut s = letters.min(9.0);
+        if w.emphasis {
+            s += 6.0;
+        }
+        if lexicon::is_stopword(&w.text) {
+            s -= 8.0;
+        }
+        if w.aside {
+            s -= 10.0;
+        }
+        s
+    };
+    (0..words.len())
+        .max_by(|&a, &b| score(&words[a]).total_cmp(&score(&words[b])).then(b.cmp(&a)))
+        .unwrap_or(0)
+}
+
+/// Sets the film's scheme, type and pages.
+pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64) {
+    let mut rng = Rng::new(seed ^ 0xA27_D1EC7);
+    let energy = if film.music.energy.is_empty() {
+        0.5
+    } else {
+        film.music.energy.iter().map(|&e| e as f32).sum::<f32>() / film.music.energy.len() as f32 / 255.0
+    };
+    let colour = cover.map(cover_colour);
+    film.scheme = scheme_for(film.look, energy, colour, &mut rng);
+    film.typo = typo_for(film.look, &mut rng);
+    plan_pages(film, &mut rng);
+}
+
+/// How quiet the film is overall: slow looks and soft songs keep pages small.
+fn soft(film: &Film) -> bool {
+    matches!(film.look, Look::Dream | Look::Editorial | Look::Film)
+}
+
+fn plan_pages(film: &mut Film, rng: &mut Rng) {
+    let scheme = film.scheme;
+    let alt_grounds: Vec<Swatch> = grounds(&scheme)
+        .into_iter()
+        .filter(|&g| g != Swatch::Bg)
+        .collect();
+    let soft = soft(film);
+    let dark = scheme.dark();
+    let wide = matches!(film.typo.big, Face::Unbounded | Face::Syne);
+    // The ground a chorus flips to: one of the scheme's own colours that words read on.
+    let chorus_ground = if alt_grounds.is_empty() || soft {
+        Swatch::Bg
+    } else {
+        alt_grounds[rng.below(alt_grounds.len())]
+    };
+    let mut kept: HashMap<String, PagePlan> = HashMap::new();
+    let mut last_page = Page::Title;
+    let mut verse_turn = 0usize;
+    let mut chorus_turn = 0usize;
+    let mut last_scene = usize::MAX;
+    let mut left = rng.chance(0.5);
+    let scenes = film.scenes.clone();
+    for i in 0..film.shots.len() {
+        let shot = &film.shots[i];
+        let scene_index = film.scene_at(shot.start + 0.01);
+        let scene = &scenes[scene_index];
+        let new_scene = scene_index != last_scene;
+        last_scene = scene_index;
+        let chorus = shot.chorus || scene.role == Role::Chorus;
+        let n = shot.words.len();
+        let len = (shot.end - shot.start).max(0.2);
+        let sung = shot
+            .words
+            .last()
+            .map_or(len, |w| (w.at + w.hold - shot.words[0].at).max(0.2));
+        let pace = n as f32 / sung;
+        let key = key_word(&shot.words) as u8;
+        let mut plan = PagePlan {
+            key,
+            ..PagePlan::default()
+        };
+        plan.page = match shot.layout {
+            Layout::Title => Page::Title,
+            Layout::Interlude => Page::Break,
+            Layout::Outro => Page::Outro,
+            Layout::Subtitle => Page::Quiet,
+            Layout::Spell => Page::Punch,
+            _ if n == 0 => Page::Break,
+            _ => {
+                let text = normalize(&shot.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
+                if let Some(again) = kept.get(&text) {
+                    // A line that comes back comes back the way it looked.
+                    let mut again = *again;
+                    again.key = key;
+                    again.flash = false;
+                    film.shots[i].page = again;
+                    last_page = again.page;
+                    continue;
+                }
+                let page = choose(Choice {
+                    n,
+                    pace,
+                    energy: shot.energy,
+                    chorus,
+                    soft,
+                    dark,
+                    wide,
+                    turn: if chorus { chorus_turn } else { verse_turn },
+                    last: last_page,
+                    one_big: shot.words.iter().filter(|w| !lexicon::is_stopword(&w.text)).count() <= 2,
+                });
+                if chorus {
+                    chorus_turn += 1;
+                } else {
+                    verse_turn += 1;
+                }
+                if !text.is_empty() {
+                    kept.insert(text, PagePlan { page, key, ..plan });
+                }
+                page
+            }
+        };
+        plan.ground = match plan.page {
+            Page::Break | Page::Title | Page::Outro | Page::Quiet => Swatch::Bg,
+            _ if chorus => chorus_ground,
+            // A line set as a centrepiece gets a stage of its own colour.
+            Page::Extrude | Page::Ring if !soft && !alt_grounds.is_empty() => {
+                alt_grounds[(i + key as usize) % alt_grounds.len()]
+            }
+            _ => Swatch::Bg,
+        };
+        // Loud runs strobe the stage between the scheme's colours, a word at a time.
+        plan.strobe = plan.page == Page::Punch && chorus && shot.energy > 0.7 && !soft && alt_grounds.len() >= 2;
+        // A chorus arrives with a flash, and so does a hard hit after a quiet stretch.
+        plan.flash = !soft && new_scene && chorus && matches!(scene.role, Role::Chorus);
+        // Posters hang from the left now and then, as a run, never every other page.
+        if new_scene {
+            left = rng.chance(if wide { 0.15 } else { 0.45 });
+        }
+        plan.left = left && matches!(plan.page, Page::Stack | Page::Chips | Page::Wall);
+        // The chorus's lines keep this design when they come back.
+        if let Some(text) = film.shots[i]
+            .words
+            .first()
+            .map(|_| normalize(&film.shots[i].words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")))
+        {
+            if let Some(k) = kept.get_mut(&text) {
+                k.ground = plan.ground;
+                k.left = plan.left;
+                k.strobe = plan.strobe;
+            }
+        }
+        film.shots[i].page = plan;
+        last_page = plan.page;
+    }
+}
+
+struct Choice {
+    n: usize,
+    pace: f32,
+    energy: f32,
+    chorus: bool,
+    soft: bool,
+    dark: bool,
+    wide: bool,
+    turn: usize,
+    last: Page,
+    one_big: bool,
+}
+
+fn choose(c: Choice) -> Page {
+    if c.soft {
+        // Slow songs set big and calm: no slams, no walls of words, the odd line small.
+        if c.chorus {
+            return [Page::Stack, Page::Extrude, Page::Stack, Page::Wall][c.turn % 4];
+        }
+        let options: &[Page] = if c.n >= 10 {
+            &[Page::Stack, Page::Quiet, Page::Stack, Page::Column]
+        } else {
+            &[Page::Stack, Page::Stack, Page::Quiet, Page::Stack, Page::Column]
+        };
+        let page = options[c.turn % options.len()];
+        return if page == c.last && page != Page::Stack { Page::Stack } else { page };
+    }
+    // A fast run: a word at a time, or a column down the middle.
+    if c.pace > 3.4 && c.n >= 6 {
+        return if c.dark && (c.wide || c.turn % 2 == 1) {
+            Page::Column
+        } else if c.energy > 0.55 {
+            Page::Punch
+        } else {
+            Page::Chips
+        };
+    }
+    if c.n <= 2 && c.one_big {
+        return if c.energy > 0.45 { Page::Extrude } else { Page::Stack };
+    }
+    let options: &[Page] = if c.chorus {
+        if c.n <= 6 {
+            &[Page::Stack, Page::Wall, Page::Extrude, Page::Stack, Page::Ring]
+        } else {
+            &[Page::Stack, Page::Wall, Page::Stack, Page::Chips]
+        }
+    } else if c.dark && c.wide {
+        &[Page::Column, Page::Stack, Page::Column, Page::Chips]
+    } else if c.n >= 9 {
+        &[Page::Chips, Page::Stack, Page::Bubbles, Page::Stack]
+    } else {
+        &[Page::Stack, Page::Chips, Page::Stack, Page::Bubbles, Page::Stack, Page::Column]
+    };
+    let mut page = options[c.turn % options.len()];
+    // The same special page twice running looks like a template.
+    if page == c.last && page != Page::Stack {
+        page = Page::Stack;
+    }
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_scheme_reads() {
+        for s in SCHEMES {
+            let scheme = Scheme {
+                bg: rgb(s.bg),
+                ink: rgb(s.ink),
+                accent: rgb(s.accent),
+                accent2: rgb(s.accent2),
+            };
+            let inks = inks(&scheme, Swatch::Bg);
+            assert!(
+                contrast(inks.ink, inks.ground) >= 4.5,
+                "{:06x} ink on stage reads too faintly",
+                s.bg
+            );
+            assert!(contrast(inks.pop, inks.ground) >= 2.6, "{:06x} accent", s.bg);
+            for g in grounds(&scheme) {
+                let on = super::inks(&scheme, g);
+                assert!(contrast(on.ink, on.ground) >= 4.5, "{:06x} on {g:?}", s.bg);
+            }
+        }
+    }
+
+    #[test]
+    fn hue_picks_the_nearest_scheme() {
+        let mut rng = Rng::new(1);
+        let green = CoverColour {
+            hue: 140.0,
+            colour: 0.5,
+            luma: 0.4,
+        };
+        let s = scheme_for(Look::Poster, 0.7, Some(green), &mut rng);
+        assert_eq!(s.bg, rgb(0x0B7A33));
+        let grey = CoverColour {
+            hue: 0.0,
+            colour: 0.01,
+            luma: 0.1,
+        };
+        let s = scheme_for(Look::Neon, 0.7, Some(grey), &mut rng);
+        assert_eq!(s.bg, rgb(0x050505));
+    }
+}
