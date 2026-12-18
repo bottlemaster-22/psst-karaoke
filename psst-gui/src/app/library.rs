@@ -365,7 +365,7 @@ impl Library {
                         SearchTopic::Album,
                         SearchTopic::Playlist,
                     ],
-                    12,
+                    crate::webapi::SEARCH_LIMIT,
                 )
                 .map(Arc::new);
             Box::new(move |app: &mut App| {

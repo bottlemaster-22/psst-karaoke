@@ -79,6 +79,52 @@ impl Engine {
     }
 }
 
+/// Starts Soloist when the config asks for it, else (or if it cannot start, unless only
+/// Soloist will do) the built-in player. Slow: run it off the interface thread.
+fn start_engine(
+    session: &SessionService,
+    config: &Config,
+    events: Sender<EngineEvent>,
+    notify: Notify,
+) -> (Option<Engine>, Option<String>) {
+    let mut error = None;
+    if config.uses_soloist() {
+        match soloist::wanted(config) {
+            Some((exe, key)) => match Soloist::start(exe, key, config, events.clone(), notify.clone()) {
+                Ok(engine) => return (Some(Engine::Soloist(engine)), None),
+                Err(err) => error = Some(err),
+            },
+            None => {
+                error = Some("Soloist needs its API key. Add it in Settings → Playback.".into())
+            }
+        }
+    }
+    if config.engine == crate::data::config::Engine::Soloist {
+        return (None, error);
+    }
+    match Builtin::start(session.clone(), config, events, notify) {
+        Ok(engine) => (Some(Engine::Builtin(engine)), None),
+        Err(err) => (
+            None,
+            Some(match error {
+                Some(first) => format!("{first} The built-in player failed too: {err}"),
+                None => err,
+            }),
+        ),
+    }
+}
+
+/// Stops an engine on a thread of its own: Soloist's process is waited for.
+fn retire(engine: Engine) {
+    // Should the thread not start, the engine stops here, as the closure is dropped.
+    let spawned = std::thread::Builder::new()
+        .name("player-stop".into())
+        .spawn(move || drop(engine));
+    if let Err(err) = spawned {
+        log::warn!("stopped the player on the interface thread: {err}");
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineKind {
     Builtin,
@@ -104,9 +150,16 @@ enum Media {
 
 pub struct Player {
     engine: Option<Engine>,
+    /// Counts the engines asked for, so one that starts after another was asked for is
+    /// dropped.
+    generation: u64,
+    starting: bool,
+    /// Play on once the engine has started, as a song played before the switch.
+    resume_after_start: bool,
+    /// Commands given while the engine starts.
+    waiting: Vec<Command>,
     pub kind: Option<EngineKind>,
     pub engine_error: Option<String>,
-    events_tx: Sender<EngineEvent>,
     events: Receiver<EngineEvent>,
     media_tx: Sender<Media>,
     media_rx: Receiver<Media>,
@@ -141,7 +194,7 @@ pub struct Player {
 
 impl Player {
     pub fn new(config: &Config) -> Self {
-        let (events_tx, events) = crossbeam_channel::unbounded();
+        let (_, events) = crossbeam_channel::unbounded();
         let (media_tx, media_rx) = crossbeam_channel::unbounded();
         let (shuffle, repeat) = match config.queue_behavior {
             QueueBehavior::Sequential => (false, Repeat::Off),
@@ -151,9 +204,12 @@ impl Player {
         };
         Self {
             engine: None,
+            generation: 0,
+            starting: false,
+            resume_after_start: false,
+            waiting: Vec::new(),
             kind: None,
             engine_error: None,
-            events_tx,
             events,
             media_tx,
             media_rx,
@@ -180,7 +236,9 @@ impl Player {
         }
     }
 
-    /// Starts the engine the config asks for, and the media keys.
+    /// Starts the engine the config asks for, and the media keys. The engine starts off the
+    /// interface thread: opening the sound device can take seconds on Windows, and stopping
+    /// Soloist waits for its process. What is asked of it meanwhile waits for it.
     pub fn attach(
         &mut self,
         session: &SessionService,
@@ -188,57 +246,79 @@ impl Player {
         jobs: &Jobs,
         window: &Window,
     ) {
-        self.engine = None;
+        if let Some(old) = self.engine.take() {
+            retire(old);
+        }
         self.kind = None;
         self.engine_error = None;
+        self.soloist = SoloistState::default();
+        self.generation += 1;
+        self.starting = true;
+        let generation = self.generation;
         let ctx = jobs.ctx().clone();
         let notify: Notify = Arc::new(move || ctx.request_repaint());
-        if config.uses_soloist() {
-            match soloist::wanted(config) {
-                Some((exe, key)) => {
-                    match Soloist::start(exe, key, config, self.events_tx.clone(), notify.clone()) {
-                        Ok(engine) => {
-                            self.engine = Some(Engine::Soloist(engine));
-                            self.kind = Some(EngineKind::Soloist);
-                            self.soloist.note = Some(Note::Starting);
-                        }
-                        Err(err) => self.engine_error = Some(err),
-                    }
-                }
-                None => {
-                    self.engine_error =
-                        Some("Soloist needs its API key. Add it in Settings → Playback.".into())
-                }
-            }
-        }
-        if self.engine.is_none() && config.engine != crate::data::config::Engine::Soloist {
-            match Builtin::start(session.clone(), config, self.events_tx.clone(), notify) {
-                Ok(engine) => {
-                    self.engine = Some(Engine::Builtin(engine));
-                    self.kind = Some(EngineKind::Builtin);
-                }
-                Err(err) => {
-                    self.engine_error = Some(match self.engine_error.take() {
-                        Some(first) => format!("{first} The built-in player failed too: {err}"),
-                        None => err,
-                    })
-                }
-            }
-        }
-        if let Some(err) = &self.engine_error {
-            self.messages.push((err.clone(), true));
-        }
-        if let Some(engine) = &mut self.engine {
-            engine.run(Command::Volume(self.volume));
-            engine.run(Command::Shuffle(self.shuffle));
-            engine.run(Command::Repeat(self.repeat));
-        }
+        let session = session.clone();
+        let config_now = config.clone();
+        // Each engine talks on a channel of its own, so one stopping can't be taken for
+        // the one that follows.
+        let (events, events_rx) = crossbeam_channel::unbounded();
+        self.events = events_rx;
+        jobs.spawn_thread("player-start", move || {
+            let started = start_engine(&session, &config_now, events, notify);
+            Box::new(move |app: &mut App| app.player.started(generation, started, &app.config))
+        });
         self.configure_lastfm(config);
         if config.media_keys && self.media.is_none() {
             self.media = media_controls(window, self.media_tx.clone(), jobs.ctx().clone());
         } else if !config.media_keys {
             self.media = None;
         }
+    }
+
+    /// The engine that `attach` started, unless another was asked for since.
+    fn started(
+        &mut self,
+        generation: u64,
+        (engine, error): (Option<Engine>, Option<String>),
+        config: &Config,
+    ) {
+        if generation != self.generation {
+            if let Some(engine) = engine {
+                retire(engine);
+            }
+            return;
+        }
+        self.starting = false;
+        self.kind = engine.as_ref().map(|engine| match engine {
+            Engine::Builtin(_) => EngineKind::Builtin,
+            Engine::Soloist(_) => EngineKind::Soloist,
+        });
+        if self.kind == Some(EngineKind::Soloist) && self.soloist.note.is_none() {
+            self.soloist.note = Some(Note::Starting);
+        }
+        self.engine_error = error;
+        if let Some(err) = &self.engine_error {
+            self.messages.push((err.clone(), true));
+        }
+        self.engine = engine;
+        let waiting = std::mem::take(&mut self.waiting);
+        if let Some(engine) = &mut self.engine {
+            engine.run(Command::Volume(self.volume));
+            engine.run(Command::Shuffle(self.shuffle));
+            engine.run(Command::Repeat(self.repeat));
+            for command in waiting {
+                engine.run(command);
+            }
+        }
+        // A switch of player while a song played: carry on where it was.
+        if std::mem::take(&mut self.resume_after_start) && self.engine.is_some() {
+            self.resume(config);
+        }
+    }
+
+    /// Whether an engine is on its way.
+    pub fn is_starting(&self) -> bool {
+        self.starting
     }
 
     /// Restarts the engine, after the engine or its key changed in Settings.
@@ -251,17 +331,13 @@ impl Player {
     ) {
         let position = self.position();
         let was_playing = self.playing;
-        self.engine = None;
         self.playing = false;
         self.attach(session, config, jobs, window);
-        // Pick the song back up where it was, paused.
+        // Pick the song back up where it was, playing on if it played.
         if self.now.is_some() {
             self.restored = Some(position);
             self.anchor = (position, Instant::now());
-            if was_playing {
-                self.messages
-                    .push(("Playback switched. Press play to continue.".into(), false));
-            }
+            self.resume_after_start = was_playing;
         }
     }
 
@@ -295,6 +371,18 @@ impl Player {
         }
     }
 
+    /// Has Soloist empty its cache, restarting it. False when Soloist isn't running, so the
+    /// cache can be emptied right away.
+    pub fn clear_soloist_cache(&mut self) -> bool {
+        match &self.engine {
+            Some(Engine::Soloist(engine)) => {
+                engine.clear_cache();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Shows the song from last time, paused where it was left.
     pub fn restore(&mut self, config: &Config, jobs: &Jobs) {
         if !config.resume_on_start || self.now.is_some() {
@@ -323,8 +411,25 @@ impl Player {
         });
     }
 
+    /// Stops the engine without waiting for it, as when signing out.
     pub fn shutdown(&mut self) {
+        if let Some(old) = self.engine.take() {
+            retire(old);
+        }
+        self.forget_engine();
+    }
+
+    /// Stops the engine and waits until it has, as Psst closes: Soloist must not outlive it.
+    pub fn stop_now(&mut self) {
         self.engine = None;
+        self.forget_engine();
+    }
+
+    fn forget_engine(&mut self) {
+        self.generation += 1;
+        self.starting = false;
+        self.resume_after_start = false;
+        self.waiting.clear();
         self.kind = None;
         self.media = None;
         self.playing = false;
@@ -337,6 +442,7 @@ impl Player {
     fn run(&mut self, command: Command) {
         match &mut self.engine {
             Some(engine) => engine.run(command),
+            None if self.starting => self.waiting.push(command),
             None => {
                 let message = self
                     .engine_error

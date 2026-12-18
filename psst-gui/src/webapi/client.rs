@@ -2003,6 +2003,10 @@ impl WebApi {
     }
 }
 
+/// The most results of each kind a search may ask for. Spotify cut it from 50 to 10 for
+/// developer apps in March 2026, and refuses a search that asks for more.
+pub const SEARCH_LIMIT: usize = 10;
+
 /// Search endpoints.
 impl WebApi {
     // https://developer.spotify.com/documentation/web-api/reference/search/
@@ -2011,6 +2015,26 @@ impl WebApi {
         query: &str,
         topics: &[SearchTopic],
         limit: usize,
+    ) -> Result<SearchResults, Error> {
+        // Spotify answers a query over 144 characters with a 404.
+        let query: String = query.trim().chars().take(140).collect();
+        let limit = limit.clamp(1, SEARCH_LIMIT);
+        match self.search_once(&query, topics, limit, true) {
+            // Spotify has tightened what developer apps may ask before: ask again, plainly.
+            Err(Error::WebApiStatus(400 | 500 | 502 | 503)) => {
+                log::warn!("search refused, asking again with fewer results");
+                self.search_once(&query, topics, 5, false)
+            }
+            result => result,
+        }
+    }
+
+    fn search_once(
+        &self,
+        query: &str,
+        topics: &[SearchTopic],
+        limit: usize,
+        market: bool,
     ) -> Result<SearchResults, Error> {
         #[derive(Deserialize)]
         struct ApiSearchResults {
@@ -2022,13 +2046,15 @@ impl WebApi {
 
         let encoded_query = urlencoding::encode(query);
         let type_query_param = topics.iter().map(SearchTopic::as_str).join(",");
-        let request = &RequestBuilder::new("v1/search", Method::Get, None)
+        let mut request = RequestBuilder::new("v1/search", Method::Get, None)
             .query("q", encoded_query)
             .query("type", &type_query_param)
-            .query("limit", limit.to_string())
-            .query("market", "from_token");
+            .query("limit", limit.to_string());
+        if market {
+            request = request.query("market", "from_token");
+        }
 
-        let result: ApiSearchResults = self.load(request)?;
+        let result: ApiSearchResults = self.load(&request)?;
 
         let artists = result.artists.map_or_else(Vector::new, |page| page.items);
         let albums = result.albums.map_or_else(Vector::new, |page| page.items);

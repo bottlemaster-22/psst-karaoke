@@ -243,8 +243,15 @@ impl App {
             changed = true;
         }
         self.listen();
-        if self.save_at.is_some_and(|at| Instant::now() >= at) {
+        let now = Instant::now();
+        if self.save_at.is_some_and(|at| now >= at) {
             self.save_now();
+        }
+        // Here and not only while drawing: a hidden window would otherwise be woken for an
+        // expired toast over and over.
+        if self.toasts.iter().any(|t| t.until <= now) {
+            self.toasts.retain(|t| t.until > now);
+            changed = true;
         }
         changed
     }
@@ -363,7 +370,7 @@ impl App {
         }
         self.player.remember(&mut self.config);
         self.save_now();
-        self.player.shutdown();
+        self.player.stop_now();
     }
 
     pub fn save_soon(&mut self) {
@@ -478,8 +485,7 @@ impl App {
         let route = self.route.clone();
         self.lib.load_route(&route, &self.jobs);
         if let Route::Settings(_) = route {
-            self.settings
-                .measure(&self.jobs, &self.config, &self.dynamic);
+            self.settings.measure(&self.jobs, &self.dynamic);
         }
     }
 

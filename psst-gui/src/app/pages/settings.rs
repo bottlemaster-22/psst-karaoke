@@ -49,7 +49,7 @@ const TABS: [(SettingsTab, &str, Icon); 11] = [
     (SettingsTab::About, "About", Icon::Check),
 ];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Storage {
     pub dynamic_total: u64,
     pub entries: Vec<Entry>,
@@ -73,6 +73,9 @@ pub struct SettingsUi {
     pub download: Option<Result<u8, String>>,
     pub storage: Option<Arc<Storage>>,
     pub measuring: bool,
+    measure_again: bool,
+    /// Caches being emptied, off the interface thread.
+    clearing: bool,
     storage_filter: String,
     storage_sort: StorageSort,
 }
@@ -101,9 +104,11 @@ impl SettingsUi {
         self.lastfm_secret = config.lastfm_api_secret.clone().unwrap_or_default();
     }
 
-    /// Measures what Psst keeps on disk, off the interface thread.
-    pub fn measure(&mut self, jobs: &Jobs, config: &Config, dynamic: &Dynamic) {
+    /// Measures what Psst keeps on disk, off the interface thread, and not behind Dynamic
+    /// Lyrics processing.
+    pub fn measure(&mut self, jobs: &Jobs, dynamic: &Dynamic) {
         if self.measuring {
+            self.measure_again = true;
             return;
         }
         self.measuring = true;
@@ -111,8 +116,7 @@ impl SettingsUi {
         let dir = dynamic.dir().to_path_buf();
         let cache = Config::cache_dir();
         let soloist_cache = soloist::home().join("cache");
-        let _ = config;
-        jobs.spawn_background(move || {
+        jobs.spawn_thread("measure-disk", move || {
             let mut entries = entries;
             for entry in &mut entries {
                 entry.size = dir_size(&dir.join(entry.id.0.to_base62()));
@@ -144,8 +148,31 @@ impl SettingsUi {
             Box::new(move |app: &mut App| {
                 app.settings.storage = Some(Arc::new(storage));
                 app.settings.measuring = false;
+                if std::mem::take(&mut app.settings.measure_again) {
+                    app.settings.measure(&app.jobs, &app.dynamic);
+                }
             })
         });
+    }
+}
+
+impl SettingsUi {
+    /// Files were deleted: measure again if Storage has been shown.
+    pub fn disk_changed(&mut self, jobs: &Jobs, dynamic: &Dynamic) {
+        if self.storage.is_some() {
+            self.measure(jobs, dynamic);
+        }
+    }
+
+    /// Takes deleted films off the list at once, before the disk is measured again.
+    fn forget_films(&mut self, which: Option<&TrackId>) {
+        if let Some(storage) = &mut self.storage {
+            let storage = Arc::make_mut(storage);
+            let before: u64 = storage.entries.iter().map(|e| e.size).sum();
+            storage.entries.retain(|e| which.is_some_and(|id| e.id != *id));
+            let after: u64 = storage.entries.iter().map(|e| e.size).sum();
+            storage.dynamic_total = storage.dynamic_total.saturating_sub(before - after);
+        }
     }
 }
 
@@ -204,7 +231,7 @@ pub fn page(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
             app.route = Route::Settings(t);
             if t == SettingsTab::Storage {
-                app.settings.measure(&app.jobs, &app.config, &app.dynamic);
+                app.settings.measure(&app.jobs, &app.dynamic);
             }
         }
     }
@@ -561,6 +588,9 @@ fn playback(app: &mut App, ui: &mut Ui) {
 }
 
 fn engine_status(app: &App) -> (Color32, String) {
+    if app.player.is_starting() {
+        return (theme::BONE, "Starting the player…".into());
+    }
     if let Some(err) = &app.player.engine_error {
         if !app.player.has_engine() {
             return (theme::DANGER, err.clone());
@@ -771,6 +801,12 @@ fn dynamic(app: &mut App, ui: &mut Ui) {
         );
     }
     group(ui, "Look");
+    let look = (
+        app.config.dynamic_intensity,
+        app.config.dynamic_reduce_motion,
+        app.config.dynamic_no_flashes,
+        app.config.dynamic_grain,
+    );
     row(
         ui,
         "Intensity",
@@ -807,6 +843,17 @@ fn dynamic(app: &mut App, ui: &mut Ui) {
     row(ui, "Film grain", "A fine grain over everything.", |ui| {
         widgets::toggle(ui, &mut app.config.dynamic_grain, app.accent);
     });
+    let changed = look
+        != (
+            app.config.dynamic_intensity,
+            app.config.dynamic_reduce_motion,
+            app.config.dynamic_no_flashes,
+            app.config.dynamic_grain,
+        );
+    if changed {
+        // The lyrics view takes the new look at once.
+        app.lyrics.apply_config(&app.config);
+    }
     group(ui, "Processing");
     row(
         ui,
@@ -865,7 +912,7 @@ fn dynamic(app: &mut App, ui: &mut Ui) {
     });
     if open {
         let _ = std::fs::create_dir_all(app.dynamic.dir());
-        let _ = open::that(app.dynamic.dir());
+        let _ = open::that_in_background(app.dynamic.dir());
     }
     if save_dir {
         let path = PathBuf::from(app.settings.dynamic_dir.trim());
@@ -1079,7 +1126,7 @@ fn storage(app: &mut App, ui: &mut Ui) {
     title(ui, "Storage", "What Psst keeps on this computer.");
     let Some(storage) = app.settings.storage.clone() else {
         if !app.settings.measuring {
-            app.settings.measure(&app.jobs, &app.config, &app.dynamic);
+            app.settings.measure(&app.jobs, &app.dynamic);
         }
         widgets::loading(ui);
         return;
@@ -1144,7 +1191,7 @@ fn storage(app: &mut App, ui: &mut Ui) {
             again = widgets::link(ui, "Measure again", app.accent, 12.0).clicked();
         });
         if again {
-            app.settings.measure(&app.jobs, &app.config, &app.dynamic);
+            app.settings.measure(&app.jobs, &app.dynamic);
         }
     }
     ui.add_space(8.0);
@@ -1183,32 +1230,45 @@ fn storage(app: &mut App, ui: &mut Ui) {
             }
         },
     );
-    if clear_audio || clear_meta {
-        if let Some(base) = Config::cache_dir() {
-            if let Ok(entries) = std::fs::read_dir(&base) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let audio = matches!(name.as_str(), "audio" | "key" | "track" | "episode");
-                    if (audio && clear_audio) || (!audio && clear_meta) {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let _ = std::fs::remove_dir_all(&path);
-                            let _ = std::fs::create_dir_all(&path);
+    if (clear_audio || clear_meta || clear_soloist) && !app.settings.clearing {
+        // Soloist holds its cache open while it runs: it empties it itself, between a stop
+        // and a start.
+        let soloist_too = clear_soloist && !app.player.clear_soloist_cache();
+        app.settings.clearing = true;
+        app.jobs.spawn_thread("clear-cache", move || {
+            let empty = |dir: &std::path::Path| {
+                if let Err(err) = std::fs::remove_dir_all(dir) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        log::warn!("cannot empty {}: {err}", dir.display());
+                    }
+                }
+                let _ = std::fs::create_dir_all(dir);
+            };
+            if let Some(base) = Config::cache_dir() {
+                if let Ok(entries) = std::fs::read_dir(&base) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let audio = matches!(name.as_str(), "audio" | "key" | "track" | "episode");
+                        if ((audio && clear_audio) || (!audio && clear_meta))
+                            && entry.path().is_dir()
+                        {
+                            empty(&entry.path());
                         }
                     }
                 }
             }
-        }
-        app.toast("Cache cleared");
-        app.settings.measure(&app.jobs, &app.config, &app.dynamic);
+            if soloist_too {
+                empty(&soloist::home().join("cache"));
+            }
+            Box::new(|app: &mut App| {
+                app.settings.clearing = false;
+                app.toast("Cache cleared");
+                app.settings.measure(&app.jobs, &app.dynamic);
+            })
+        });
     }
-    if clear_soloist {
-        let dir = soloist::home().join("cache");
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::create_dir_all(&dir);
-        app.player.restart_soloist();
-        app.toast("Soloist cache cleared");
-        app.settings.measure(&app.jobs, &app.config, &app.dynamic);
+    if app.settings.clearing {
+        status_line(ui, app.accent, "Clearing…");
     }
 
     group(ui, "Dynamic Lyrics");
@@ -1231,12 +1291,12 @@ fn storage(app: &mut App, ui: &mut Ui) {
         },
     );
     if delete_all {
-        app.dynamic.clear_all();
+        app.dynamic.clear_all(&app.jobs);
+        app.settings.forget_films(None);
         if let Some(track) = app.player.now() {
             app.lyrics.film_removed(&track.id.0.to_base62());
         }
         app.toast("Dynamic Lyrics deleted");
-        app.settings.measure(&app.jobs, &app.config, &app.dynamic);
         return;
     }
     if storage.entries.is_empty() {
@@ -1339,9 +1399,9 @@ fn storage(app: &mut App, ui: &mut Ui) {
         }
     }
     if let Some(id) = delete {
-        app.dynamic.remove(&id);
+        app.dynamic.remove(&id, &app.jobs);
         app.lyrics.film_removed(&id.0.to_base62());
-        app.settings.measure(&app.jobs, &app.config, &app.dynamic);
+        app.settings.forget_films(Some(&id));
     }
 }
 
@@ -1476,7 +1536,7 @@ fn lastfm(app: &mut App, ui: &mut Ui) {
                         }
                     }));
                 });
-                let _ = open::that(url);
+                let _ = open::that_in_background(url);
             }
             Err(err) => app.settings.lastfm_status = Some(err.to_string()),
         }
@@ -1524,7 +1584,7 @@ fn advanced(app: &mut App, ui: &mut Ui) {
         |ui| {
             if widgets::button(ui, "Open", false, app.accent).clicked() {
                 if let Some(dir) = Config::config_dir() {
-                    let _ = open::that(dir);
+                    let _ = open::that_in_background(dir);
                 }
             }
         },
@@ -1537,7 +1597,7 @@ fn advanced(app: &mut App, ui: &mut Ui) {
             if widgets::button(ui, "Open", false, app.accent).clicked() {
                 let log = soloist::home().join("soloist.log");
                 if log.is_file() {
-                    let _ = open::that(log);
+                    let _ = open::that_in_background(log);
                 } else {
                     app.toast("No Soloist log yet");
                 }
@@ -1659,7 +1719,7 @@ fn about(app: &mut App, ui: &mut Ui) {
     )
     .clicked()
     {
-        let _ = open::that("https://github.com/bottlemaster-22/psst-karaoke");
+        let _ = open::that_in_background("https://github.com/bottlemaster-22/psst-karaoke");
     }
     ui.add_space(6.0);
     ui.label(

@@ -237,8 +237,9 @@ impl ApplicationHandler<UserEvent> for Shell {
         if let Some(due) = cover_due {
             soon(due);
         }
+        // Never a moment already past: that would spin the event loop without drawing.
         event_loop.set_control_flow(match wake {
-            Some(at) => ControlFlow::WaitUntil(at),
+            Some(at) => ControlFlow::WaitUntil(at.max(now + Duration::from_millis(1))),
             None => ControlFlow::Wait,
         });
     }

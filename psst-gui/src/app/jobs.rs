@@ -56,6 +56,22 @@ impl Jobs {
         self.run_on(&self.background, job);
     }
 
+    /// Work on a thread of its own, for what must not wait behind a pool, or hold one up:
+    /// starting the player, deleting caches, measuring the disk.
+    pub fn spawn_thread(&self, name: &str, job: impl FnOnce() -> Apply + Send + 'static) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let apply = job();
+            if tx.send(apply).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        if let Err(err) = spawned {
+            log::error!("cannot start a thread for {name}: {err}");
+        }
+    }
+
     /// Something for the interface thread from anywhere.
     pub fn send(&self, apply: Apply) {
         if self.tx.send(apply).is_ok() {

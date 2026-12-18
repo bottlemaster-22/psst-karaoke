@@ -246,9 +246,10 @@ impl Dynamic {
         })
     }
 
-    pub fn remove(&mut self, id: &TrackId) {
+    /// Forgets a song's film at once; its folder is deleted on a thread of its own.
+    pub fn remove(&mut self, id: &TrackId, jobs: &Jobs) {
         let key = id.0.to_base62();
-        let _ = fs::remove_dir_all(self.dir.join(&key));
+        delete_later(vec![self.dir.join(&key)], jobs);
         if let Some(record) = self.index.tracks.get_mut(&key) {
             record.film = false;
             if record.offset_ms == 0 {
@@ -258,12 +259,12 @@ impl Dynamic {
         self.save();
     }
 
-    pub fn clear_all(&mut self) {
-        let keys: Vec<String> = self.index.tracks.keys().cloned().collect();
-        for key in keys {
-            let _ = fs::remove_dir_all(self.dir.join(&key));
-        }
-        let _ = fs::remove_dir_all(self.dir.join(ARTISTS));
+    /// Forgets every film at once; their folders are deleted on a thread of their own.
+    pub fn clear_all(&mut self, jobs: &Jobs) {
+        let mut folders: Vec<PathBuf> =
+            self.index.tracks.keys().map(|key| self.dir.join(key)).collect();
+        folders.push(self.dir.join(ARTISTS));
+        delete_later(folders, jobs);
         self.index.tracks.retain(|_, r| r.offset_ms != 0);
         for record in self.index.tracks.values_mut() {
             record.film = false;
@@ -525,6 +526,21 @@ fn safe_path(dir: &Path, file: &str) -> Option<PathBuf> {
 }
 
 /// Spotify's lyrics as the lyrics view takes them.
+/// Deletes folders off the interface thread: a few thousand files take a while on Windows.
+/// Settings measures the disk again once they are gone.
+fn delete_later(folders: Vec<PathBuf>, jobs: &Jobs) {
+    jobs.spawn_thread("delete-films", move || {
+        for folder in folders {
+            if let Err(err) = fs::remove_dir_all(&folder) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("cannot delete {}: {err}", folder.display());
+                }
+            }
+        }
+        Box::new(|app: &mut crate::app::App| app.settings.disk_changed(&app.jobs, &app.dynamic))
+    });
+}
+
 pub fn lyrics_payload(track_id: &str, lyrics: Option<crate::data::TrackLyrics>) -> LyricsPayload {
     let Some(lyrics) = lyrics.filter(|l| !l.lines.is_empty()) else {
         return LyricsPayload {

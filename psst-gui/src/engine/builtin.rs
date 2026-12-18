@@ -1,7 +1,10 @@
 //! psst-core's own player: decodes and plays Vorbis from Spotify's CDN itself.
 
 use std::{
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -10,7 +13,10 @@ use parking_lot::Mutex;
 
 use crossbeam_channel::Sender;
 use psst_core::{
-    audio::{normalize::NormalizationLevel, output::DefaultAudioOutput},
+    audio::{
+        normalize::NormalizationLevel,
+        output::{AudioOutput, AudioSink, DefaultAudioOutput},
+    },
     cache::Cache,
     cdn::Cdn,
     error::Error,
@@ -24,8 +30,9 @@ use crate::data::Config;
 
 pub struct Builtin {
     sender: Sender<PlayerEvent>,
-    // Dropping the output stops the audio device, so it lives as long as the engine.
-    _output: DefaultAudioOutput,
+    /// Set as the engine is dropped: its thread then stops the player, closes the sound
+    /// device and ends, instead of waiting for commands forever.
+    retired: Arc<AtomicBool>,
     normalize: bool,
     shuffle: bool,
     repeat: Repeat,
@@ -52,13 +59,19 @@ impl Builtin {
         let pending = Arc::new(Mutex::new(None));
         let control = sender.clone();
         let wanted = pending.clone();
+        let retired = Arc::new(AtomicBool::new(false));
+        let done = retired.clone();
         thread::Builder::new()
             .name("player-events".into())
-            .spawn(move || service(player, control, wanted, events, notify))
+            .spawn(move || {
+                service(player, control, wanted, events, notify, &done);
+                // The player is gone: nothing writes to the device any more.
+                output.sink().close();
+            })
             .map_err(|err| err.to_string())?;
         let engine = Self {
             sender,
-            _output: output,
+            retired,
             normalize: config.normalize,
             shuffle: false,
             repeat: Repeat::Off,
@@ -159,6 +172,8 @@ impl Builtin {
 
 impl Drop for Builtin {
     fn drop(&mut self) {
+        self.retired.store(true, Ordering::Release);
+        // Wakes the thread, which stops the player and ends.
         self.send(PlayerCommand::Stop);
     }
 }
@@ -169,6 +184,7 @@ fn service(
     pending: Arc<Mutex<Option<(ItemId, Duration, bool)>>>,
     events: Sender<EngineEvent>,
     notify: Notify,
+    retired: &AtomicBool,
 ) {
     let mut last_position: Option<Instant> = None;
     let send = |event: EngineEvent| {
@@ -248,6 +264,10 @@ fn service(
             _ => {}
         }
         player.handle(event);
+        if retired.load(Ordering::Acquire) {
+            player.handle(PlayerEvent::Command(PlayerCommand::Stop));
+            break;
+        }
     }
 }
 

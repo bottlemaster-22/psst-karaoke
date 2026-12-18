@@ -74,6 +74,8 @@ enum Ctl {
     Run(Command),
     Prefs { enumeration: u8, normalize: bool },
     Restart,
+    /// Stop Soloist, empty its cache while it is stopped, and start it again.
+    ClearCache,
     Shutdown,
 }
 
@@ -85,6 +87,8 @@ struct Shared {
     device: Option<String>,
     shutting_down: bool,
     restart: bool,
+    /// Its cache is emptied before it starts again.
+    clear_cache: bool,
     prefs: (u8, bool),
     /// soloist.log, for Psst's side of the story too.
     log: Option<Arc<Mutex<Option<File>>>>,
@@ -229,6 +233,11 @@ impl Soloist {
     pub fn restart(&self) {
         let _ = self.control.send(Ctl::Restart);
     }
+
+    /// Empties Soloist's cache, which it holds open while it runs, by restarting it.
+    pub fn clear_cache(&self) {
+        let _ = self.control.send(Ctl::ClearCache);
+    }
 }
 
 impl Drop for Soloist {
@@ -268,6 +277,14 @@ fn supervise(
         kill_orphan(&data);
         for name in STALE_FILES {
             let _ = fs::remove_file(data.join(name));
+        }
+        if std::mem::take(&mut shared.lock().clear_cache) {
+            let cache = plan.dir.join("cache");
+            if let Err(err) = fs::remove_dir_all(&cache) {
+                log::warn!("soloist: cannot empty its cache: {err}");
+            }
+            let _ = fs::create_dir_all(&cache);
+            trace(&shared, "emptied the cache");
         }
         {
             let mut s = shared.lock();
@@ -504,7 +521,10 @@ fn control_loop(
         while let Some(ctl) = next.take() {
             match ctl {
                 Ctl::Shutdown => return,
-                Ctl::Restart => {
+                Ctl::Restart | Ctl::ClearCache => {
+                    if matches!(ctl, Ctl::ClearCache) {
+                        shared.lock().clear_cache = true;
+                    }
                     socket = None;
                     connected_port = None;
                     device = None;

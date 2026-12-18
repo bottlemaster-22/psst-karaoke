@@ -213,7 +213,7 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
     }
     ui.add_space(8.0);
     if widgets::link(ui, "Open the Spotify dashboard", app.accent, 12.5).clicked() {
-        let _ = open::that("https://developer.spotify.com/dashboard");
+        let _ = open::that_in_background("https://developer.spotify.com/dashboard");
     }
     ui.add_space(24.0);
 

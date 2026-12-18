@@ -508,7 +508,7 @@ fn context_menu(
         && menu_item(ui, Icon::Trash, "Remove Dynamic Lyrics")
     {
         for t in &chosen {
-            app.dynamic.remove(&t.id);
+            app.dynamic.remove(&t.id, &app.jobs);
             app.lyrics.film_removed(&t.id.0.to_base62());
         }
         ui.close();
