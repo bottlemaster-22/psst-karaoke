@@ -94,6 +94,9 @@ pub struct App {
     pub dynamic: Dynamic,
     /// Hears what plays, so Dynamic Lyrics follow the real beat.
     listener: crate::listen::Listener,
+    voice: crate::voice::Voice,
+    /// This build and this PC can time words from the vocals.
+    pub voice_timing: bool,
     listen_song: Option<crate::listen::Song>,
     live_generation: u64,
     pub toasts: Vec<Toast>,
@@ -134,6 +137,10 @@ impl App {
             crate::platform::lower_priority();
         }
         let dynamic = Dynamic::open(config.dynamic_lyrics_dir());
+        let voice = crate::voice::Voice::start(
+            Config::cache_dir().map(|dir| dir.join("speech")),
+            config.proxy_url(),
+        );
         let mut app = Self {
             ctx,
             player: playback::Player::new(&config),
@@ -154,6 +161,8 @@ impl App {
             lib: Library::default(),
             dynamic,
             listener: crate::listen::Listener::start(),
+            voice,
+            voice_timing: crate::voice::Voice::supported(),
             listen_song: None,
             live_generation: 0,
             toasts: Vec::new(),
@@ -323,6 +332,19 @@ impl App {
                     .heard_through(heard.track, &self.jobs, &self.config);
             }
         }
+        // Songs heard through have their words timed from the vocals, then are made again.
+        self.listener
+            .keep_tapes(self.voice_timing && self.config.dynamic_voice_timing);
+        for job in self.listener.take_tapes() {
+            if self.config.dynamic_voice_timing {
+                log::info!("voice: timing the words of {}", job.track.name);
+                self.voice.send(job);
+            }
+        }
+        for track in self.voice.take_done() {
+            self.dynamic
+                .enqueue_forced(vec![track], &self.jobs, &self.config);
+        }
     }
 
     /// When the app needs to look at something again without input.
@@ -378,6 +400,7 @@ impl App {
         self.player.remember(&mut self.config);
         self.save_now();
         self.player.stop_now();
+        self.voice.stop();
     }
 
     pub fn save_soon(&mut self) {

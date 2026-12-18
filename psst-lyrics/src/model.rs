@@ -383,6 +383,7 @@ mod tests {
             start_ms,
             end_ms: 0,
             text: text.to_string(),
+            words: Vec::new(),
         }
     }
 
@@ -455,6 +456,7 @@ mod tests {
                 start_ms: 1000,
                 end_ms: 2500,
                 text: "exact timing".into(),
+                words: Vec::new(),
             },
             line(9000, "next"),
         ];

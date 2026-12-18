@@ -1,0 +1,3 @@
+[env]
+# whisper.cpp builds for Windows from Linux with this; see the file.
+CMAKE_PROJECT_INCLUDE = { value = "tools/whisper-mingw.cmake", relative = true }

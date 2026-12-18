@@ -883,6 +883,17 @@ fn dynamic(app: &mut App, ui: &mut Ui) {
             widgets::toggle(ui, &mut app.config.dynamic_auto_process, app.accent);
         },
     );
+    if cfg!(windows) && app.voice_timing {
+        row(
+            ui,
+            "Time words from the vocals",
+            "Once a song has played through, a speech model listens to its vocals and times every word. \
+             One background CPU thread, about a minute a song. Fetches the 57 MB model the first time.",
+            |ui| {
+                widgets::toggle(ui, &mut app.config.dynamic_voice_timing, app.accent);
+            },
+        );
+    }
     let liked = app.lib.liked.ready().cloned();
     let left = liked
         .as_ref()

@@ -1405,6 +1405,7 @@ mod tests {
                     start_ms: 3000 + i as u64 * 2600,
                     end_ms: 0,
                     text: text.to_string(),
+                    words: Vec::new(),
                 })
                 .collect(),
         };
@@ -1583,6 +1584,7 @@ mod tests {
                     start_ms: 2_030 + i as u64 * 4_000,
                     end_ms: 0,
                     text: text.to_string(),
+                    words: Vec::new(),
                 })
                 .collect(),
         };

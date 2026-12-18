@@ -7,9 +7,13 @@
 //! lyrics. When a song has been heard through, what was heard is kept in its Dynamic Lyrics
 //! folder, and its film is made again from the real beat.
 //!
+//! While a song plays, its audio is also laid down on a [`Tape`](crate::voice::tape::Tape)
+//! in memory; heard through, the tape goes to [`voice`](crate::voice) to time the words.
+//! Nothing of it is written to disk.
+//!
 //! Windows older than 10 build 20348 can't capture one program, so there the whole system's
-//! sound is heard instead; that only steers the beat live and is never kept, since a game's
-//! sound may be mixed in.
+//! sound is heard instead; that only steers the beat live and is never kept or taped, since
+//! a game's sound or a call may be mixed in.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +48,8 @@ struct State {
     since: Instant,
     /// Audio before this is let go: just after a seek, a pause or a new song.
     settle_until: Instant,
+    /// Songs are taped for [`voice`](crate::voice) to time.
+    keep_tape: bool,
     stop: bool,
 }
 
@@ -83,6 +89,7 @@ pub struct Listener {
     state: Arc<Mutex<State>>,
     live: Arc<Mutex<LiveSlot>>,
     heard: Receiver<HeardSong>,
+    tapes: Receiver<crate::voice::Job>,
     last: Option<(Option<String>, bool, Duration, Instant)>,
 }
 
@@ -96,6 +103,7 @@ impl Listener {
             at: Duration::ZERO,
             since: now,
             settle_until: now,
+            keep_tape: false,
             stop: false,
         }));
         let live = Arc::new(Mutex::new(LiveSlot {
@@ -104,22 +112,24 @@ impl Listener {
             generation: 0,
         }));
         let (heard_tx, heard) = crossbeam_channel::unbounded();
+        let (tapes_tx, tapes) = crossbeam_channel::unbounded();
         #[cfg(windows)]
         {
             let (state, live) = (state.clone(), live.clone());
             let spawned = std::thread::Builder::new()
                 .name("listen".into())
-                .spawn(move || capture::run(state, live, heard_tx));
+                .spawn(move || capture::run(state, live, heard_tx, tapes_tx));
             if let Err(err) = spawned {
                 log::warn!("listening: could not start: {err}");
             }
         }
         #[cfg(not(windows))]
-        drop(heard_tx);
+        drop((heard_tx, tapes_tx));
         Self {
             state,
             live,
             heard,
+            tapes,
             last: None,
         }
     }
@@ -170,6 +180,19 @@ impl Listener {
     pub fn take_heard(&self) -> Vec<HeardSong> {
         self.heard.try_iter().collect()
     }
+
+    /// Whether songs are taped for their words to be timed, from the next song on.
+    pub fn keep_tapes(&self, keep: bool) {
+        let mut state = self.state.lock();
+        if state.keep_tape != keep {
+            state.keep_tape = keep;
+        }
+    }
+
+    /// Tapes of songs heard through since the last call.
+    pub fn take_tapes(&self) -> Vec<crate::voice::Job> {
+        self.tapes.try_iter().collect()
+    }
 }
 
 impl Drop for Listener {
@@ -211,6 +234,7 @@ mod capture {
     use windows_core::{implement, IUnknown, Interface, Ref, HRESULT};
 
     use super::*;
+    use crate::voice::{tape::Tape, Job, TIMING_FILE};
 
     const RATE: u32 = 48_000;
     const CHANNELS: usize = 2;
@@ -226,6 +250,8 @@ mod capture {
         /// The beat period found last time, so the live beat doesn't flip octave.
         period: Option<f32>,
         next_live: Instant,
+        /// The song as heard, for its words to be timed.
+        tape: Option<Tape>,
     }
 
     /// A shared-mode loopback capture, as 32-bit float stereo at 48 kHz.
@@ -246,7 +272,12 @@ mod capture {
         }
     }
 
-    pub fn run(state: Arc<Mutex<State>>, live: Arc<Mutex<LiveSlot>>, heard: Sender<HeardSong>) {
+    pub fn run(
+        state: Arc<Mutex<State>>,
+        live: Arc<Mutex<LiveSlot>>,
+        heard: Sender<HeardSong>,
+        tapes: Sender<Job>,
+    ) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
@@ -275,7 +306,7 @@ mod capture {
             let snapshot = state.lock().clone();
             if snapshot.stop {
                 if let Some(h) = now_hearing.take() {
-                    finish(h, capture.whole_system, &heard);
+                    finish(h, capture.whole_system, &heard, &tapes);
                 }
                 break;
             }
@@ -283,9 +314,10 @@ mod capture {
             let key = snapshot.song.as_ref().map(|s| s.key.as_str());
             if now_hearing.as_ref().map(|h| h.song.key.as_str()) != key {
                 if let Some(h) = now_hearing.take() {
-                    finish(h, capture.whole_system, &heard);
+                    finish(h, capture.whole_system, &heard, &tapes);
                 }
-                now_hearing = snapshot.song.clone().map(begin);
+                let tape = snapshot.keep_tape && !capture.whole_system;
+                now_hearing = snapshot.song.clone().map(|song| begin(song, tape));
                 let mut slot = live.lock();
                 slot.key = key.unwrap_or_default().to_string();
                 slot.music = None;
@@ -332,6 +364,9 @@ mod capture {
                 };
                 if !snapshot.playing || read < snapshot.settle_until {
                     h.ear.break_off();
+                    if let Some(tape) = h.tape.as_mut() {
+                        tape.break_off();
+                    }
                     continue;
                 }
                 // When the first frame of the packet was captured, on the player's clock.
@@ -345,9 +380,15 @@ mod capture {
                 let at = snapshot.position_at(captured);
                 if at < 0.0 || at > h.song.duration as f64 + 2.0 {
                     h.ear.break_off();
+                    if let Some(tape) = h.tape.as_mut() {
+                        tape.break_off();
+                    }
                     continue;
                 }
                 h.ear.push(at, &samples, CHANNELS, RATE);
+                if let Some(tape) = h.tape.as_mut() {
+                    tape.push(at, &samples, CHANNELS, RATE);
+                }
             }
             // The beat so far, once a second while playing.
             if let Some(h) = now_hearing.as_mut() {
@@ -501,27 +542,41 @@ mod capture {
         }
     }
 
-    fn begin(song: Song) -> Hearing {
+    fn begin(song: Song, tape: bool) -> Hearing {
         let heard = fs::read(song.folder.join(HEARD_FILE))
             .ok()
             .and_then(|bytes| Heard::load(&mut bytes.as_slice()).ok())
             .unwrap_or_default();
         let loaded = heard.seconds();
+        // A song already timed needs no tape.
+        let tape = (tape && !song.folder.join(TIMING_FILE).is_file()).then(|| Tape::new(song.duration));
         Hearing {
             song,
             ear: Ear::new(heard),
             loaded,
             period: None,
             next_live: Instant::now() + Duration::from_secs(2),
+            tape,
         }
     }
 
     /// Keeps what was heard of a song, and says so when it was heard through for the first
-    /// time.
-    fn finish(h: Hearing, whole_system: bool, heard: &Sender<HeardSong>) {
+    /// time. A song taped through goes to have its words timed.
+    fn finish(h: Hearing, whole_system: bool, heard: &Sender<HeardSong>, tapes: &Sender<Job>) {
         let Hearing {
-            song, ear, loaded, ..
+            song,
+            ear,
+            loaded,
+            tape,
+            ..
         } = h;
+        if let Some(tape) = tape.filter(|t| t.coverage() >= THROUGH) {
+            let _ = tapes.send(Job {
+                track: song.track.clone(),
+                folder: song.folder.clone(),
+                tape: tape.into_samples(),
+            });
+        }
         let data = ear.into_heard();
         let seconds = data.seconds();
         if whole_system || seconds < loaded + 5.0 {

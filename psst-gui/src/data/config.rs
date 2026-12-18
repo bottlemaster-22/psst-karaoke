@@ -74,6 +74,8 @@ pub struct Config {
     pub dynamic_auto_process: bool,
     pub dynamic_dir: Option<PathBuf>,
     pub dynamic_grain: bool,
+    /// Songs heard through have every word timed from their vocals.
+    pub dynamic_voice_timing: bool,
 
     // Appearance
     pub accent: Accent,
@@ -153,6 +155,7 @@ impl Default for Config {
             dynamic_auto_process: false,
             dynamic_dir: None,
             dynamic_grain: true,
+            dynamic_voice_timing: true,
             accent: Accent::FromArtwork,
             ui_scale: 1.0,
             show_track_covers: true,

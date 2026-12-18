@@ -14,6 +14,9 @@ mod perf;
 mod platform;
 mod shell;
 mod theme;
+// Songs are taped only on Windows, and timed only with the `voice` feature.
+#[cfg_attr(not(all(windows, feature = "voice")), allow(dead_code))]
+mod voice;
 mod webapi;
 
 use env_logger::{Builder, Env};

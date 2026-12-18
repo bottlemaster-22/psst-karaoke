@@ -4,6 +4,7 @@
 //! window draws everything on the GPU and paces its frames so it costs almost no CPU, even next
 //! to a game.
 
+pub mod align;
 mod app;
 mod atlas;
 mod clock;

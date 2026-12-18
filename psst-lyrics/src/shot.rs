@@ -381,6 +381,7 @@ pub fn parse_lrc(text: &str) -> Vec<crate::ipc::LyricLine> {
                 start_ms: ms,
                 end_ms: 0,
                 text: rest.to_string(),
+                words: Vec::new(),
             });
         }
     }

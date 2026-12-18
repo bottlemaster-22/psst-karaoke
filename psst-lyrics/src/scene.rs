@@ -1636,6 +1636,7 @@ mod tests {
                     start_ms: 4000 + i * 3000,
                     end_ms: 0,
                     text: format!("line number {i} goes here"),
+                    words: Vec::new(),
                 })
                 .collect(),
         }

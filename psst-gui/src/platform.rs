@@ -46,6 +46,25 @@ pub fn lower_priority() {
     }
 }
 
+/// Puts the calling thread in the background: it runs only when nothing else wants the CPU,
+/// and its disk and memory use give way too.
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
+pub fn background_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // On Linux a thread's own id names it alone.
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, 19);
+    }
+}
+
 /// Whether this system can say when another window covers Psst; see [`covered`].
 pub const KNOWS_WHEN_COVERED: bool = cfg!(windows);
 

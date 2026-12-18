@@ -24,6 +24,7 @@ impl DemoTrack {
                     start_ms: *start_ms,
                     end_ms: 0,
                     text: text.to_string(),
+                    words: Vec::new(),
                 })
                 .collect(),
         }

@@ -1026,13 +1026,15 @@ impl Composer {
                 groups.push(ids);
             }
         }
+        /// A bubble's lines: each word's index and shape, and the line's width.
+        type Lines = Vec<(Vec<(usize, Arc<Shape>)>, f32)>;
         struct Bubble {
-            lines: Vec<(Vec<(usize, Arc<Shape>)>, f32)>,
+            lines: Lines,
             width: f32,
         }
         let mut bubbles = Vec::new();
         for g in &groups {
-            let mut lines: Vec<(Vec<(usize, Arc<Shape>)>, f32)> = Vec::new();
+            let mut lines: Lines = Vec::new();
             let mut cur: Vec<(usize, Arc<Shape>)> = Vec::new();
             let mut cur_w = 0.0f32;
             for &i in g {
@@ -1065,7 +1067,7 @@ impl Composer {
             let x0 = if right { w * 0.9 - bw } else { w * 0.1 };
             let plate = [x0, y, x0 + bw, y + bh];
             let tint_plate = if right { Tint::Pop } else { Tint::Ink };
-            let tint_text = if right { Tint::Ground } else { Tint::Ground };
+            let tint_text = Tint::Ground;
             for (l, (line, _)) in bubble.lines.iter().enumerate() {
                 let mut x = x0 + pad;
                 let baseline = y + pad + cap + l as f32 * line_h;
@@ -1287,7 +1289,7 @@ impl Composer {
     ) {
         let u = w.min(h);
         let bar = music.bar_at(mt).map_or((t / 2.0) as usize, |(b, _)| b);
-        let (a, b) = if bar % 2 == 0 { (inks.pop, inks.ground) } else { (inks.ground, inks.pop) };
+        let (a, b) = if bar.is_multiple_of(2) { (inks.pop, inks.ground) } else { (inks.ground, inks.pop) };
         let diag = (w * w + h * h).sqrt();
         let mut q = Instance::new(Paint::Rays, [w * 0.5, h * 0.5], [diag, diag]);
         q.color = with_alpha(a, 1.0);

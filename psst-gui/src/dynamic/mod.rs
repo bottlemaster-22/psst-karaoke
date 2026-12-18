@@ -372,7 +372,12 @@ impl Dynamic {
 fn process(dir: &Path, track: &Track) -> Result<Record, String> {
     let id = track.id.0.to_base62();
     let api = WebApi::global();
-    let payload = lyrics_payload(&id, api.get_track_lyrics(id.clone()).ok());
+    let folder = dir.join(&id);
+    let mut payload = lyrics_payload(&id, api.get_track_lyrics(id.clone()).ok());
+    // Timed from the song's vocals once it was heard through.
+    if crate::voice::apply_timing(&folder, &mut payload) {
+        log::info!("dynamic lyrics: {} has its words timed from the vocals", track.name);
+    }
     let cover_url = track
         .album
         .as_ref()
@@ -425,7 +430,6 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
     };
 
     // What Psst heard of the song as it played.
-    let folder = dir.join(&id);
     let hearing = fs::read(folder.join(crate::listen::HEARD_FILE))
         .ok()
         .and_then(|bytes| kinetic::hearing::Heard::load(&mut bytes.as_slice()).ok())
@@ -590,6 +594,7 @@ pub fn lyrics_payload(track_id: &str, lyrics: Option<crate::data::TrackLyrics>) 
             start_ms: line.start_time_ms.trim().parse().unwrap_or(0),
             end_ms: line.end_time_ms.trim().parse().unwrap_or(0),
             text: line.words.trim().to_string(),
+            words: Vec::new(),
         })
         .collect();
     LyricsPayload {

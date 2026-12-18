@@ -164,6 +164,8 @@ struct Line {
     sung: f32,
     /// Seconds the line stays up before the next one.
     span: f32,
+    /// Per word: when it was heard sung, where the lyrics were timed from the song itself.
+    heard: Vec<Option<f32>>,
 }
 
 impl Line {
@@ -420,8 +422,15 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
         let mut words = Vec::new();
         let mut aside = Vec::new();
         let mut spelled: Vec<u8> = Vec::new();
+        let mut heard: Vec<Option<f32>> = Vec::new();
         let mut depth = 0i32;
-        for token in line.text.split_whitespace() {
+        for (t, token) in line.text.split_whitespace().enumerate() {
+            let at = line
+                .words
+                .get(t)
+                .copied()
+                .flatten()
+                .map(|ms| ms as f32 / 1000.0);
             let opens = token.matches('(').count() as i32;
             let closes = token.matches(')').count() as i32;
             let inside = depth > 0 || opens > 0;
@@ -431,16 +440,18 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
                 match spelled_out(token) {
                     Some(letters) => {
                         let group = spelled.iter().copied().max().unwrap_or(0).saturating_add(1);
-                        for letter in letters {
+                        for (k, letter) in letters.into_iter().enumerate() {
                             words.push(letter);
                             aside.push(inside);
                             spelled.push(group);
+                            heard.push(if k == 0 { at } else { None });
                         }
                     }
                     None => {
                         words.push(token.to_string());
                         aside.push(inside);
                         spelled.push(0);
+                        heard.push(at);
                     }
                 }
             }
@@ -467,6 +478,7 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             syllables,
             sung: 0.0,
             span: 0.0,
+            heard,
         });
     }
     lines
@@ -607,8 +619,14 @@ fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
         times.push(at);
         at += line.sung * w / total;
     }
-    // On the recording's own grid, sung words land on eighths or sixteenths.
-    music.snap_words(&mut times, line.pace() > 4.5, 0.0);
+    let known = line.heard.iter().filter(|t| t.is_some()).count();
+    if known > 0 && line.heard.len() == times.len() {
+        // Words heard sung keep their moment; the others share out the time between them.
+        place_between_heard(&mut times, &line.heard, &weights, line.start, line.start + line.sung);
+    } else {
+        // On the recording's own grid, sung words land on eighths or sixteenths.
+        music.snap_words(&mut times, line.pace() > 4.5, 0.0);
+    }
     let end = line.end();
     (0..times.len())
         .map(|i| {
@@ -617,6 +635,43 @@ fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
             (times[i], hold)
         })
         .collect()
+}
+
+/// Fills `times` from the words heard sung, spreading those not heard by `weights` between
+/// the nearest heard ones, or the line's `start` and `end` at its ends.
+fn place_between_heard(times: &mut [f32], heard: &[Option<f32>], weights: &[f32], start: f32, end: f32) {
+    let n = times.len().min(heard.len()).min(weights.len());
+    let mut k = 0;
+    while k < n {
+        if let Some(at) = heard[k] {
+            times[k] = at;
+            k += 1;
+            continue;
+        }
+        // A run of words not heard, up to the next heard word or the end of the line.
+        let stop = (k..n).find(|&i| heard[i].is_some()).unwrap_or(n);
+        let count = (stop - k) as f32;
+        let next = heard.get(stop).copied().flatten();
+        // The heard word before the run is still being sung, so it shares the room.
+        let (from, before) = match k {
+            0 => (start.min(next.unwrap_or(end) - 0.15 * count), 0.0),
+            _ => (times[k - 1], weights[k - 1]),
+        };
+        let to = match next {
+            Some(at) => at,
+            None => end.max(from + 0.2 * (count + 1.0)),
+        };
+        let share = before + weights[k..stop].iter().sum::<f32>();
+        let mut done = before;
+        for i in k..stop {
+            times[i] = from + (to - from) * done / share.max(0.001);
+            done += weights[i];
+        }
+        k = stop;
+    }
+    for i in 1..n {
+        times[i] = times[i].max(times[i - 1] + 0.03);
+    }
 }
 
 fn meaning(line: &Line) -> Meaning {
@@ -2756,6 +2811,7 @@ mod tests {
                     start_ms: *ms,
                     end_ms: 0,
                     text: text.to_string(),
+                    words: Vec::new(),
                 })
                 .collect(),
         }
@@ -2921,6 +2977,26 @@ mod tests {
         for w in shot.words.windows(2) {
             assert!(w[1].at > w[0].at);
         }
+    }
+
+    #[test]
+    fn words_heard_sung_keep_their_moment() {
+        let mut lyrics = payload(&[(1_000, "Paper boats along the gutter run"), (7_000, "end")]);
+        // Heard: "Paper" late, "gutter" much later than an even spread would put it, "run" not heard.
+        lyrics.lines[0].words = vec![Some(1_400), None, Some(2_100), None, Some(4_600), None];
+        let film = direct(&input(&lyrics, 10.0));
+        let shot = film.shots.iter().find(|s| s.words.iter().any(|w| w.text == "gutter")).unwrap();
+        let at: Vec<f32> = shot.words.iter().map(|w| w.at).collect();
+        assert!((at[0] - 1.4).abs() < 0.01, "{at:?}");
+        assert!((at[2] - 2.1).abs() < 0.01, "{at:?}");
+        assert!((at[4] - 4.6).abs() < 0.01, "{at:?}");
+        assert!(at[1] > at[0] && at[1] < at[2], "{at:?}");
+        assert!(at[3] > at[2] && at[3] < at[4], "{at:?}");
+        assert!(at[5] > at[4], "{at:?}");
+        // Words before the first heard one end at it.
+        let mut times = vec![0.0; 3];
+        place_between_heard(&mut times, &[None, None, Some(2.0)], &[1.0, 1.0, 1.0], 2.0, 4.0);
+        assert!(times[0] < times[1] && times[1] < 2.0 && times[2] == 2.0, "{times:?}");
     }
 
     #[test]

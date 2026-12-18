@@ -59,6 +59,10 @@ pub struct LyricLine {
     #[serde(default)]
     pub end_ms: u64,
     pub text: String,
+    /// When each word of `text`, split at whitespace, starts to be sung, where that is known:
+    /// heard in the song itself rather than guessed from the line's start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Option<u64>>,
 }
 
 /// Lyrics window -> Psst.
@@ -130,6 +134,7 @@ mod tests {
                     start_ms: 1200,
                     end_ms: 0,
                     text: "Hello \"there\"\nfriend".into(),
+                    words: Vec::new(),
                 }],
             }),
             ToWindow::Playback {
