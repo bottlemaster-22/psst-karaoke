@@ -48,7 +48,18 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
         return;
     }
     let origin = Origin::Search(query.to_string());
-    let songs: Arc<Vec<Arc<Track>>> = cached(ui, query, results.tracks.iter().cloned().collect());
+    let first: Vec<Arc<Track>> = results.tracks.iter().cloned().collect();
+    let more = app
+        .lib
+        .more_songs
+        .get(query.trim())
+        .cloned()
+        .unwrap_or_default();
+    // Spotify gives ten of each at a time; a full first page may have more behind it.
+    let may_have_more = first.len() >= 5 && !more.done;
+    let mut all = first.clone();
+    all.extend(more.tracks.iter().cloned());
+    let songs: Arc<Vec<Arc<Track>>> = cached(ui, query, all);
 
     // The best match and the first songs side by side when there's room.
     let wide = ui.available_width() > 900.0;
@@ -87,6 +98,9 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
     } else {
         super::section(ui, "Songs");
         tracks::table(app, ui, &songs, &origin, Columns::default());
+        if may_have_more {
+            more_songs_button(app, ui, query, &first, &more);
+        }
         ui.add_space(30.0);
     }
 
@@ -153,15 +167,59 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
         "Playlists",
         &playlists,
     );
-    if wide && songs.len() > 5 {
+    if wide && (songs.len() > 5 || may_have_more) {
         super::section(ui, "More songs");
-        let rest: Arc<Vec<Arc<Track>>> = cached(
-            ui,
-            &format!("{query}-rest"),
-            songs.iter().skip(5).cloned().collect(),
-        );
-        tracks::table(app, ui, &rest, &origin, Columns::default());
+        if songs.len() > 5 {
+            let rest: Arc<Vec<Arc<Track>>> = cached(
+                ui,
+                &format!("{query}-rest"),
+                songs.iter().skip(5).cloned().collect(),
+            );
+            tracks::table(app, ui, &rest, &origin, Columns::default());
+        }
+        if may_have_more {
+            more_songs_button(app, ui, query, &first, &more);
+        }
     }
+}
+
+/// Asks Spotify for the next page of songs, or says why the last ask failed.
+fn more_songs_button(
+    app: &mut App,
+    ui: &mut Ui,
+    query: &str,
+    first: &[Arc<Track>],
+    more: &crate::app::library::MoreSongs,
+) {
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        if more.loading {
+            ui.label(
+                egui::RichText::new("Loading more songs…")
+                    .font(theme::medium(12.5))
+                    .color(theme::TEXT_FAINT),
+            );
+            return;
+        }
+        let label = if more.error.is_some() {
+            "Try again"
+        } else {
+            "Show more songs"
+        };
+        if widgets::button(ui, label, false, app.accent).clicked() {
+            app.lib.more_songs(query, first, &app.jobs);
+        }
+        if let Some(err) = &more.error {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(err)
+                    .font(theme::body(12.5))
+                    .color(theme::TEXT_DIM),
+            );
+        }
+    });
+    ui.add_space(20.0);
 }
 
 /// The first artist when the query names one, otherwise the first song.

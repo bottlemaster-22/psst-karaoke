@@ -2037,14 +2037,35 @@ impl WebApi {
         // Spotify answers a query over 144 characters with a 404.
         let query: String = query.trim().chars().take(140).collect();
         let limit = limit.clamp(1, SEARCH_LIMIT);
-        match self.search_once(&query, topics, limit, true) {
+        match self.search_once(&query, topics, limit, 0, true) {
             // Spotify has tightened what developer apps may ask before: ask again, plainly.
             Err(Error::WebApiStatus(400 | 500 | 502 | 503)) => {
                 log::warn!("search refused, asking again with fewer results");
-                self.search_once(&query, topics, 5, false)
+                self.search_once(&query, topics, 5, 0, false)
             }
             result => result,
         }
+    }
+
+    /// The songs for a search from `offset` on, a page at a time.
+    pub fn search_more_tracks(
+        &self,
+        query: &str,
+        offset: usize,
+    ) -> Result<Vector<Arc<Track>>, Error> {
+        #[cfg(feature = "demo")]
+        if crate::demo::active() {
+            return Ok(crate::demo::more_tracks(offset));
+        }
+        let query: String = query.trim().chars().take(140).collect();
+        let topics = [SearchTopic::Track];
+        let found = match self.search_once(&query, &topics, SEARCH_LIMIT, offset, true) {
+            Err(Error::WebApiStatus(400 | 500 | 502 | 503)) => {
+                self.search_once(&query, &topics, 5, offset, false)?
+            }
+            result => result?,
+        };
+        Ok(found.tracks)
     }
 
     fn search_once(
@@ -2052,6 +2073,7 @@ impl WebApi {
         query: &str,
         topics: &[SearchTopic],
         limit: usize,
+        offset: usize,
         market: bool,
     ) -> Result<SearchResults, Error> {
         #[derive(Deserialize)]
@@ -2068,6 +2090,9 @@ impl WebApi {
             .query("q", encoded_query)
             .query("type", &type_query_param)
             .query("limit", limit.to_string());
+        if offset > 0 {
+            request = request.query("offset", offset.to_string());
+        }
         if market {
             request = request.query("market", "from_token");
         }

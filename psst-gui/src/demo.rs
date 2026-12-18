@@ -547,6 +547,18 @@ pub fn fill(app: &mut App) {
 }
 
 /// Lyrics for the first demo song; the others have none.
+/// More songs for the demo's search, a page at a time, running out after a few pages.
+pub fn more_tracks(offset: usize) -> Vector<Arc<Track>> {
+    if offset >= 40 {
+        return Vector::new();
+    }
+    let w = world();
+    let n = w.tracks.len().max(1);
+    (0..10)
+        .map(|i| w.tracks[(offset + i * 7) % n].clone())
+        .collect()
+}
+
 pub fn lyrics(track_id: &str) -> Option<TrackLyrics> {
     if track_id != id('t', 0) {
         return None;

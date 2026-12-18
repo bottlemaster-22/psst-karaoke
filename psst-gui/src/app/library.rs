@@ -65,6 +65,19 @@ pub fn describe(err: &Error) -> String {
     }
 }
 
+/// Songs past a search's first page, asked for a page at a time.
+#[derive(Clone, Default)]
+pub struct MoreSongs {
+    pub tracks: Vec<Arc<Track>>,
+    pub loading: bool,
+    /// Spotify has no more, or the list is as long as it gets.
+    pub done: bool,
+    pub error: Option<String>,
+}
+
+/// The most songs a search lists.
+const SEARCH_SONGS_CAP: usize = 100;
+
 #[derive(Clone, Default)]
 pub struct PlaylistPage {
     pub info: Load<Arc<Playlist>>,
@@ -104,6 +117,7 @@ pub struct Library {
     pub album_pages: HashMap<Arc<str>, Load<Arc<Album>>>,
     pub artist_pages: HashMap<Arc<str>, ArtistPage>,
     pub searches: HashMap<String, Load<Arc<SearchResults>>>,
+    pub more_songs: HashMap<String, MoreSongs>,
 }
 
 impl Library {
@@ -190,7 +204,8 @@ impl Library {
             Route::Album(link) => self.load_album(&link.id, true, jobs),
             Route::Artist(link) => self.load_artist(&link.id, true, jobs),
             Route::Search(query) => {
-                self.searches.remove(query);
+                self.searches.remove(query.trim());
+                self.more_songs.remove(query.trim());
                 self.search(query, jobs);
             }
             Route::Queue | Route::Settings(_) => {}
@@ -371,6 +386,36 @@ impl Library {
         }
     }
 
+    /// Asks for the next page of songs for a search whose first page held `first`.
+    pub fn more_songs(&mut self, query: &str, first: &[Arc<Track>], jobs: &Jobs) {
+        let query = query.trim().to_string();
+        let more = self.more_songs.entry(query.clone()).or_default();
+        if more.loading || more.done {
+            return;
+        }
+        more.loading = true;
+        more.error = None;
+        let offset = first.len() + more.tracks.len();
+        let mut seen: HashSet<TrackId> = first.iter().map(|t| t.id).collect();
+        seen.extend(more.tracks.iter().map(|t| t.id));
+        jobs.spawn(move || {
+            let result = WebApi::global().search_more_tracks(&query, offset);
+            Box::new(move |app: &mut App| {
+                let more = app.lib.more_songs.entry(query).or_default();
+                more.loading = false;
+                match result {
+                    Ok(page) => {
+                        let got = page.len();
+                        more.tracks
+                            .extend(page.into_iter().filter(|t| seen.insert(t.id)));
+                        more.done = got < 5 || offset + got >= SEARCH_SONGS_CAP;
+                    }
+                    Err(err) => more.error = Some(describe(&err)),
+                }
+            })
+        });
+    }
+
     pub fn search(&mut self, query: &str, jobs: &Jobs) {
         let query = query.trim().to_string();
         if query.is_empty() {
@@ -381,6 +426,7 @@ impl Library {
         }
         if self.searches.len() > 24 {
             self.searches.clear();
+            self.more_songs.clear();
         }
         self.searches.insert(query.clone(), Load::Loading);
         jobs.spawn(move || {
