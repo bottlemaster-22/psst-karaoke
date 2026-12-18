@@ -363,12 +363,22 @@ impl WebApi {
     fn for_all_pages<T: DeserializeOwned + Clone>(
         &self,
         request: &RequestBuilder,
+        func: impl FnMut(Page<T>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.for_pages(request, 0, func)
+    }
+
+    /// Like `for_all_pages`, from `start` items in.
+    fn for_pages<T: DeserializeOwned + Clone>(
+        &self,
+        request: &RequestBuilder,
+        start: usize,
         mut func: impl FnMut(Page<T>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         // Lists load whole, up to the cap in Settings. Tables only draw the rows
         // on screen, so long lists stay cheap to show.
         let mut limit = 50;
-        let mut offset = 0;
+        let mut offset = start;
         loop {
             let req = request
                 .clone()
@@ -1380,7 +1390,22 @@ impl WebApi {
     pub fn get_album(&self, id: &str) -> Result<Cached<Arc<Album>>, Error> {
         let request = &RequestBuilder::new(format!("v1/albums/{id}"), Method::Get, None)
             .query("market", "from_token");
-        let result = self.load_cached(request, "album", id)?;
+        let mut result: Cached<Arc<Album>> = self.load_cached(request, "album", id)?;
+        // The album carries only its first 50 songs; long ones have the rest on their own.
+        let have = result.data.tracks.len();
+        if have >= 50 {
+            let rest = RequestBuilder::new(format!("v1/albums/{id}/tracks"), Method::Get, None)
+                .query("market", "from_token");
+            let mut more = Vector::new();
+            let loaded = self.for_pages(&rest, have, |page: Page<Arc<Track>>| {
+                more.append(page.items);
+                Ok(())
+            });
+            match loaded {
+                Ok(()) => Arc::make_mut(&mut result.data).tracks.append(more),
+                Err(err) => log::warn!("cannot load the rest of album {id}: {err}"),
+            }
+        }
         Ok(result)
     }
 }
