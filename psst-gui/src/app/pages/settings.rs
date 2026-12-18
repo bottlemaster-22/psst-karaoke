@@ -727,7 +727,7 @@ fn lyrics(app: &mut App, ui: &mut Ui) {
         app.lyrics.apply_config(&app.config);
         if let Some(track) = app.player.now_track() {
             let own = app.dynamic.offset(&track.id);
-            app.lyrics.set_offset(offset + own);
+            app.lyrics.set_offset(offset, own);
         }
     }
     row(

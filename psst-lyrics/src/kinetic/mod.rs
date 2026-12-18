@@ -4,6 +4,7 @@
 mod compose;
 pub mod director;
 pub mod film;
+pub mod hearing;
 mod lexicon;
 pub mod music;
 mod render;
@@ -181,9 +182,31 @@ impl Kinetic {
 
     /// Shows the film `ms` milliseconds later (positive) or earlier (negative).
     pub fn set_offset_ms(&mut self, ms: i32) {
-        let offset = -(ms as f64) / 1000.0;
-        if (offset - self.clock.offset).abs() > 1e-6 {
+        self.set_offsets_ms(ms, 0);
+    }
+
+    /// Shows the film later by `all_ms` (positive) or earlier, of which `song_ms` moves only
+    /// the words: the song's own lyric timing. The beat follows the rest, which makes up for
+    /// the sound reaching the ears late.
+    pub fn set_offsets_ms(&mut self, all_ms: i32, song_ms: i32) {
+        let offset = -(all_ms as f64) / 1000.0;
+        let shift = song_ms as f32 / 1000.0;
+        if (offset - self.clock.offset).abs() > 1e-6 || shift != self.composer.music_shift {
             self.clock.offset = offset;
+            self.composer.music_shift = shift;
+            self.dirty = true;
+        }
+    }
+
+    /// The beat heard live while the song plays, for a film made without hearing it.
+    pub fn set_live_music(&mut self, music: Option<Arc<music::Music>>) {
+        let same = match (&self.composer.live, &music) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.composer.live = music;
             self.dirty = true;
         }
     }

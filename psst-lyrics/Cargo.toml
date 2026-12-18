@@ -17,6 +17,7 @@ base64 = "0.22"
 wgpu = { version = "30", default-features = false, features = ["dx12", "metal", "vulkan", "wgsl", "std"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 env_logger = { version = "0.11" }
+realfft = "3"
 
 [features]
 # Lets `--bench` measure against wgpu's no-op backend (WGPU_BACKEND=noop WGPU_NOOP_BACKEND=1),
@@ -28,4 +29,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphic
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+symphonia = { version = "0.5.4", default-features = false, features = ["ogg", "vorbis"] }
 

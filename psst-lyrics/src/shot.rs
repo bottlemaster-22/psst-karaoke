@@ -490,6 +490,7 @@ fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), Stri
         lyrics: &lyrics,
         cover: Some(&art),
         analysis: analysis.as_ref(),
+        hearing: None,
         genres: &shot.genres,
         pictures: &pictures,
         look: shot.look,

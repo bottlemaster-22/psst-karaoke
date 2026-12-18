@@ -86,6 +86,10 @@ pub struct App {
     pub player: playback::Player,
     pub lyrics: lyrics::Lyrics,
     pub dynamic: Dynamic,
+    /// Hears what plays, so Dynamic Lyrics follow the real beat.
+    listener: crate::listen::Listener,
+    listen_song: Option<crate::listen::Song>,
+    live_generation: u64,
     pub toasts: Vec<Toast>,
     pub accent: Color32,
     pub artwork_accent: Option<Color32>,
@@ -143,6 +147,9 @@ impl App {
             focus_search: false,
             lib: Library::default(),
             dynamic,
+            listener: crate::listen::Listener::start(),
+            listen_song: None,
+            live_generation: 0,
             toasts: Vec::new(),
             accent: theme::EMBER,
             artwork_accent: None,
@@ -235,6 +242,7 @@ impl App {
             self.on_track_change(event);
             changed = true;
         }
+        self.listen();
         if self.save_at.is_some_and(|at| Instant::now() >= at) {
             self.save_now();
         }
@@ -246,7 +254,16 @@ impl App {
         self.lyrics
             .track_changed(track.clone(), &self.jobs, &self.dynamic);
         let own = track.as_ref().map_or(0, |t| self.dynamic.offset(&t.id));
-        self.lyrics.set_offset(self.config.lyrics_offset_ms + own);
+        self.lyrics.set_offset(self.config.lyrics_offset_ms, own);
+        self.listen_song = track.as_ref().filter(|t| !t.is_local).map(|t| {
+            let key = t.id.0.to_base62();
+            crate::listen::Song {
+                folder: self.dynamic.dir().join(&key),
+                key,
+                track: t.clone(),
+                duration: t.duration.as_secs_f32(),
+            }
+        });
         let cover = track
             .as_ref()
             .and_then(|t| t.album.as_ref())
@@ -264,6 +281,34 @@ impl App {
         }
         self.player.remember(&mut self.config);
         self.save_soon();
+    }
+
+    /// Keeps the listener up with the player, hands the beat it hears to the lyrics, and has
+    /// songs heard through made again from what was heard.
+    fn listen(&mut self) {
+        self.listener.update(
+            self.listen_song.as_ref(),
+            self.player.anchor(),
+            self.player.is_playing(),
+        );
+        if let Some(song) = &self.listen_song {
+            let (generation, music) = self.listener.live(&song.key);
+            if generation != self.live_generation {
+                self.live_generation = generation;
+                self.lyrics.set_live_music(&song.key, music);
+            }
+        }
+        for heard in self.listener.take_heard() {
+            log::info!(
+                "listening: heard {} through ({:.0}%), making its film again",
+                heard.track.name,
+                heard.coverage * 100.0
+            );
+            if self.config.dynamic_auto_process {
+                self.dynamic
+                    .heard_through(heard.track, &self.jobs, &self.config);
+            }
+        }
     }
 
     /// When the app needs to look at something again without input.
@@ -620,8 +665,7 @@ impl App {
         };
         let offset = self.dynamic.offset(&track.id) + delta_ms;
         self.dynamic.set_offset(&track.id, offset);
-        self.lyrics
-            .set_offset(self.config.lyrics_offset_ms + offset);
+        self.lyrics.set_offset(self.config.lyrics_offset_ms, offset);
         let text = match offset {
             0 => "Lyrics timing reset for this song".to_string(),
             o if o > 0 => format!("Lyrics {:.1} s later for this song", o as f32 / 1000.0),

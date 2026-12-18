@@ -58,6 +58,9 @@ pub struct Lyrics {
     cover: Option<Arc<Cover>>,
     film: FilmState,
     offset_ms: i32,
+    song_offset_ms: i32,
+    /// The beat heard live, with the song it belongs to.
+    live: Option<(String, Arc<kinetic::music::Music>)>,
     text_scale: f32,
     center: bool,
     options: kinetic::Options,
@@ -84,6 +87,8 @@ impl Lyrics {
             cover: None,
             film: FilmState::None,
             offset_ms: config.lyrics_offset_ms,
+            song_offset_ms: 0,
+            live: None,
             text_scale: 1.0,
             center: true,
             options: kinetic::Options::default(),
@@ -147,14 +152,34 @@ impl Lyrics {
     }
 
     /// Lyrics `ms` milliseconds later (positive) or earlier: the global offset plus the song's.
-    pub fn set_offset(&mut self, ms: i32) {
-        self.offset_ms = ms;
+    /// The lyric timing: `global_ms` for every song, plus `song_ms` for this one. The beat
+    /// moves with the global part alone.
+    pub fn set_offset(&mut self, global_ms: i32, song_ms: i32) {
+        self.offset_ms = global_ms + song_ms;
+        self.song_offset_ms = song_ms;
         if let Some(stage) = &mut self.stage {
-            stage.set_offset_ms(ms);
+            stage.set_offset_ms(self.offset_ms);
         }
         if let Some(kinetic) = &mut self.kinetic {
-            kinetic.set_offset_ms(ms);
+            kinetic.set_offsets_ms(self.offset_ms, song_ms);
         }
+    }
+
+    /// The beat heard live of song `key`.
+    pub fn set_live_music(&mut self, key: &str, music: Option<Arc<kinetic::music::Music>>) {
+        self.live = music.map(|m| (key.to_string(), m));
+        self.give_live();
+    }
+
+    fn give_live(&mut self) {
+        let Some(kinetic) = &mut self.kinetic else {
+            return;
+        };
+        let music = match (&self.live, kinetic.track_id()) {
+            (Some((key, music)), Some(id)) if key == id => Some(music.clone()),
+            _ => None,
+        };
+        kinetic.set_live_music(music);
     }
 
     fn info(&self) -> Option<TrackInfo> {
@@ -448,13 +473,14 @@ impl Lyrics {
                         text,
                     );
                     kinetic.set_options(self.options);
-                    kinetic.set_offset_ms(self.offset_ms);
+                    kinetic.set_offsets_ms(self.offset_ms, self.song_offset_ms);
                     self.kinetic = Some(kinetic);
                     self.synced = None;
                 }
                 let kinetic = self.kinetic.as_mut().unwrap();
                 kinetic.set_film(Some(film), &photos);
                 kinetic.resize(w, h);
+                self.give_live();
                 self.sync(player, false);
                 self.kinetic.as_mut().unwrap().render_timed(view, timer);
                 true

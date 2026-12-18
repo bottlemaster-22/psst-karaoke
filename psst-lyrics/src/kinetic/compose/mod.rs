@@ -15,6 +15,7 @@ use cosmic_text::Weight;
 
 use super::{
     film::*,
+    music::{Music, Source},
     render::{Blend, Instance, Paint},
 };
 use crate::text::{TextEngine, TextStyle};
@@ -418,6 +419,10 @@ pub struct Composer {
     /// The colour right behind the word being drawn, when a layout sets words on a band or a
     /// label rather than on the stage.
     ground: Option<[f32; 3]>,
+    /// The beat heard live, for a film made without hearing the song.
+    pub live: Option<Arc<Music>>,
+    /// How far the music runs ahead of the words: the song's own lyric timing.
+    pub music_shift: f32,
 }
 
 impl Composer {
@@ -430,6 +435,8 @@ impl Composer {
             runs: Vec::with_capacity(16),
             spot: None,
             ground: None,
+            live: None,
+            music_shift: 0.0,
         }
     }
 
@@ -663,7 +670,14 @@ impl Composer {
         };
         let pal = film.palette.toned(scene.tone);
         let back = shot.back.unwrap_or(scene.back);
-        let music = &film.music;
+        // The beat: heard in the recording, or heard live while it plays. A beat guessed from
+        // the lines is only a guess, and the picture doesn't move to it.
+        let music: &Music = match &self.live {
+            Some(live) if film.music.source != Source::Audio => live,
+            _ => &film.music,
+        };
+        let heard = music.source == Source::Audio;
+        let mt = if heard { t + self.music_shift } else { t };
         let stage = if back == Back::Paper { pal.paper } else { pal.bg };
         let c = Ctx {
             film,
@@ -680,10 +694,10 @@ impl Composer {
             u: w.min(h),
             motion,
             flashes: !options.no_flashes,
-            energy: music.energy_at(t),
-            pulse: music.pulse(t),
-            bar: music.bar_pulse(t),
-            hit: music.hit(t),
+            energy: music.energy_at(mt),
+            pulse: if heard { music.pulse(mt) } else { 0.0 },
+            bar: if heard { music.bar_pulse(mt) } else { 0.0 },
+            hit: music.hit(mt),
             stage,
         };
 
@@ -1259,6 +1273,7 @@ mod tests {
             lyrics: &payload,
             cover: Some(&art),
             analysis: None,
+            hearing: None,
             genres: &[],
             pictures: &[],
             look: None,

@@ -24,6 +24,9 @@ pub struct Music {
     pub energy: Vec<u8>,
     /// Drops and hard hits, in seconds.
     pub hits: Vec<f32>,
+    /// How hard each beat really hits, 0..255; empty when every beat counts in full.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strength: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +77,11 @@ impl Music {
         self.downbeats.binary_search(&(index as u32)).is_ok()
     }
 
+    /// How hard beat `index` hits, 0..1: what was heard, or 1 when nothing says otherwise.
+    pub fn strength(&self, index: usize) -> f32 {
+        self.strength.get(index).map_or(1.0, |&s| s as f32 / 255.0)
+    }
+
     /// 1 on a beat, falling away before the next: downbeats land full, the others softer.
     pub fn pulse(&self, t: f32) -> f32 {
         let Some((i, since)) = self.beat_at(t) else {
@@ -83,8 +91,8 @@ impl Music {
         if since > len * 1.5 {
             return 0.0;
         }
-        let strength = if self.is_downbeat(i) { 1.0 } else { 0.55 };
-        strength * (-since / (len * 0.22).max(0.05)).exp()
+        let accent = if self.is_downbeat(i) { 1.0 } else { 0.55 };
+        accent * self.strength(i) * (-since / (len * 0.22).max(0.05)).exp()
     }
 
     /// 1 on the first beat of a bar, falling away over the bar.
@@ -367,6 +375,7 @@ impl Analysis {
             downbeats,
             energy,
             hits,
+            strength: Vec::new(),
         };
         (music, feel, sections)
     }
@@ -398,34 +407,7 @@ impl Analysis {
                 *slot = slot.max(v);
             }
         }
-        // Follow the peaks quickly and let go slowly, then smooth over about a second.
-        let mut follow = Vec::with_capacity(n);
-        let mut level = db[0];
-        for &v in &db {
-            level = if v > level {
-                level + (v - level) * 0.6
-            } else {
-                level + (v - level) * 0.12
-            };
-            follow.push(level);
-        }
-        let radius = 4usize;
-        let smooth: Vec<f32> = (0..n)
-            .map(|i| {
-                let a = i.saturating_sub(radius);
-                let b = (i + radius + 1).min(n);
-                follow[a..b].iter().sum::<f32>() / (b - a) as f32
-            })
-            .collect();
-        let mut sorted = smooth.clone();
-        sorted.sort_by(f32::total_cmp);
-        let lo = sorted[(sorted.len() as f32 * 0.08) as usize];
-        let hi = sorted[((sorted.len() as f32 * 0.97) as usize).min(sorted.len() - 1)];
-        let range = (hi - lo).max(4.0);
-        smooth
-            .iter()
-            .map(|&v| (((v - lo) / range).clamp(0.0, 1.0) * 0.92 * 255.0 + 0.08 * 255.0) as u8)
-            .collect()
+        shape_envelope(&db)
     }
 
     /// Hard hits and drops: sudden jumps in loudness, kept apart.
@@ -463,6 +445,43 @@ impl Analysis {
         }
         kept.into_iter().map(|h| h.0).collect()
     }
+}
+
+/// Loudness in decibels every [`ENERGY_STEP`] made into 0..255: following the peaks quickly,
+/// letting go slowly, smoothed over about a second and scaled to the song's own range.
+pub(crate) fn shape_envelope(db: &[f32]) -> Vec<u8> {
+    let n = db.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    // Follow the peaks quickly and let go slowly, then smooth over about a second.
+    let mut follow = Vec::with_capacity(n);
+    let mut level = db[0];
+    for &v in db {
+        level = if v > level {
+            level + (v - level) * 0.6
+        } else {
+            level + (v - level) * 0.12
+        };
+        follow.push(level);
+    }
+    let radius = 4usize;
+    let smooth: Vec<f32> = (0..n)
+        .map(|i| {
+            let a = i.saturating_sub(radius);
+            let b = (i + radius + 1).min(n);
+            follow[a..b].iter().sum::<f32>() / (b - a) as f32
+        })
+        .collect();
+    let mut sorted = smooth.clone();
+    sorted.sort_by(f32::total_cmp);
+    let lo = sorted[(sorted.len() as f32 * 0.08) as usize];
+    let hi = sorted[((sorted.len() as f32 * 0.97) as usize).min(sorted.len() - 1)];
+    let range = (hi - lo).max(4.0);
+    smooth
+        .iter()
+        .map(|&v| (((v - lo) / range).clamp(0.0, 1.0) * 0.92 * 255.0 + 0.08 * 255.0) as u8)
+        .collect()
 }
 
 /// A beat grid that explains when the lines start, if there clearly is one: the period and

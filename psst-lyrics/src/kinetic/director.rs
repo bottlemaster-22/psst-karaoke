@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use super::{
     film::*,
     lexicon::{self, Idea, Voice},
+    hearing::Hearing,
     music::{self, Analysis, Feel, HeardSection, Music, Source},
 };
 use crate::{
@@ -29,6 +30,8 @@ pub struct FilmInput<'a> {
     pub cover: Option<&'a Cover>,
     /// Spotify's audio analysis of the recording, when it could be had.
     pub analysis: Option<&'a Analysis>,
+    /// What Psst heard of the song as it played, when it has.
+    pub hearing: Option<&'a Hearing>,
     /// The artists' genres, as Spotify names them.
     pub genres: &'a [String],
     /// Pictures beside the cover.
@@ -222,10 +225,23 @@ pub fn direct(input: &FilmInput) -> Film {
         Vec::new()
     };
 
-    // The beat and loudness: heard, or guessed from the lines.
-    let (mut music, feel, heard) = match input.analysis {
-        Some(a) => a.hear(duration),
-        None => (Music::default(), Feel::default(), Vec::new()),
+    // The beat and loudness: heard as it played, from Spotify's analysis, or guessed from the
+    // lines. A hearing without a clear beat still knows the loudness and the sections.
+    let (mut music, feel, heard) = match (input.hearing, input.analysis) {
+        (Some(h), _) if h.coverage >= 0.6 && h.clarity >= 0.3 => {
+            (h.music.clone(), h.feel, h.sections.clone())
+        }
+        (_, Some(a)) => a.hear(duration),
+        (Some(h), None) if h.coverage >= 0.6 => {
+            let mut m = h.music.clone();
+            m.source = Source::None;
+            m.tempo = 0.0;
+            m.beats.clear();
+            m.downbeats.clear();
+            m.strength.clear();
+            (m, h.feel, h.sections.clone())
+        }
+        _ => (Music::default(), Feel::default(), Vec::new()),
     };
     if music.source != Source::Audio && !lines.is_empty() {
         let onsets: Vec<f32> = lines.iter().map(|l| l.start).collect();
@@ -2472,6 +2488,7 @@ mod tests {
             lyrics,
             cover: None,
             analysis: None,
+            hearing: None,
             genres: &[],
             pictures: &[],
             look: None,

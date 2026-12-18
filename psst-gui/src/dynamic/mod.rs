@@ -37,6 +37,8 @@ struct Record {
     version: u32,
     /// The song's own lyric timing, on top of the global offset.
     offset_ms: i32,
+    /// The film was made from the song as Psst heard it play.
+    heard: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -174,6 +176,19 @@ impl Dynamic {
             .tracks
             .get(&id.0.to_base62())
             .map_or(0, |r| r.offset_ms)
+    }
+
+    /// A song was heard through: make its film again from what was heard, unless it already
+    /// was.
+    pub fn heard_through(&mut self, track: Arc<Track>, jobs: &Jobs, config: &Config) {
+        let made_from_it = self
+            .index
+            .tracks
+            .get(&track.id.0.to_base62())
+            .is_some_and(|r| r.film && r.heard && r.version == kinetic::FILM_VERSION);
+        if !made_from_it {
+            self.enqueue_forced(vec![track], jobs, config);
+        }
     }
 
     pub fn set_offset(&mut self, id: &TrackId, offset_ms: i32) {
@@ -371,6 +386,23 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
         }
     };
 
+    // What Psst heard of the song as it played.
+    let folder = dir.join(&id);
+    let hearing = fs::read(folder.join(crate::listen::HEARD_FILE))
+        .ok()
+        .and_then(|bytes| kinetic::hearing::Heard::load(&mut bytes.as_slice()).ok())
+        .and_then(|heard| heard.hear(track.duration.as_secs_f32()));
+    if let Some(h) = &hearing {
+        log::info!(
+            "dynamic lyrics: heard {:.0}% of {}: {:.1} bpm, beat clarity {:.2}, key {}",
+            h.coverage * 100.0,
+            track.name,
+            h.music.tempo,
+            h.clarity,
+            h.key.map_or("unknown".into(), |k| k.name())
+        );
+    }
+
     let film = kinetic::direct(&kinetic::FilmInput {
         track_id: &id,
         title: &track.name,
@@ -380,12 +412,12 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
         lyrics: &payload,
         cover: cover.as_ref(),
         analysis: analysis.as_ref(),
+        hearing: hearing.as_ref(),
         genres: &genres,
         pictures: &pictures,
         look: None,
     });
 
-    let folder = dir.join(&id);
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec(&film).map_err(|e| e.to_string())?;
     fs::write(folder.join("film.json"), json).map_err(|e| e.to_string())?;
@@ -408,6 +440,7 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
             .unwrap_or(0),
         version: kinetic::FILM_VERSION,
         offset_ms: 0,
+        heard: hearing.is_some_and(|h| h.coverage >= 0.85),
     })
 }
 
