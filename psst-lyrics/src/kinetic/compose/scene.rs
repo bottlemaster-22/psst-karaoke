@@ -628,10 +628,9 @@ impl Composer {
             self.blend(Blend::Normal);
         }
         if c.back == Back::Screen || c.look == Look::Neon {
-            let mut q = Instance::new(Paint::Scan, center, [w, h]);
-            q.color = [0.0, 0.0, 0.0, 1.0];
-            q.params = [(c.u / 260.0).max(2.0), 0.0, if c.back == Back::Screen { 0.3 } else { 0.12 }, 0.0];
-            self.instances.push(q);
+            // Drawn with the grain, in the same pass over the screen.
+            let strength = if c.back == Back::Screen { 0.3 } else { 0.12 };
+            self.scan = Some(((c.u / 260.0).max(2.0), strength));
         }
         if matches!(c.look, Look::Zine | Look::Editorial) || c.back == Back::Paper {
             let mut q = Instance::new(Paint::Noise, center, [w, h]);
@@ -768,13 +767,18 @@ impl Composer {
             Look::Swiss | Look::Editorial | Look::Zine => 0.0,
             _ => 0.28,
         };
-        if grain == 0.0 && vignette == 0.0 {
+        let scan = self.scan.take();
+        if grain == 0.0 && vignette == 0.0 && scan.is_none() {
             return;
         }
         self.blend(Blend::Normal);
         let mut q = Instance::new(Paint::Grain, c.center(), [c.w, c.h]);
         q.color = [0.0, 0.0, 0.0, 1.0];
         q.params = [grain, (c.u / 700.0).max(1.0), vignette, 0.3];
+        if let Some((period, strength)) = scan {
+            q.fx = [period, strength, 0.0, 0.0];
+            q.color2 = [0.0, 0.0, 0.0, 1.0];
+        }
         self.instances.push(q);
     }
 }

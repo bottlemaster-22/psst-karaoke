@@ -120,6 +120,23 @@ impl Kinetic {
         self.composer.instances.len()
     }
 
+    /// The screens' worth of pixels the last frame's quads cover, by what they paint.
+    pub(crate) fn coverage_by_paint(&self) -> [f32; 20] {
+        let (w, h) = (self.width as f32, self.height as f32);
+        let mut out = [0.0f32; 20];
+        for q in &self.composer.instances {
+            let (sin, cos) = q.xform[0].sin_cos();
+            let (sin, cos) = (sin.abs(), cos.abs());
+            let hx = (cos * q.size[0] + sin * q.size[1]) * 0.5;
+            let hy = (sin * q.size[0] + cos * q.size[1]) * 0.5;
+            let x = ((q.center[0] + hx).min(w) - (q.center[0] - hx).max(0.0)).max(0.0);
+            let y = ((q.center[1] + hy).min(h) - (q.center[1] - hy).max(0.0)).max(0.0);
+            let paint = (q.xform[2] + 0.5) as usize;
+            out[paint.min(19)] += x * y * (q.size[0] * q.size[1]) / (4.0 * hx * hy).max(1e-6) / (w * h).max(1.0);
+        }
+        out
+    }
+
     /// The pixels the last frame's quads cover on screen, as a multiple of the screen: the
     /// fragment work it asked of the GPU.
     pub(crate) fn coverage(&self) -> f32 {

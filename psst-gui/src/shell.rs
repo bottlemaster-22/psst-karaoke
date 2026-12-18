@@ -216,7 +216,7 @@ impl ApplicationHandler<UserEvent> for Shell {
                     soon(due);
                 }
             }
-            let cap = run.app.fps_cap(run.refresh_hz);
+            let cap = run.app.fps_cap(run.refresh_hz, run.focused);
             if let Some(due) = run.app.stage_next_frame(run.refresh_hz, cap) {
                 if due <= now + Duration::from_micros(900) {
                     if let Some(perf) = &mut run.perf {

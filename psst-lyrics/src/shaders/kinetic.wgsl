@@ -292,15 +292,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             }
             return finish(c.rgb, a * c.a);
         }
-        // GRAIN: film grain, then a vignette of colour over it, in one pass. params: grain
-        // strength, grain cell, vignette strength, vignette start.
+        // GRAIN: scanlines, film grain over them, then a vignette of colour over it all, in one
+        // pass. params: grain strength, grain cell, vignette strength, vignette start.
+        // fx: scanline period and strength, in color2.
         case 5u: {
             let cell = floor(in.pos.xy / max(in.params.y, 1.0));
             let n = hash(cell + vec2<f32>(fract(g.misc.x * 7.13) * 91.0, fract(g.misc.x * 3.7) * 57.0)) - 0.5;
             let rgb = select(vec3<f32>(0.0), vec3<f32>(1.0), n > 0.0);
             let grain = finish(rgb, abs(n) * in.params.x);
             let dark = finish(in.color.rgb, vignette(in.local, in.size, in.params.z, in.params.w));
-            return dark + grain * (1.0 - dark.a);
+            let top = dark + grain * (1.0 - dark.a);
+            if (in.fx.y <= 0.0) {
+                return top;
+            }
+            let wave = 0.5 + 0.5 * cos(in.pos.y * TAU / max(in.fx.x, 1.0));
+            let scan = finish(in.color2.rgb, wave * wave * in.fx.y);
+            return top + scan * (1.0 - top.a);
         }
         // GRADIENT from color to color2. fx: angle (0 runs downward), radial.
         case 6u: {
@@ -448,11 +455,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             let a = band(fract(s), in.params.z, soft) * smoothstep(0.0, 0.18, r);
             let c = mix(in.color2, in.color, a);
             return finish(c.rgb, c.a);
-        }
-        // SCAN: lines across, every params.x pixels; params.z strength.
-        case 14u: {
-            let s = 0.5 + 0.5 * cos(in.pos.y * TAU / max(in.params.x, 1.0));
-            return finish(in.color.rgb, s * s * in.params.z);
         }
         // IRIS: everything outside a circle of params.x around fx.xy; params.y softens it.
         case 15u: {

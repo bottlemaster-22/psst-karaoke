@@ -719,6 +719,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let mut built = Vec::with_capacity(frames);
     let mut quads = 0usize;
     let (mut cover, mut cover_max) = (0.0f64, 0.0f32);
+    let mut by_paint = [0.0f64; 20];
     for frame in 0..frames {
         player.sync(t, false);
         let started = Instant::now();
@@ -731,6 +732,9 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
         let covered = player.coverage();
         cover += covered as f64;
         cover_max = cover_max.max(covered);
+        for (total, v) in by_paint.iter_mut().zip(player.coverage_by_paint()) {
+            *total += v as f64;
+        }
         if frame % 4 == 3 {
             device
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -751,14 +755,31 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
             samples[samples.len() - 1]
         )
     };
+    const PAINTS: [&str; 17] = [
+        "rect", "glyph", "image", "star", "ring", "grain", "gradient", "rays", "blob", "aura",
+        "stripes", "grid", "noise", "tunnel", "scan", "iris", "dots",
+    ];
+    let mut paints: Vec<(usize, f64)> = by_paint
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (i, v / frames as f64))
+        .filter(|(_, v)| *v >= 0.01)
+        .collect();
+    paints.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let paints: Vec<String> = paints
+        .iter()
+        .map(|(i, v)| format!("{} {v:.2}", PAINTS.get(*i).unwrap_or(&"?")))
+        .collect();
     Ok(format!(
         "{frames} frames, at most {quads} quads (warm-up of the whole song {:.0} ms)\n  \
          pixels shaded: {:.1}× the screen on average, {:.1}× at most\n  \
+         by paint: {}\n  \
          building the frame (layout, effects, quads): {}\n  \
          whole frame with upload and submit: {}",
         warm.as_secs_f64() * 1e3,
         cover / frames as f64,
         cover_max,
+        paints.join(", "),
         summary(&mut built),
         summary(&mut samples),
     ))

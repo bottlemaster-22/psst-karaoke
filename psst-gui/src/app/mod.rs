@@ -320,8 +320,15 @@ impl App {
         at
     }
 
-    pub fn fps_cap(&self, display_hz: f64) -> f64 {
-        self.config.fps_cap.hz(display_hz)
+    /// The most frames a second the lyrics draw at; fewer while another window, such as a
+    /// game, has the focus.
+    pub fn fps_cap(&self, display_hz: f64, focused: bool) -> f64 {
+        let hz = self.config.fps_cap.hz(display_hz);
+        if focused {
+            hz
+        } else {
+            self.config.unfocused_fps.hz(hz)
+        }
     }
 
     pub fn stage_next_frame(&self, refresh_hz: f64, cap_hz: f64) -> Option<Instant> {

@@ -22,7 +22,7 @@ pub enum Paint {
     Grid = 11,
     Noise = 12,
     Tunnel = 13,
-    Scan = 14,
+    // 14 was scanlines, now drawn with the grain.
     Iris = 15,
     Dots = 16,
 }

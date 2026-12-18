@@ -237,13 +237,28 @@ impl Composer {
         skew: f32,
         ink: Ink,
     ) {
-        let mut q = Instance::new(
-            Paint::Glyph,
-            center,
-            [g.size[0] * scale[0], g.size[1] * scale[1]],
-        );
-        q.xform = [rot, skew, Paint::Glyph as u32 as f32, scale[0].min(scale[1])];
-        q.uv = g.uv;
+        // The tile has room around the letter for a glow and blur. Without them only the edge
+        // and its outline need drawing: trim the quad to that, so the GPU shades a third of
+        // the pixels it otherwise would.
+        let px = scale[0].min(scale[1]).max(1e-3);
+        let (size, uv) = if ink.glow <= 0.0 {
+            let keep = ((ink.outline + ink.blur + 2.0) / px).min(g.spread);
+            let trim = (g.spread - keep).max(0.0);
+            let du = (g.uv[2] - g.uv[0]) / g.size[0].max(1e-3) * trim;
+            let dv = (g.uv[3] - g.uv[1]) / g.size[1].max(1e-3) * trim;
+            (
+                [
+                    (g.size[0] - 2.0 * trim).max(1.0) * scale[0],
+                    (g.size[1] - 2.0 * trim).max(1.0) * scale[1],
+                ],
+                [g.uv[0] + du, g.uv[1] + dv, g.uv[2] - du, g.uv[3] - dv],
+            )
+        } else {
+            ([g.size[0] * scale[0], g.size[1] * scale[1]], g.uv)
+        };
+        let mut q = Instance::new(Paint::Glyph, center, size);
+        q.xform = [rot, skew, Paint::Glyph as u32 as f32, px];
+        q.uv = uv;
         q.color = ink.color;
         q.color2 = ink.glow_color;
         q.params = [g.spread, ink.outline, ink.glow, ink.blur];

@@ -7,7 +7,10 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, Sens
 use crate::{
     app::{jobs::Jobs, playback::EngineKind, widgets, App, Route},
     data::{
-        config::{dir_size, Accent, Engine, FpsCap, GpuPower, Intensity, LyricsMode, LyricsSize},
+        config::{
+            dir_size, Accent, Engine, FpsCap, GpuPower, Intensity, LyricsMode, LyricsSize,
+            Unfocused,
+        },
         AudioQuality, Config, TrackId,
     },
     dynamic::{Dynamic, Entry},
@@ -994,6 +997,23 @@ fn performance(app: &mut App, ui: &mut Ui) {
                 ui,
                 &mut app.config.fps_cap,
                 &[(FpsCap::Display, "Display"), (FpsCap::Fps60, "60"), (FpsCap::Fps30, "30")],
+                app.accent,
+            );
+        },
+    );
+    row(
+        ui,
+        "In the background",
+        "The lyrics' frame rate while another window has the focus, like a game.",
+        |ui| {
+            widgets::segmented(
+                ui,
+                &mut app.config.unfocused_fps,
+                &[
+                    (Unfocused::Same, "Same"),
+                    (Unfocused::Fps30, "30"),
+                    (Unfocused::Fps15, "15"),
+                ],
                 app.accent,
             );
         },

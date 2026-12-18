@@ -24,6 +24,9 @@ const APP_NAME: &str = "Psst";
 const CONFIG_FILENAME: &str = "config.json";
 const PROXY_ENV_VAR: &str = "SOCKS_PROXY";
 
+/// The one-time changes made to settings from older builds; see [`Config::migrate`].
+const SETTINGS_REV: u32 = 1;
+
 /// Everything Psst remembers between runs.  Unknown or missing fields fall
 /// back to their defaults, so configs from older builds keep working.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,11 +83,17 @@ pub struct Config {
 
     // Performance
     pub fps_cap: FpsCap,
+    /// The lyrics' frame rate while another window has the focus, such as a game.
+    pub unfocused_fps: Unfocused,
     pub gpu_power: GpuPower,
     pub pause_when_covered: bool,
     /// Shows what drawing costs, over the window.
     pub show_frame_cost: bool,
     pub low_priority: bool,
+    /// Which one-time changes have been made to these settings. Missing from older
+    /// configs, which read as 0.
+    #[serde(default)]
+    settings_rev: u32,
 
     // Integrations
     pub media_keys: bool,
@@ -148,11 +157,13 @@ impl Default for Config {
             animations: true,
             pinned: Vec::new(),
             home_shelves: true,
-            fps_cap: FpsCap::Display,
+            fps_cap: FpsCap::Fps60,
+            unfocused_fps: Unfocused::Fps30,
             gpu_power: GpuPower::LowPower,
             pause_when_covered: true,
             show_frame_cost: false,
             low_priority: true,
+            settings_rev: SETTINGS_REV,
             media_keys: true,
             lastfm_session_key: None,
             lastfm_api_key: None,
@@ -202,6 +213,7 @@ impl Config {
         log::info!("loading config: {path:?}");
         match serde_json::from_str::<Config>(&text) {
             Ok(mut config) => {
+                config.migrate();
                 config.sanitize();
                 config
             }
@@ -211,6 +223,15 @@ impl Config {
                 Config::default()
             }
         }
+    }
+
+    /// Moves settings from older builds onto better defaults, once.
+    fn migrate(&mut self) {
+        if self.settings_rev < 1 && self.fps_cap == FpsCap::Display {
+            // Drawing at a 144 Hz display's full rate cost a lot of GPU for little gain.
+            self.fps_cap = FpsCap::Fps60;
+        }
+        self.settings_rev = SETTINGS_REV;
     }
 
     fn sanitize(&mut self) {
@@ -530,8 +551,8 @@ pub enum Accent {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
 pub enum FpsCap {
     Fps30,
-    Fps60,
     #[default]
+    Fps60,
     Display,
 }
 
@@ -541,6 +562,26 @@ impl FpsCap {
             FpsCap::Fps30 => 30.0_f64.min(display_hz),
             FpsCap::Fps60 => 60.0_f64.min(display_hz),
             FpsCap::Display => display_hz,
+        }
+    }
+}
+
+/// The lyrics' frame rate while Psst is in the background.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub enum Unfocused {
+    Fps15,
+    #[default]
+    Fps30,
+    /// The same rate as in the foreground.
+    Same,
+}
+
+impl Unfocused {
+    pub fn hz(self, focused_hz: f64) -> f64 {
+        match self {
+            Unfocused::Fps15 => 15.0_f64.min(focused_hz),
+            Unfocused::Fps30 => 30.0_f64.min(focused_hz),
+            Unfocused::Same => focused_hz,
         }
     }
 }
@@ -601,7 +642,12 @@ mod tests {
             "soloist_path": null,
             "webapi_token": {"access_token": "a", "refresh_token": "r", "expires_at": 1}
         }"#;
-        let config: Config = serde_json::from_str(old).expect("old config parses");
+        let mut config: Config = serde_json::from_str(old).expect("old config parses");
+        assert_eq!(config.settings_rev, 0);
+        config.migrate();
+        assert_eq!(config.fps_cap, FpsCap::Fps60);
+        assert_eq!(config.unfocused_fps, Unfocused::Fps30);
+        assert_eq!(config.settings_rev, SETTINGS_REV);
         assert!(config.has_credentials());
         assert_eq!(config.soloist_key_value(), Some("key"));
         assert_eq!(config.webapi_client_id.as_deref(), Some("client"));

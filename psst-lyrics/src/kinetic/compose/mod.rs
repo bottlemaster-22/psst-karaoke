@@ -419,6 +419,8 @@ pub struct Composer {
     /// The colour right behind the word being drawn, when a layout sets words on a band or a
     /// label rather than on the stage.
     ground: Option<[f32; 3]>,
+    /// Scanlines to draw with the grain: period and strength.
+    scan: Option<(f32, f32)>,
     /// The beat heard live, for a film made without hearing the song.
     pub live: Option<Arc<Music>>,
     /// How far the music runs ahead of the words: the song's own lyric timing.
@@ -435,6 +437,7 @@ impl Composer {
             runs: Vec::with_capacity(16),
             spot: None,
             ground: None,
+            scan: None,
             live: None,
             music_shift: 0.0,
         }
@@ -656,6 +659,7 @@ impl Composer {
         self.runs.push((Blend::Normal, 0));
         self.spot = None;
         self.ground = None;
+        self.scan = None;
         let (w, h) = (size[0].max(1.0), size[1].max(1.0));
         if film.shots.is_empty() || film.scenes.is_empty() {
             return film.palette.bg;
