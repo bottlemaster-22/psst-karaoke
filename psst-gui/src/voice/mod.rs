@@ -1,16 +1,20 @@
 //! Timing every sung word from the song itself.
 //!
 //! Spotify's synced lyrics say when each line starts, often a little early or late, and
-//! nothing about the words within it. Once Psst has heard a song through, its audio goes to
-//! Whisper, a speech recogniser that runs on the CPU, a stretch at a time, with the lines
-//! sung just before as context. Whatever it makes out is matched to the lyrics
+//! nothing about the words within it. As Psst plays a song, its audio goes to Whisper, a
+//! speech recogniser that runs on the CPU, a stretch at a time, with the lines sung just
+//! before as context. Whatever it makes out is matched to the lyrics
 //! ([`psst_lyrics::align`]), so each line starts when its first words were really sung and
 //! each word lands where it was heard. The result is kept beside the song's film as
 //! [`TIMING_FILE`], and the film is made again from it.
 //!
-//! This runs once per song, on one background thread at the lowest priority, so a game
-//! keeps the CPU it wants; a four-minute song takes about a minute. The speech model, 57 MB,
-//! is downloaded the first time it is needed.
+//! Songs are rarely heard through in one go. Each stretch is timed once it has been heard
+//! whole, in whichever play that was; the words made out of it are kept ([`VOICED_FILE`]),
+//! and the lyrics are timed again from all of them, until every stretch has been.
+//!
+//! This runs on one background thread at the lowest priority, so a game keeps the CPU it
+//! wants; a four-minute song takes about a minute in all. The speech model, 57 MB, is
+//! downloaded the first time it is needed.
 
 pub mod tape;
 #[cfg(feature = "voice")]
@@ -34,14 +38,29 @@ use crate::data::Track;
 
 /// The lyrics as timed from the song, kept beside its film.
 pub const TIMING_FILE: &str = "timing.json";
+/// The words made out of each stretch of the song heard so far.
+pub const VOICED_FILE: &str = "voiced.json";
 
-/// A song heard through, to be timed.
+/// A song heard, all or in part, to be timed.
 pub struct Job {
     pub track: Arc<Track>,
     /// The song's Dynamic Lyrics folder, which holds its lyrics.
     pub folder: PathBuf,
     /// The song at [`tape::RATE`], mono, as it was heard.
     pub tape: Vec<f32>,
+    /// Per tenth of a second of the tape, whether it was heard.
+    pub heard: Vec<bool>,
+    /// The song's length in seconds; the tape runs a little past it.
+    pub length: f32,
+}
+
+/// How many words of `lines` start between `from` and `to` seconds.
+pub fn words_between(lines: &[LyricLine], from: f32, to: f32) -> usize {
+    lines
+        .iter()
+        .filter(|l| (from..to).contains(&(l.start_ms as f32 / 1000.0)))
+        .map(|l| l.text.split_whitespace().count())
+        .sum()
 }
 
 /// What [`TIMING_FILE`] holds.
@@ -50,9 +69,70 @@ pub struct Timing {
     /// The text of each line it was made for, to tell whether the lyrics changed since.
     pub texts: Vec<String>,
     pub lines: Vec<LyricLine>,
-    /// Words of the lyrics matched to words heard, of all of them.
+    /// Words of the lyrics matched to words heard, of those in the stretches heard.
     pub matched: usize,
     pub total: usize,
+    /// Every stretch of the song has been heard and timed: nothing more is taped.
+    #[serde(default = "yes")]
+    pub complete: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What [`VOICED_FILE`] holds: the words Whisper made out of the stretches heard so far.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Voiced {
+    /// The text of each line, as for [`Timing`].
+    pub texts: Vec<String>,
+    /// The stretches heard and listened to, `(from, to)` in seconds.
+    pub spans: Vec<(f32, f32)>,
+    pub words: Vec<psst_lyrics::align::HeardWord>,
+}
+
+impl Voiced {
+    /// What was kept in `folder` for these very lines, or nothing yet.
+    pub fn load(folder: &Path, lines: &[LyricLine]) -> Self {
+        let kept = fs::read(folder.join(VOICED_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Voiced>(&bytes).ok())
+            .filter(|v| v.texts.len() == lines.len() && v.texts.iter().zip(lines).all(|(t, l)| *t == l.text));
+        kept.unwrap_or_else(|| Voiced {
+            texts: lines.iter().map(|l| l.text.clone()).collect(),
+            ..Default::default()
+        })
+    }
+
+    /// Whether the stretch `(from, to)` has been listened to.
+    pub fn has(&self, from: f32, to: f32) -> bool {
+        self.spans.iter().any(|s| (s.0 - from).abs() < 0.05 && (s.1 - to).abs() < 0.05)
+    }
+}
+
+/// Whether the song in `folder` has been timed all through, so needs no tape.
+pub fn timed_through(folder: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Done {
+        #[serde(default = "yes")]
+        complete: bool,
+    }
+    fs::read(folder.join(TIMING_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Done>(&bytes).ok())
+        .is_some_and(|d| d.complete)
+}
+
+/// Whether the stretch `(from, to)` was heard whole, but for a moment or two lost: `heard`
+/// holds a flag per tenth of a second.
+pub fn heard_whole(heard: &[bool], from: f32, to: f32) -> bool {
+    let a = (from / tape::BLOCK_SECONDS).floor().max(0.0) as usize;
+    let b = ((to / tape::BLOCK_SECONDS).ceil() as usize).min(heard.len());
+    if b <= a {
+        return false;
+    }
+    let got = heard[a..b].iter().filter(|h| **h).count();
+    got as f32 >= (b - a) as f32 * 0.97
 }
 
 impl Timing {
@@ -294,6 +374,38 @@ mod tests {
     }
 
     #[test]
+    fn a_stretch_counts_as_heard_only_when_heard_whole() {
+        // 20 s of song, heard from 5 s to 15 s with a tenth of a second lost at 10 s.
+        let mut heard = vec![false; 200];
+        for (k, h) in heard.iter_mut().enumerate() {
+            *h = (50..150).contains(&k) && k != 100;
+        }
+        assert!(heard_whole(&heard, 5.0, 15.0));
+        assert!(heard_whole(&heard, 6.0, 9.0));
+        assert!(!heard_whole(&heard, 4.0, 15.0), "a second before it was missed");
+        assert!(!heard_whole(&heard, 14.0, 25.0));
+        assert!(!heard_whole(&heard, 9.0, 9.0));
+    }
+
+    #[test]
+    fn timing_from_a_whole_song_counts_as_done() {
+        let dir = std::env::temp_dir().join(format!("psst-timed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!timed_through(&dir));
+        // Kept before songs were timed in parts: it was made from a song heard through.
+        fs::write(dir.join(TIMING_FILE), r#"{"texts":[],"lines":[],"matched":0,"total":0}"#).unwrap();
+        assert!(timed_through(&dir));
+        fs::write(dir.join(TIMING_FILE), r#"{"texts":[],"lines":[],"matched":0,"total":0,"complete":false}"#).unwrap();
+        assert!(!timed_through(&dir));
+        let mut voiced = Voiced::load(&dir, &[line(1_000, "one two")]);
+        assert!(voiced.spans.is_empty());
+        voiced.spans.push((0.0, 21.5));
+        assert!(voiced.has(0.0, 21.52));
+        assert!(!voiced.has(0.0, 25.0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn english_is_told_from_other_languages() {
         let en = [
             line(0, "I don't know what you want from me tonight"),
@@ -322,6 +434,7 @@ mod tests {
             lines: timed,
             matched: 2,
             total: 4,
+            complete: true,
         };
         fs::write(dir.join(TIMING_FILE), serde_json::to_vec(&timing).unwrap()).unwrap();
         let mut payload = LyricsPayload {

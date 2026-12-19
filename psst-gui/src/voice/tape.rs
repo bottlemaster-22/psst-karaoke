@@ -9,6 +9,8 @@ pub const RATE: u32 = 16_000;
 const HALF: usize = 32;
 /// What was heard is counted in tenths of a second.
 const BLOCK: usize = RATE as usize / 10;
+/// The length of each of those, in seconds.
+pub const BLOCK_SECONDS: f32 = BLOCK as f32 / RATE as f32;
 
 pub struct Tape {
     samples: Vec<f32>,
@@ -119,8 +121,18 @@ impl Tape {
         heard as f32 / blocks as f32
     }
 
+    /// How many seconds of the song were heard.
+    pub fn heard_seconds(&self) -> f32 {
+        self.heard.iter().filter(|h| **h).count() as f32 * BLOCK_SECONDS
+    }
+
     pub fn into_samples(self) -> Vec<f32> {
         self.samples
+    }
+
+    /// The samples, and per tenth of a second whether any of it was heard.
+    pub fn into_parts(self) -> (Vec<f32>, Vec<bool>) {
+        (self.samples, self.heard)
     }
 }
 

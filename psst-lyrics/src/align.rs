@@ -8,10 +8,12 @@
 //! then starts when its first word was heard, or moves by as much as its heard words did, and
 //! each word heard keeps its time. Words not heard are left for the director to spread out.
 
+use serde::{Deserialize, Serialize};
+
 use crate::ipc::LyricLine;
 
 /// A word a recogniser heard sung, with when it starts and ends in seconds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeardWord {
     pub text: String,
     pub start: f32,
@@ -40,16 +42,29 @@ const GAP: f32 = 0.08;
 /// The lyrics `lines` retimed from `heard`, or `None` when too little of them was heard for
 /// the match to be trusted.
 pub fn align(lines: &[LyricLine], heard: &[HeardWord]) -> Option<Aligned> {
+    align_within(lines, heard, &[(f32::MIN, f32::MAX)])
+}
+
+/// As [`align`], where only the stretches `spans` of the song, `(from, to)` in seconds, were
+/// listened to: the lines starting in them are matched and judged by what was heard there,
+/// and the rest keep their timing, or move with heard neighbours that agree.
+pub fn align_within(lines: &[LyricLine], heard: &[HeardWord], spans: &[(f32, f32)]) -> Option<Aligned> {
+    let span_of = |at: f32| spans.iter().position(|&(a, b)| a <= at && at < b);
     // The lyric words, each with where its line puts it.
     struct Want {
         line: usize,
         token: usize,
         norm: String,
         expected: f32,
+        span: usize,
     }
     let mut wants: Vec<Want> = Vec::new();
+    let mut expected: Vec<Vec<f32>> = vec![Vec::new(); lines.len()];
     for (l, line) in lines.iter().enumerate() {
         let start = line.start_ms as f32 / 1000.0;
+        let Some(span_index) = span_of(start) else {
+            continue;
+        };
         let next = lines
             .get(l + 1)
             .map(|n| n.start_ms as f32 / 1000.0)
@@ -58,6 +73,9 @@ pub fn align(lines: &[LyricLine], heard: &[HeardWord]) -> Option<Aligned> {
         let tokens: Vec<&str> = line.text.split_whitespace().collect();
         // Words spread over the line's first few seconds: lines are sung from their start.
         let span = (next - start).min(tokens.len() as f32 * 0.4 + 0.5);
+        expected[l] = (0..tokens.len())
+            .map(|k| start + span * k as f32 / tokens.len().max(1) as f32)
+            .collect();
         for (k, token) in tokens.iter().enumerate() {
             let norm = normalize(token);
             if norm.is_empty() {
@@ -67,7 +85,8 @@ pub fn align(lines: &[LyricLine], heard: &[HeardWord]) -> Option<Aligned> {
                 line: l,
                 token: k,
                 norm,
-                expected: start + span * k as f32 / tokens.len().max(1) as f32,
+                expected: expected[l][k],
+                span: span_index,
             });
         }
     }
@@ -135,7 +154,22 @@ pub fn align(lines: &[LyricLine], heard: &[HeardWord]) -> Option<Aligned> {
         }
     }
     pairs.reverse();
-    if (pairs.len() as f32) < n as f32 * 0.3 {
+    // Each stretch listened to is judged by itself: where too few of its words were made out,
+    // what was heard there was something else (a solo, a crowd, words not in the lyrics), and
+    // none of it is trusted.
+    let mut asked = vec![0usize; spans.len()];
+    let mut got = vec![0usize; spans.len()];
+    for want in &wants {
+        asked[want.span] += 1;
+    }
+    for &(w, _) in &pairs {
+        got[wants[w].span] += 1;
+    }
+    pairs.retain(|&(w, _)| {
+        let s = wants[w].span;
+        got[s] as f32 >= asked[s] as f32 * 0.3
+    });
+    if pairs.is_empty() {
         return None;
     }
 
@@ -170,13 +204,40 @@ pub fn align(lines: &[LyricLine], heard: &[HeardWord]) -> Option<Aligned> {
             }
         }
     }
-    // Where each line starts as heard: when its first word was, or when that one wasn't, a
-    // moment before the first word that was, as words come about a third of a second apart.
+    // Where each line starts as heard: when its first word was. Otherwise by as much as its
+    // words heard say it moved, where two or more agree, or a lone one early in the line
+    // says it moved a little; a lone word further on is as likely the same word sung
+    // elsewhere, and says nothing.
     let heard_start: Vec<Option<f32>> = word_times
         .iter()
-        .map(|times| {
-            let k = times.iter().position(Option::is_some)?;
-            Some(times[k]? - 0.3 * k as f32)
+        .enumerate()
+        .map(|(l, times)| {
+            if let Some(Some(at)) = times.first() {
+                return Some(*at);
+            }
+            let original = lines[l].start_ms as f32 / 1000.0;
+            let mut moves: Vec<f32> = times
+                .iter()
+                .zip(&expected[l])
+                .filter_map(|(t, e)| t.map(|t| t - e))
+                .collect();
+            moves.sort_by(f32::total_cmp);
+            let first = times.iter().position(Option::is_some)?;
+            let shift = match moves.len() {
+                0 => return None,
+                1 if first <= 2 && moves[0].abs() <= 1.0 => moves[0],
+                1 => return None,
+                n => {
+                    let mid = moves[n / 2];
+                    let agree = moves.iter().filter(|m| (*m - mid).abs() <= 0.6).count();
+                    if agree >= 2 && agree * 2 >= n {
+                        mid
+                    } else {
+                        return None;
+                    }
+                }
+            };
+            Some(original + shift)
         })
         .collect();
     let shifts: Vec<Option<f32>> = heard_start
@@ -415,6 +476,53 @@ mod tests {
         let a = align(&lines, &h).unwrap();
         assert_eq!(a.lines[1].start_ms, 14_800);
         assert!(a.lines[1].words.is_empty());
+    }
+
+    #[test]
+    fn a_song_heard_in_part_is_timed_where_it_was_heard() {
+        let lines: Vec<LyricLine> = (0..8)
+            .map(|k| line(10_000 + k * 5_000, "Paper boats along the river"))
+            .collect();
+        // Only 20 to 32 s was listened to, and the words there were sung 0.5 s late; a word
+        // heard outside it, from some other noise, is not to be matched.
+        let mut h = Vec::new();
+        for k in 2..5u64 {
+            let at = 10.5 + k as f32 * 5.0;
+            for (i, word) in ["paper", "boats", "along", "the", "river"].iter().enumerate() {
+                h.push((*word, at + i as f32 * 0.35));
+            }
+        }
+        h.push(("paper", 45.2));
+        let a = align_within(&lines, &heard(&h), &[(18.0, 32.0)]).expect("aligned");
+        assert_eq!(a.total, 15, "only the words of lines in the stretch heard count");
+        assert_eq!(a.matched, 15);
+        assert_eq!(a.lines[2].start_ms, 20_500);
+        assert_eq!(a.lines[4].start_ms, 30_500);
+        // Lines outside it keep their timing: one side alone doesn't move them.
+        assert_eq!(a.lines[1].start_ms, 15_000);
+        assert_eq!(a.lines[7].start_ms, 45_000);
+        assert!(a.lines[7].words.is_empty());
+        // With nothing heard in the stretch listened to, there is nothing to trust.
+        assert!(align_within(&lines, &heard(&h), &[(50.0, 60.0)]).is_none());
+    }
+
+    #[test]
+    fn a_lone_word_far_into_a_line_does_not_move_it() {
+        let lines = vec![
+            line(10_000, "Paper boats along the river"),
+            line(16_000, "Every lantern burning out tonight"),
+            line(22_000, "Paper boats along the river"),
+        ];
+        // The middle line's fifth word turns up 2.5 s early (sung by someone else, or the
+        // same word elsewhere); nothing else of it was heard.
+        let mut h = heard(&[("paper", 10.2), ("boats", 10.5), ("along", 10.9), ("the", 11.2), ("river", 11.4)]);
+        h.push(HeardWord { text: "tonight".into(), start: 15.1, end: 15.4 });
+        h.extend(heard(&[("paper", 22.9), ("boats", 23.2), ("along", 23.6), ("the", 23.9), ("river", 24.1)]));
+        let a = align(&lines, &h).unwrap();
+        assert_eq!(a.lines[0].start_ms, 10_200);
+        assert_eq!(a.lines[2].start_ms, 22_900);
+        // Its neighbours disagree, so it stays where the lyrics put it.
+        assert_eq!(a.lines[1].start_ms, 16_000);
     }
 
     #[test]

@@ -1,17 +1,21 @@
 //! The worker: the speech model, fetched once, and what it makes out of each song.
 
 use std::{
+    ffi::c_void,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use psst_lyrics::{
     align::{self, HeardWord},
-    LyricLine, LyricsPayload, LyricsStatus,
+    LyricsPayload, LyricsStatus,
 };
 use sha2::{Digest, Sha256};
 use whisper_rs::{
@@ -19,7 +23,7 @@ use whisper_rs::{
     WhisperContextParameters,
 };
 
-use super::{stretches, tape, Job, Timing, Worker, TIMING_FILE};
+use super::{stretches, tape, Job, Timing, Voiced, Worker, TIMING_FILE, VOICED_FILE};
 use crate::data::Track;
 
 /// Whisper's English base model, quantised: small and quick, and it knows sung English well
@@ -72,11 +76,12 @@ pub fn run(
         match timed {
             Ok(Some(timing)) if timing.matched > 0 => {
                 log::info!(
-                    "voice: timed {} from its vocals in {:.0} s: {} of {} words heard",
+                    "voice: timed {} from its vocals in {:.0} s: {} of {} words heard{}",
                     job.track.name,
                     started.elapsed().as_secs_f32(),
                     timing.matched,
-                    timing.total
+                    timing.total,
+                    if timing.complete { "" } else { " in the stretches heard so far" }
                 );
                 let _ = done.send(job.track);
             }
@@ -86,8 +91,10 @@ pub fn run(
     }
 }
 
-/// Times one song's lyrics from its tape, unless that was done. A song that can't be timed
-/// is kept as it is, and noted so that it isn't tried again every time it plays.
+/// Times one song's lyrics from what was heard of it, this time and before: each stretch
+/// heard whole for the first time is listened to, and the lyrics are timed again from all
+/// the words made out so far. A song that can't be timed is kept as it is, and noted so
+/// that it isn't tried again every time it plays.
 fn time_song(
     models: &Path,
     proxy: Option<&str>,
@@ -97,7 +104,7 @@ fn time_song(
 ) -> Result<Option<Timing>, String> {
     let bytes = fs::read(job.folder.join("lyrics.json")).map_err(|e| e.to_string())?;
     let lyrics: LyricsPayload = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if Timing::load(&job.folder, &lyrics.lines).is_some() {
+    if Timing::load(&job.folder, &lyrics.lines).is_some_and(|t| t.complete) {
         return Ok(None);
     }
     let as_is = || Timing {
@@ -105,6 +112,7 @@ fn time_song(
         lines: lyrics.lines.clone(),
         matched: 0,
         total: 0,
+        complete: true,
     };
     if lyrics.status != LyricsStatus::Synced || lyrics.lines.is_empty() {
         return save(&job.folder, as_is()).map(Some);
@@ -113,28 +121,72 @@ fn time_song(
         log::info!("voice: {} isn't sung in English, left as it is", job.track.name);
         return save(&job.folder, as_is()).map(Some);
     }
+    let length = job.length.min(job.tape.len() as f32 / tape::RATE as f32);
+    let all = stretches(&lyrics.lines, length);
+    let mut voiced = Voiced::load(&job.folder, &lyrics.lines);
+    let new: Vec<(f32, f32, String)> = all
+        .iter()
+        .filter(|(from, to, _)| !voiced.has(*from, *to) && super::heard_whole(&job.heard, *from, *to))
+        .cloned()
+        .collect();
+    if new.is_empty() {
+        return Ok(None);
+    }
     if model.is_none() {
         *model = Some(load(&fetch_model(models, proxy, worker)?, DtwModelPreset::BaseEn)?);
     }
     let Some(ctx) = model.as_ref() else {
         return Ok(None);
     };
-    let heard = hear(ctx, &job.tape, &lyrics.lines, Some(worker))?;
-    let Some(aligned) = align::align(&lyrics.lines, &heard) else {
+    for stretch in &new {
+        let mut words = hear_stretches(ctx, &job.tape, std::slice::from_ref(stretch), 1, Some(worker))?;
+        let expected = super::words_between(&lyrics.lines, stretch.0, stretch.1);
+        if !stretch.2.is_empty() && words.len() > expected * 8 / 5 + 8 {
+            // The lines before led it to make words up: heard again without them.
+            let plain = (stretch.0, stretch.1, String::new());
+            words = hear_stretches(ctx, &job.tape, std::slice::from_ref(&plain), 1, Some(worker))?;
+        }
+        voiced.words.extend(words);
+    }
+    voiced.words.sort_by(|a, b| a.start.total_cmp(&b.start));
+    voiced.spans.extend(new.iter().map(|(a, b, _)| (*a, *b)));
+    voiced.spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    save_voiced(&job.folder, &voiced)?;
+    let complete = all.iter().all(|(a, b, _)| voiced.has(*a, *b));
+    log::info!(
+        "voice: listened to {} more stretches of {}, {} of {} now",
+        new.len(),
+        job.track.name,
+        voiced.spans.len(),
+        all.len()
+    );
+    let Some(aligned) = align::align_within(&lyrics.lines, &voiced.words, &voiced.spans) else {
         log::info!(
             "voice: too little of {} was made out to time it ({} words)",
             job.track.name,
-            heard.len()
+            voiced.words.len()
         );
-        return save(&job.folder, as_is()).map(Some);
+        return if complete {
+            save(&job.folder, as_is()).map(Some)
+        } else {
+            Ok(None)
+        };
     };
     let timing = Timing {
         texts: lyrics.lines.iter().map(|l| l.text.clone()).collect(),
         lines: aligned.lines,
         matched: aligned.matched,
         total: aligned.total,
+        complete,
     };
     save(&job.folder, timing).map(Some)
+}
+
+fn save_voiced(folder: &Path, voiced: &Voiced) -> Result<(), String> {
+    let json = serde_json::to_vec(voiced).map_err(|e| e.to_string())?;
+    let tmp = folder.join("voiced.json.tmp");
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, folder.join(VOICED_FILE)).map_err(|e| e.to_string())
 }
 
 fn save(folder: &Path, timing: Timing) -> Result<Timing, String> {
@@ -156,17 +208,6 @@ fn load(path: &Path, preset: DtwModelPreset) -> Result<WhisperContext, String> {
     });
     let path = path.to_str().ok_or("the model's path isn't text")?;
     WhisperContext::new_with_params(path, params).map_err(|e| e.to_string())
-}
-
-/// Every word Whisper makes out of the song where lyrics are sung, at its song time.
-fn hear(
-    ctx: &WhisperContext,
-    tape: &[f32],
-    lines: &[LyricLine],
-    worker: Option<&Arc<Worker>>,
-) -> Result<Vec<HeardWord>, String> {
-    let length = tape.len() as f32 / tape::RATE as f32;
-    hear_stretches(ctx, tape, &stretches(lines, length), 1, worker)
 }
 
 /// Every word Whisper makes out of each stretch `(from, to, lines before)`.
@@ -198,14 +239,20 @@ fn hear_stretches(
         params.set_no_context(true);
         params.set_suppress_blank(true);
         params.set_suppress_nst(true);
-        params.set_temperature_inc(0.0);
+        // Where it starts going round in circles, it tries again less sure of itself.
+        params.set_temperature_inc(0.2);
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_special(false);
         params.set_print_timestamps(false);
         if let Some(worker) = worker {
-            let worker = worker.clone();
-            params.set_abort_callback_safe(move || worker.stop.load(Ordering::Relaxed));
+            // whisper-rs's own safe setter hands Whisper a boxed closure but reads it back as
+            // the bare closure, so it stops at random (error -6); this reads the flag itself.
+            // SAFETY: the flag belongs to `worker`, which outlives the call to `full` below.
+            unsafe {
+                params.set_abort_callback(Some(stopping));
+                params.set_abort_callback_user_data(&worker.stop as *const AtomicBool as *mut c_void);
+            }
         }
         // The lines sung just before steer it toward the song's words.
         let hint: String = before.chars().filter(|c| *c != '\0').take(600).collect();
@@ -246,6 +293,12 @@ fn hear_stretches(
     }
     words.retain(|w| !align::normalize(&w.text).is_empty());
     Ok(words)
+}
+
+/// Whisper asks this between steps whether to stop: `data` is the worker's stop flag.
+unsafe extern "C" fn stopping(data: *mut c_void) -> bool {
+    // SAFETY: `data` is the `AtomicBool` that `hear_stretches` passed, still alive.
+    unsafe { (*(data as *const AtomicBool)).load(Ordering::Relaxed) }
 }
 
 /// The stretch at a level Whisper hears well, or `None` where nothing was heard: the tape
@@ -345,6 +398,103 @@ mod tests {
         )
     }
 
+    /// A song heard in two plays, part of it each time, as a person skips about: each play
+    /// listens only to stretches heard whole and not listened to before, and the timing
+    /// grows with them. Prints numbers only, never words:
+    ///
+    /// PSST_WHISPER_MODELS=dir-with-base.en PSST_PARTIAL_DIR=song-folder-copy \
+    /// PSST_PARTIAL_SONG=heard.f32 (raw 48 kHz stereo floats) PSST_PARTIAL_AT=song-seconds \
+    /// PSST_PARTIAL_LENGTH=song-seconds \
+    ///     cargo test --release -p psst-gui partial_listens -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn partial_listens() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
+        let folder = PathBuf::from(var("PSST_PARTIAL_DIR"));
+        let at: f64 = var("PSST_PARTIAL_AT").parse().unwrap();
+        let length: f32 = var("PSST_PARTIAL_LENGTH").parse().unwrap();
+        let _ = fs::remove_file(folder.join(TIMING_FILE));
+        let _ = fs::remove_file(folder.join(VOICED_FILE));
+        let song = fs::read(var("PSST_PARTIAL_SONG")).unwrap();
+        let floats: Vec<f32> = song
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        let heard_for = floats.len() as f64 / 2.0 / 48_000.0;
+        // The first play stops halfway through what was heard; the second hears it all.
+        let tape_of = |upto: f64| {
+            let mut tape = tape::Tape::new(length);
+            for (i, packet) in floats.chunks(960).enumerate() {
+                let t = i as f64 * 480.0 / 48_000.0;
+                if t < upto {
+                    tape.push(at + t, packet, 2, 48_000);
+                }
+            }
+            tape
+        };
+        let track: Arc<Track> = Arc::new(
+            serde_json::from_str(
+                r#"{"name":"song","album":null,"artists":[],"duration_ms":1000,"track_number":1,"explicit":false,"is_local":false,"is_playable":true}"#,
+            )
+            .unwrap(),
+        );
+        let lyrics: LyricsPayload =
+            serde_json::from_slice(&fs::read(folder.join("lyrics.json")).unwrap()).unwrap();
+        let worker = Arc::new(Worker::default());
+        let models = PathBuf::from(var("PSST_WHISPER_MODELS"));
+        let mut model = None;
+        for upto in [heard_for / 2.0, heard_for] {
+            let tape = tape_of(upto);
+            println!("play heard {:.0} s of the song", tape.heard_seconds());
+            let (samples, heard) = tape.into_parts();
+            let job = Job {
+                track: track.clone(),
+                folder: folder.clone(),
+                tape: samples,
+                heard,
+                length,
+            };
+            let started = Instant::now();
+            let timing = time_song(&models, None, &mut model, &job, &worker).unwrap();
+            let voiced = Voiced::load(&folder, &lyrics.lines);
+            let Some(timing) = timing else {
+                println!("    nothing new to listen to");
+                continue;
+            };
+            let moves: Vec<f32> = timing
+                .lines
+                .iter()
+                .zip(&lyrics.lines)
+                .map(|(a, b)| (a.start_ms as f32 - b.start_ms as f32) / 1000.0)
+                .filter(|d| d.abs() > 0.0)
+                .collect();
+            let worded = timing.lines.iter().filter(|l| !l.words.is_empty()).count();
+            println!(
+                "    {:.1} s: {} stretches listened to, {} words kept; {} of {} words matched; {} lines moved ({}), {} lines with word times, complete {}",
+                started.elapsed().as_secs_f32(),
+                voiced.spans.len(),
+                voiced.words.len(),
+                timing.matched,
+                timing.total,
+                moves.len(),
+                stats(moves.iter().map(|d| d.abs()).collect()),
+                worded,
+                timing.complete
+            );
+        }
+        // A third play of what was heard already listens to nothing new.
+        let (samples, heard) = tape_of(heard_for).into_parts();
+        let job = Job {
+            track,
+            folder: folder.clone(),
+            tape: samples,
+            heard,
+            length,
+        };
+        assert!(time_song(&models, None, &mut model, &job, &worker).unwrap().is_none());
+        assert!(!crate::voice::timed_through(&folder));
+    }
+
     /// How well a real song's lines come back to where they were sung. Whisper's larger
     /// English model hears the song first; its words, grouped into lines whose starts are
     /// thrown off by up to 1.2 s, stand in for synced lyrics, and the base model times them
@@ -378,14 +528,14 @@ mod tests {
             groups.last_mut().unwrap().push(w);
         }
         let truth: Vec<f32> = groups.iter().map(|g| g[0].start).collect();
-        let mut lines: Vec<LyricLine> = Vec::new();
+        let mut lines: Vec<psst_lyrics::LyricLine> = Vec::new();
         let mut last = 0u64;
         for (i, g) in groups.iter().enumerate() {
             let off = ((i * 7919) % 25) as f32 / 10.0 - 1.2;
             let ms = ((g[0].start + off).max(0.0) * 1000.0) as u64;
             let ms = ms.max(last + 50);
             last = ms;
-            lines.push(LyricLine {
+            lines.push(psst_lyrics::LyricLine {
                 start_ms: ms,
                 end_ms: 0,
                 text: g.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),

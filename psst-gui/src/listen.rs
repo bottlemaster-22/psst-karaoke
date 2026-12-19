@@ -234,12 +234,14 @@ mod capture {
     use windows_core::{implement, IUnknown, Interface, Ref, HRESULT};
 
     use super::*;
-    use crate::voice::{tape::Tape, Job, TIMING_FILE};
+    use crate::voice::{tape::Tape, Job};
 
     const RATE: u32 = 48_000;
     const CHANNELS: usize = 2;
     /// A song counts as heard through once this much of it was heard.
     const THROUGH: f32 = 0.85;
+    /// Seconds of a song to hear before its words are listened to: about a verse.
+    const TAPED: f32 = 20.0;
     /// Seconds heard after which the song's own beat is known well enough to use.
     const ENOUGH: f32 = 30.0;
 
@@ -550,8 +552,8 @@ mod capture {
             .and_then(|bytes| Heard::load(&mut bytes.as_slice()).ok())
             .unwrap_or_default();
         let loaded = heard.seconds();
-        // A song already timed needs no tape.
-        let tape = (tape && !song.folder.join(TIMING_FILE).is_file()).then(|| Tape::new(song.duration));
+        // A song timed all through needs no tape.
+        let tape = (tape && !crate::voice::timed_through(&song.folder)).then(|| Tape::new(song.duration));
         Hearing {
             song,
             ear: Ear::new(heard),
@@ -563,7 +565,7 @@ mod capture {
     }
 
     /// Keeps what was heard of a song, and says so when it was heard through for the first
-    /// time. A song taped through goes to have its words timed.
+    /// time. What was taped of it goes to have its words timed, where it was enough.
     fn finish(h: Hearing, whole_system: bool, heard: &Sender<HeardSong>, tapes: &Sender<Job>) {
         let Hearing {
             song,
@@ -572,11 +574,14 @@ mod capture {
             tape,
             ..
         } = h;
-        if let Some(tape) = tape.filter(|t| t.coverage() >= THROUGH) {
+        if let Some(tape) = tape.filter(|t| t.heard_seconds() >= TAPED) {
+            let (samples, heard) = tape.into_parts();
             let _ = tapes.send(Job {
                 track: song.track.clone(),
                 folder: song.folder.clone(),
-                tape: tape.into_samples(),
+                tape: samples,
+                heard,
+                length: song.duration,
             });
         }
         let data = ear.into_heard();
