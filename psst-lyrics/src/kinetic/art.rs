@@ -426,8 +426,10 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64) {
     } else {
         film.music.energy.iter().map(|&e| e as f32).sum::<f32>() / film.music.energy.len() as f32 / 255.0
     };
-    let colour = cover.map(cover_colour);
-    film.scheme = scheme_for(film.look, energy, colour, &mut rng);
+    film.scheme = match cover {
+        Some(cover) => super::palette::scheme(film.look, energy, &super::palette::read(cover), &mut rng),
+        None => scheme_for(film.look, energy, None, &mut rng),
+    };
     film.typo = typo_for(film.look, &mut rng);
     plan_pages(film, &mut rng);
 }
@@ -588,7 +590,7 @@ fn choose(c: Choice) -> Page {
         } else if c.energy > 0.55 {
             Page::Punch
         } else {
-            Page::Chips
+            Page::Column
         };
     }
     if c.n <= 2 && c.one_big {
@@ -598,14 +600,14 @@ fn choose(c: Choice) -> Page {
         if c.n <= 6 {
             &[Page::Stack, Page::Wall, Page::Extrude, Page::Stack, Page::Ring]
         } else {
-            &[Page::Stack, Page::Wall, Page::Stack, Page::Chips]
+            &[Page::Stack, Page::Wall, Page::Stack, Page::Extrude]
         }
     } else if c.dark && c.wide {
-        &[Page::Column, Page::Stack, Page::Column, Page::Chips]
+        &[Page::Column, Page::Stack, Page::Column, Page::Stack]
     } else if c.n >= 9 {
-        &[Page::Chips, Page::Stack, Page::Bubbles, Page::Stack]
+        &[Page::Stack, Page::Column, Page::Stack, Page::Stack]
     } else {
-        &[Page::Stack, Page::Chips, Page::Stack, Page::Bubbles, Page::Stack, Page::Column]
+        &[Page::Stack, Page::Stack, Page::Column, Page::Stack, Page::Punch]
     };
     let mut page = options[c.turn % options.len()];
     // The same special page twice running looks like a template.

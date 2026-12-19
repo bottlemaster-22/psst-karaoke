@@ -336,6 +336,11 @@ pub struct FilmShot {
     pub at: Vec<f32>,
     /// Frames across the sheet.
     pub columns: u32,
+    /// A song folder as Psst keeps it (lyrics.json, cover.jpg, heard.bin, film.json): the
+    /// film is directed again from it the way Psst does, and no words are printed.
+    pub song: Option<PathBuf>,
+    /// Frames from `from` to `to` seconds at `fps`, saved one PNG each, to check motion.
+    pub clip: Option<(f32, f32, f32)>,
 }
 
 impl Default for FilmShot {
@@ -359,6 +364,8 @@ impl Default for FilmShot {
             look: None,
             at: Vec::new(),
             columns: 3,
+            song: None,
+            clip: None,
         }
     }
 }
@@ -421,6 +428,45 @@ fn open_image(path: &PathBuf) -> Result<image::RgbaImage, String> {
 }
 
 /// The film for the song the shot names, and the pictures it draws from, the cover first.
+/// Directs a song kept by Psst again, from what Psst kept of it.
+fn song_film(dir: &std::path::Path, shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), String> {
+    let read = |name: &str| std::fs::read(dir.join(name)).map_err(|err| format!("cannot read {name}: {err}"));
+    let lyrics: crate::ipc::LyricsPayload =
+        serde_json::from_slice(&read("lyrics.json")?).map_err(|err| format!("lyrics.json: {err}"))?;
+    let old: kinetic::Film = serde_json::from_slice(&read("film.json")?).map_err(|err| format!("film.json: {err}"))?;
+    let art = read("cover.jpg").map(|b| crate::stage::decode_cover(&b)).unwrap_or_else(|_| cover::placeholder());
+    let hearing = read("heard.bin")
+        .ok()
+        .and_then(|b| kinetic::hearing::Heard::load(&mut b.as_slice()).ok())
+        .and_then(|heard| heard.hear(old.duration));
+    match &hearing {
+        Some(h) => eprintln!(
+            "heard {:.0}% of the song: {:.1} bpm, clarity {:.2}, {} beats, intro ends {:?}",
+            h.coverage * 100.0,
+            h.music.tempo,
+            h.clarity,
+            h.music.beats.len(),
+            h.intro_end
+        ),
+        None => eprintln!("nothing heard"),
+    }
+    let input = kinetic::FilmInput {
+        track_id: &old.track_id,
+        title: &old.title,
+        artist: &old.artist,
+        album: &old.album,
+        duration: old.duration,
+        lyrics: &lyrics,
+        cover: Some(&art),
+        analysis: None,
+        hearing: hearing.as_ref(),
+        genres: &shot.genres,
+        pictures: &[],
+        look: Some(shot.look.unwrap_or(old.look)),
+    };
+    Ok((kinetic::direct(&input), vec![art.photo()]))
+}
+
 fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), String> {
     use crate::ipc::{LyricsPayload, LyricsStatus};
     let tracks = demo::tracks();
@@ -589,7 +635,22 @@ fn every_kind(film: &mut kinetic::Film) {
 /// Saves a grid of frames, one per shot or one per time asked for, as a PNG.
 pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
     let (device, queue) = gpu()?;
-    let (film, photos) = demo_film(shot)?;
+    let (film, photos) = match &shot.song {
+        Some(dir) => song_film(dir, shot)?,
+        None => demo_film(shot)?,
+    };
+    let private = shot.song.is_some();
+    if std::env::var("PSST_SHOT_TIMES").is_ok() {
+        for (i, s) in film.shots.iter().enumerate() {
+            let first = s.words.first().map_or(f32::NAN, |w| w.at);
+            let last = s.words.last().map_or(f32::NAN, |w| w.at + w.hold);
+            eprintln!("shot {i:2} {:7.2}-{:7.2} first word {:7.2} last ends {:7.2} {:?}", s.start, s.end, first, last, s.page.page);
+        }
+    }
+    if let Ok(path) = std::env::var("PSST_DUMP_MUSIC") {
+        let json = serde_json::to_vec(&film.music).map_err(|e| e.to_string())?;
+        std::fs::write(&path, json).map_err(|e| format!("cannot write {path}: {e}"))?;
+    }
     eprintln!(
         "film: {:?}, beat {:?} at {:.0} bpm, {} scenes, {} shots, faces {:?}",
         film.look,
@@ -605,7 +666,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
             s.start, s.end, s.role, s.back, s.tone, s.particles, s.motif, s.repeat
         );
     }
-    for s in &film.shots {
+    for s in film.shots.iter().filter(|_| !private) {
         // Each word, `*` when it carries the line, its effect in brackets.
         let words: Vec<String> = s
             .words
@@ -650,6 +711,10 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         if line.chars().count() > 48 {
             line = line.chars().take(47).collect::<String>() + "…";
         }
+        // A real song's words are its own: only how many there are.
+        if private {
+            line = format!("{} words", words.len());
+        }
         if film.version >= 7 {
             format!("{:?} on {:?}{} “{line}”", s.page.page, s.page.ground, if s.page.flash { " flash" } else { "" })
         } else {
@@ -681,6 +746,23 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
             .collect()
     };
     player.set_film(Some(Arc::new(film)), &photos);
+    if let Some((from, to, fps)) = shot.clip {
+        std::fs::create_dir_all(out).map_err(|err| format!("cannot make {}: {err}", out.display()))?;
+        let step = 1.0 / fps.max(1.0) as f64;
+        let mut t = from as f64;
+        let mut n = 0;
+        while t <= to as f64 {
+            player.sync(t, false);
+            player.render(&view);
+            let frame = read_back(&device, &queue, &texture, shot.width, shot.height)?;
+            let path = out.join(format!("f{n:05}.png"));
+            frame.save(&path).map_err(|err| format!("cannot save {}: {err}", path.display()))?;
+            n += 1;
+            t += step;
+        }
+        eprintln!("{n} frames");
+        return Ok(());
+    }
     let cols = shot.columns.max(1);
     let rows = (times.len() as u32).div_ceil(cols);
     // One frame is kept at full size.

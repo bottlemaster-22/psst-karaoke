@@ -246,18 +246,21 @@ pub fn direct(input: &FilmInput) -> Film {
     // Where the beat comes in, when the song was heard: before it, an intro.
     let intro_end = input
         .hearing
-        .filter(|h| h.coverage >= 0.6)
+        .filter(|h| h.coverage * duration >= 30.0 || h.coverage >= 0.6)
         .and_then(|h| h.intro_end)
         .filter(|&e| e > 2.5 && e < duration * 0.5);
 
     // The beat and loudness: heard as it played, from Spotify's analysis, or guessed from the
     // lines. A hearing without a clear beat still knows the loudness and the sections.
+    // Half a minute heard with a clear beat is enough: songs keep their tempo, and the
+    // beat is carried on over the parts not heard yet.
+    let heard_enough = |h: &Hearing| h.coverage * duration >= 30.0 || h.coverage >= 0.6;
     let (mut music, feel, heard) = match (input.hearing, input.analysis) {
-        (Some(h), _) if h.coverage >= 0.6 && h.clarity >= 0.3 => {
+        (Some(h), _) if heard_enough(h) && h.clarity >= 0.45 => {
             (h.music.clone(), h.feel, h.sections.clone())
         }
         (_, Some(a)) => a.hear(duration),
-        (Some(h), None) if h.coverage >= 0.6 => {
+        (Some(h), None) if heard_enough(h) => {
             let mut m = h.music.clone();
             m.source = Source::None;
             m.tempo = 0.0;

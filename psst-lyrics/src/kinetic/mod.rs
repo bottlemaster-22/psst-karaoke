@@ -8,6 +8,7 @@ pub mod film;
 pub mod hearing;
 mod lexicon;
 pub mod music;
+pub mod palette;
 mod render;
 
 use std::{

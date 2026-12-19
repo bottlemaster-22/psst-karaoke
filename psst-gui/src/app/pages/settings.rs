@@ -1623,6 +1623,21 @@ fn advanced(app: &mut App, ui: &mut Ui) {
     );
     row(
         ui,
+        "Psst log",
+        "What Psst did this run: Dynamic Lyrics, listening and word timing.",
+        |ui| {
+            if widgets::button(ui, "Open", false, app.accent).clicked() {
+                match Config::config_dir().map(|d| d.join(crate::LOG_FILE)) {
+                    Some(log) if log.is_file() => {
+                        let _ = open::that_in_background(log);
+                    }
+                    _ => app.toast("No log yet"),
+                }
+            }
+        },
+    );
+    row(
+        ui,
         "Soloist log",
         "What Soloist printed, with your key removed.",
         |ui| {

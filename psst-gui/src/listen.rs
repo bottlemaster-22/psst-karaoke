@@ -240,6 +240,8 @@ mod capture {
     const CHANNELS: usize = 2;
     /// A song counts as heard through once this much of it was heard.
     const THROUGH: f32 = 0.85;
+    /// Seconds heard after which the song's own beat is known well enough to use.
+    const ENOUGH: f32 = 30.0;
 
     /// The song being heard now.
     struct Hearing {
@@ -604,7 +606,10 @@ mod capture {
             song.track.name,
             seconds
         );
-        if coverage >= THROUGH && before < THROUGH {
+        // The film is made again once half a minute has been heard, when the heard beat can
+        // replace the guessed one, and again once the song was heard through.
+        let enough = seconds >= ENOUGH && loaded < ENOUGH;
+        if enough || (coverage >= THROUGH && before < THROUGH) {
             let _ = heard.send(HeardSong {
                 track: song.track,
                 coverage,

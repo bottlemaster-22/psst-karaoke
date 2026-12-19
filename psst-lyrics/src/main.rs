@@ -17,7 +17,9 @@ psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH
                                --columns N, and for a song of your own --lrc FILE --title T
                                --artist A --genres G1,G2 --cover IMAGE --photo IMAGE
                                --analysis JSON --bpm N --look NAME, and with --bpm, as if
-                               heard with an intro until --intro SECONDS
+                               heard with an intro until --intro SECONDS; --song FOLDER
+                               directs a song Psst kept again (prints no words), and
+                               --clip FROM,TO,FPS saves those frames into the OUT folder
 psst-lyrics --film-bench N     measure the CPU cost of a Dynamic Lyrics frame (takes the
                                --film options)";
 
@@ -97,6 +99,19 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "--into needs seconds")?
             }
             "--all-kinds" => film_shot.all_kinds = true,
+            "--song" => film_shot.song = Some(PathBuf::from(value("--song")?)),
+            "--clip" => {
+                let spec = value("--clip")?;
+                let parts: Vec<f32> = spec
+                    .split(',')
+                    .map(|p| p.trim().parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "--clip looks like FROM,TO,FPS")?;
+                match parts[..] {
+                    [from, to, fps] => film_shot.clip = Some((from, to, fps)),
+                    _ => return Err("--clip looks like FROM,TO,FPS".into()),
+                }
+            }
             "--lrc" => film_shot.lrc = Some(PathBuf::from(value("--lrc")?)),
             "--title" => film_shot.title = Some(value("--title")?),
             "--artist" => film_shot.artist = Some(value("--artist")?),

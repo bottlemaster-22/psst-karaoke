@@ -323,7 +323,7 @@ impl App {
         }
         for heard in self.listener.take_heard() {
             log::info!(
-                "listening: heard {} through ({:.0}%), making its film again",
+                "listening: heard enough of {} ({:.0}%), making its film again",
                 heard.track.name,
                 heard.coverage * 100.0
             );

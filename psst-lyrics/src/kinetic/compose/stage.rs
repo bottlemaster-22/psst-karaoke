@@ -141,7 +141,9 @@ const ENTER: f32 = 0.2;
 const FLASH: f32 = 0.16;
 /// One more letter of a held note every this many seconds.
 const STRETCH_STEP: f32 = 0.085;
-const STRETCH_MAX: usize = 12;
+const STRETCH_MAX: usize = 7;
+/// A held word grows to at most this much wider than it is.
+const STRETCH_GROW: f32 = 1.4;
 
 fn film_key(film: &Film) -> u64 {
     let mut h = film.shots.len() as u64;
@@ -322,6 +324,28 @@ impl Composer {
         }
         let inks = inks(&film.scheme, ground);
 
+        // The light: a haze of the accent behind the words where the camera looks, swelling a
+        // little on each bar's first beat. It hides the flatness of a plain stage.
+        let dark = luma(inks.ground) < 0.4;
+        {
+            let big = w.max(h);
+            let seed = (shot.seed % 1000) as f32;
+            let drift = if motion > 0.0 {
+                [(t * 0.11 + seed).sin() * w * 0.07, (t * 0.083 + seed * 0.7).cos() * h * 0.06]
+            } else {
+                [0.0, 0.0]
+            };
+            let swell = if heard { music.bar_pulse(mt) * 0.35 * motion } else { 0.0 };
+            let (tint, a) = if dark {
+                (mix(inks.ground, inks.pop, 0.5), 0.5)
+            } else {
+                (mix(inks.ground, [1.0; 3], 0.75), 0.55)
+            };
+            let mut q = Instance::new(Paint::Blob, [w * 0.5 + drift[0], h * 0.47 + drift[1]], [big * 1.45, big * 1.05]);
+            q.color = with_alpha(tint, (a * (1.0 + swell)).min(1.0));
+            q.params = [1.6, 0.0, 0.0, 0.0];
+            self.instances.push(q);
+        }
         let content = self.instances.len();
         let mut pace = Pace {
             fast_until: 0.0,
@@ -335,7 +359,7 @@ impl Composer {
             },
         };
         if plan.page == Page::Break {
-            self.break_page(film, music, mt, t, local, w, h, &inks, motion, &mut pace);
+            self.break_page(film, &shot, music, mt, t, local, text, w, h, &inks, motion, &mut pace);
         }
         if let Some(laid) = self.laid.take() {
             self.draw_decos(film, &laid.decos, t, local, &inks, motion);
@@ -343,7 +367,9 @@ impl Composer {
             self.laid = Some(laid);
         }
 
-        // The camera: a slow push over the page, a kick on the beat, a jolt on a hit.
+        // The camera: framed on what has been sung so far, with a slow push over the page, a
+        // kick on the beat and a jolt on a hit.
+        let framed = self.laid.as_ref().and_then(|l| follow(&l.items, &shot, t, w, h));
         let mut cam = STILL;
         if motion > 0.0 {
             let p = ease_in_out_sine(clamp01(local / len.max(0.5)));
@@ -397,6 +423,15 @@ impl Composer {
                 pace.fast_until = pace.fast_until.max(shot.start + 0.3);
             }
         }
+        if let Some((f, settle)) = framed {
+            let push = cam.zoom;
+            cam.zoom *= f.zoom;
+            cam.offset[0] -= (f.focus[0] - w * 0.5) * f.zoom * push;
+            cam.offset[1] -= (f.focus[1] - h * 0.5) * f.zoom * push;
+            if settle > t {
+                pace.fast_until = pace.fast_until.max(settle);
+            }
+        }
         transform(&mut self.instances[content..], cam, [w * 0.5, h * 0.5]);
 
         // A flash on the cut.
@@ -405,11 +440,18 @@ impl Composer {
             self.rect([0.0, 0.0, w, h], with_alpha(inks.ink, a));
             pace.fast_until = pace.fast_until.max(shot.start + FLASH);
         }
-        if options.grain {
+        // Grain and a vignette over it all: the edges fall away into the stage's own dark.
+        {
             let mut q = Instance::new(Paint::Grain, [w * 0.5, h * 0.5], [w, h]);
-            let dark = luma(inks.ground) < 0.4;
-            q.color = with_alpha(mix(inks.ground, [0.0; 3], 0.55), 1.0);
-            q.params = [if dark { 0.07 } else { 0.05 }, (w.min(h) / 540.0).max(1.0), 0.22, 0.55];
+            q.color = with_alpha(mix(inks.ground, [0.0; 3], if dark { 0.7 } else { 0.35 }), 1.0);
+            let grain = if !options.grain {
+                0.0
+            } else if dark {
+                0.085
+            } else {
+                0.06
+            };
+            q.params = [grain, (w.min(h) / 540.0).max(1.0), if dark { 0.75 } else { 0.4 }, 0.32];
             self.instances.push(q);
         }
         self.blend(Blend::Normal);
@@ -803,7 +845,7 @@ impl Composer {
                 laid.items.push(item);
                 x += (shape.width() + m.space) * s;
             }
-            let small_cap = (cap * 0.24).max(u * 0.045);
+            let small_cap = (cap * 0.3).max(u * 0.06);
             let ss = small_cap / m.cap.max(1.0);
             for (ids, above) in [(&row.lead, true), (&row.tail, false)] {
                 if ids.is_empty() {
@@ -903,9 +945,10 @@ impl Composer {
         let m = self.metrics(text, face);
         let words = &shot.words;
         let u = w.min(h);
-        let cap = u * if face.caps() { 0.06 } else { 0.082 };
+        let cap = u * if face.caps() { 0.07 } else { 0.09 };
         let s = cap / m.cap.max(1.0);
-        let max_w = w * 0.76;
+        // Short lines, so a long quiet line is a block the camera can come close to.
+        let max_w = if h > w * 1.1 { w * 0.8 } else { w * 0.5 };
         let shapes: Vec<Arc<Shape>> = order.iter().map(|&i| self.shape(text, face, &words[i].text)).collect::<Option<_>>()?;
         // Greedy lines.
         let mut lines: Vec<(Vec<usize>, f32)> = Vec::new();
@@ -1236,28 +1279,46 @@ impl Composer {
         if phrases.is_empty() {
             return Some(());
         }
-        let face = film.typo.flair;
+        // Set small in the page's plain face, in its second colour, just under the block of
+        // sung words (or over it when there is no room), so they read as the voices behind.
+        let face = film.typo.small;
         let m = self.metrics(text, face);
         let u = w.min(h);
-        let cap = u * 0.045;
+        let cap = u * 0.03;
         let s = cap / m.cap.max(1.0);
-        let right = !shot.page.left;
+        let mut block = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for item in laid.items.iter().filter(|i| i.word.is_some()) {
+            let b = landed_box(item, shot);
+            block = [block[0].min(b[0]), block[1].min(b[1]), block[2].max(b[2]), block[3].max(b[3])];
+        }
+        if block[0] > block[2] {
+            block = [w * 0.3, h * 0.4, w * 0.7, h * 0.6];
+        }
+        let lines = phrases.len().min(3) as f32;
+        let below = block[3] + cap * 1.9 + lines * cap * 1.7 < h * 0.93;
         for (k, phrase) in phrases.iter().take(3).enumerate() {
-            let shapes: Vec<Arc<Shape>> = phrase.iter().map(|w| self.shape(text, face, &w.text)).collect::<Option<_>>()?;
+            let shapes: Vec<Arc<Shape>> = phrase
+                .iter()
+                .map(|w| self.shape(text, face, &w.text.to_uppercase()))
+                .collect::<Option<_>>()?;
             let total: f32 = shapes.iter().map(|sh| (sh.width() + m.space) * s).sum::<f32>() - m.space * s;
-            let baseline = h * 0.9 - k as f32 * cap * 2.0;
-            let mut x = if right { w * 0.94 - total } else { w * 0.06 };
+            let baseline = if below {
+                block[3] + cap * 2.2 + k as f32 * cap * 1.7
+            } else {
+                block[1] - cap * 1.2 - (lines - 1.0 - k as f32) * cap * 1.7
+            };
+            let mut x = ((block[0] + block[2]) * 0.5 - total * 0.5).clamp(w * 0.04, (w * 0.96 - total).max(w * 0.04));
             for (word, shape) in phrase.iter().zip(&shapes) {
                 laid.items.push(Item {
                     anchor: [shape.ink[0], m.baseline],
                     pos: [x, baseline],
                     s,
-                    rot: -0.07,
+                    rot: 0.0,
                     tint: Tint::Pop2,
-                    alpha: 1.0,
+                    alpha: 0.9,
                     from: word.at,
                     until: f32::MAX,
-                    enter: Entrance::Pop,
+                    enter: Entrance::Fade,
                     word: None,
                     style: Style::Plain,
                     face,
@@ -1271,49 +1332,92 @@ impl Composer {
         Some(())
     }
 
-    /// No words: rays turning on the stage, a star beating in the middle, rings going out on
-    /// each beat, the colours trading places every bar.
+    /// No words: the song's title set big in outline, one word of it lit up at a time on the
+    /// beat, the whole held in a slow push.
     #[allow(clippy::too_many_arguments)]
     fn break_page(
         &mut self,
         film: &Film,
+        shot: &Shot,
         music: &Music,
         mt: f32,
         t: f32,
         local: f32,
+        text: &mut TextEngine,
         w: f32,
         h: f32,
         inks: &Inks,
         motion: f32,
         pace: &mut Pace,
     ) {
-        let u = w.min(h);
-        let bar = music.bar_at(mt).map_or((t / 2.0) as usize, |(b, _)| b);
-        let (a, b) = if bar.is_multiple_of(2) { (inks.pop, inks.ground) } else { (inks.ground, inks.pop) };
-        let diag = (w * w + h * h).sqrt();
-        let mut q = Instance::new(Paint::Rays, [w * 0.5, h * 0.5], [diag, diag]);
-        q.color = with_alpha(a, 1.0);
-        q.color2 = with_alpha(b, 1.0);
-        q.params = [14.0, local * 0.12 * motion, 0.5, 0.0];
-        self.instances.push(q);
-        let pulse = music.pulse(mt);
-        let r = u * (0.16 + 0.03 * pulse * motion);
-        self.star(
-            [w * 0.5, h * 0.5],
-            r,
-            12.0,
-            0.72,
-            local * 0.2 * motion,
-            with_alpha(inks.pop2, 1.0),
-            Some((with_alpha(inks.ink, 1.0), u * 0.006)),
-        );
-        if let Some((_, since)) = music.beat_at(mt) {
-            let len = music.beat_len();
-            let k = (since / len).clamp(0.0, 1.0);
-            self.ring([w * 0.5, h * 0.5], u * (0.2 + 0.45 * k), u * 0.008, with_alpha(inks.ink, (1.0 - k) * 0.8));
+        let name = tunnel_words(&film.title);
+        let face = film.typo.big;
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let Some(shapes) = words.iter().map(|w| self.shape(text, face, w)).collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        if shapes.is_empty() {
+            return;
         }
-        let _ = pace;
-        let _ = film;
+        let m = self.metrics(text, face);
+        // Lines of about ten letters, balanced.
+        let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut letters = 0;
+        for (i, word) in words.iter().enumerate() {
+            let n = word.chars().count();
+            if !lines.last().is_some_and(|l| l.is_empty()) && letters + n > 10 && lines.len() < 3 {
+                lines.push(Vec::new());
+                letters = 0;
+            }
+            if let Some(l) = lines.last_mut() {
+                l.push(i);
+            }
+            letters += n + 1;
+        }
+        let line_w = |l: &[usize]| -> f32 {
+            l.iter().map(|&i| shapes[i].width()).sum::<f32>() + m.space * l.len().saturating_sub(1) as f32
+        };
+        let widest = lines.iter().map(|l| line_w(l)).fold(1.0, f32::max);
+        let gap = m.cap * 0.18;
+        let tall = lines.len() as f32 * (m.cap + gap) - gap;
+        let s = (w * 0.72 / widest).min(h * 0.6 / tall.max(1.0));
+        // The lit word: the beat's, or one every so often without a beat.
+        let count = words.len();
+        let lit = match music.beat_at(mt) {
+            Some((i, _)) if music.source == Source::Audio && motion > 0.0 => {
+                if let Some(&next) = music.beats.get(i + 1) {
+                    pace.next = pace.next.min(next - (mt - t));
+                }
+                i % count
+            }
+            _ => {
+                pace.next = pace.next.min(shot.start + ((local / 0.9).floor() + 1.0) * 0.9);
+                (local / 0.9) as usize % count
+            }
+        };
+        let fade = clamp01(local / 0.5);
+        let mut y = (h - tall * s) * 0.5;
+        for line in &lines {
+            let mut x = (w - line_w(line) * s) * 0.5;
+            for &i in line {
+                let shape = &shapes[i];
+                let at = [x, y + m.cap * s];
+                let ink = if i == lit {
+                    Ink::new(inks.pop, fade).glow(inks.pop, 0.5 * fade, 0.6)
+                } else {
+                    Ink::new(inks.ink, 0.85 * fade).outline((m.cap * s * 0.025).clamp(1.5, 6.0))
+                };
+                self.put(shape, [shape.ink[0], m.baseline], &Xf::new(at, s, 0.0, 0.0), ink);
+                x += (shape.width() + m.space) * s;
+            }
+            y += (m.cap + gap) * s;
+        }
+        // Who it is, small underneath.
+        if let Some(by) = self.shape(text, film.typo.small, &film.artist.to_uppercase()) {
+            let bs = (w.min(h) * 0.024) / by.height().max(1.0);
+            let at = [w * 0.5, y + w.min(h) * 0.05];
+            self.put(&by, by.center(), &Xf::new(at, bs, 0.0, 0.0), Ink::new(inks.ink, 0.7 * fade));
+        }
     }
 
     /// Draws the decorations of a page.
@@ -1414,7 +1518,27 @@ impl Composer {
         motion: f32,
         pace: &mut Pace,
     ) {
-        let glow = film.typo.glow;
+        let dark = luma(inks.ground) < 0.4;
+        let glow = film.typo.glow || dark;
+        // On a dark stage the words that matter light the air round them.
+        if dark {
+            for item in items.iter().filter(|i| i.tint == Tint::Pop && i.plate.is_none() && i.word.is_some()) {
+                let age = t - item.from;
+                if age < 0.0 || t >= item.until {
+                    continue;
+                }
+                let b = [item.shape.width() * item.s, item.shape.height() * item.s];
+                let mid = item.shape.center();
+                let c = [
+                    item.pos[0] + (mid[0] - item.anchor[0]) * item.s,
+                    item.pos[1] + (mid[1] - item.anchor[1]) * item.s,
+                ];
+                let mut q = Instance::new(Paint::Blob, c, [b[0] * 1.9 + b[1], b[1] * 3.2]);
+                q.color = with_alpha(inks.pop, 0.2 * clamp01(age / 0.25) * item.alpha);
+                q.params = [1.4, 0.0, 0.0, 0.0];
+                self.instances.push(q);
+            }
+        }
         for item in items {
             let age = t - item.from;
             if age < -0.001 || t >= item.until {
@@ -1478,11 +1602,12 @@ impl Composer {
             let mut shape = item.shape.clone();
             let mut s = item.s * scale;
             if let Some(word) = word.filter(|w| w.fx == Fx::Stretch && item.room > 0.0) {
+                let room = item.room.min(item.shape.width() * item.s * STRETCH_GROW);
                 let held = (age.min(word.hold) / STRETCH_STEP) as usize;
                 let extra = held.min(STRETCH_MAX);
                 if extra > 0 {
                     if let Some(longer) = self.shape(text, item.face, &stretched(&word.text, extra)) {
-                        let fit = item.room / (longer.width() * item.s).max(1.0);
+                        let fit = room / (longer.width() * item.s).max(1.0);
                         s = item.s * fit.min(1.0) * scale;
                         shape = longer;
                     }
@@ -1497,8 +1622,9 @@ impl Composer {
             if blur > 0.0 {
                 ink = ink.blur(blur);
             }
-            if glow && luma(inks.ground) < 0.4 && matches!(item.tint, Tint::Ink | Tint::Pop | Tint::Pop2) && item.plate.is_none() {
-                ink = ink.glow(color, 0.35 * alpha, 0.6);
+            if glow && dark && matches!(item.tint, Tint::Ink | Tint::Pop | Tint::Pop2) && item.plate.is_none() {
+                let strength = if item.tint == Tint::Pop { 0.5 } else { 0.3 };
+                ink = ink.glow(color, strength * alpha, 0.6);
             }
             let anchor = item.anchor;
             // Scaling from the word's middle keeps a slam centred on the word.
@@ -1532,6 +1658,142 @@ impl Composer {
     }
 }
 
+/// The words a break is set in: the title without its brackets, a few words at most.
+fn tunnel_words(title: &str) -> String {
+    let bare: String = title.split(['(', '[', '-']).next().unwrap_or(title).trim().to_string();
+    let bare = if bare.is_empty() { title.trim().to_string() } else { bare };
+    let words: Vec<&str> = bare.split_whitespace().collect();
+    let mut out = String::new();
+    for word in words {
+        if !out.is_empty() && out.chars().count() + word.chars().count() > 16 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out.to_uppercase()
+}
+
+/// How long the camera takes to settle on a new framing, in seconds.
+const FRAME_EASE: f32 = 0.6;
+
+/// Where the camera looks and how close: the point put in the middle of the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Framing {
+    focus: [f32; 2],
+    zoom: f32,
+}
+
+impl Framing {
+    fn lerp(self, to: Framing, k: f32) -> Framing {
+        Framing {
+            focus: [
+                self.focus[0] + (to.focus[0] - self.focus[0]) * k,
+                self.focus[1] + (to.focus[1] - self.focus[1]) * k,
+            ],
+            zoom: self.zoom * (to.zoom / self.zoom).powf(k),
+        }
+    }
+}
+
+/// The box an item covers once it has landed, plate included and a held word at its
+/// longest: x0, y0, x1, y1.
+fn landed_box(item: &Item, shot: &Shot) -> [f32; 4] {
+    let ink = item.shape.ink;
+    let s = item.s;
+    let mut b = [
+        item.pos[0] + (ink[0] - item.anchor[0]) * s,
+        item.pos[1] + (ink[1] - item.anchor[1]) * s,
+        item.pos[0] + (ink[2] - item.anchor[0]) * s,
+        item.pos[1] + (ink[3] - item.anchor[1]) * s,
+    ];
+    if let Some(p) = item.plate {
+        b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[2]), b[3].max(p[3])];
+    }
+    let held = item.word.and_then(|i| shot.words.get(i)).is_some_and(|w| w.fx == Fx::Stretch);
+    if held && item.room > 0.0 {
+        b[2] = b[2].max(b[0] + item.room.min((b[2] - b[0]) * STRETCH_GROW));
+    }
+    b
+}
+
+/// How much closer than the laid-out page the camera may go, by page.
+fn closest(page: Page) -> f32 {
+    match page {
+        Page::Stack | Page::Chips | Page::Extrude | Page::Column => 1.7,
+        Page::Wall => 1.35,
+        Page::Quiet | Page::Bubbles => 1.6,
+        Page::Punch => 2.0,
+        Page::Ring | Page::Title | Page::Outro | Page::Break => 1.0,
+    }
+}
+
+/// The framing of what is on the page at song time `at`: close enough that it fills the
+/// middle of the screen, never further out than the page as laid out.
+fn frame_at(items: &[Item], shot: &Shot, at: f32, w: f32, h: f32, most: f32) -> Option<Framing> {
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut any = false;
+    for item in items.iter().filter(|i| i.from <= at + 1e-3 && at < i.until && i.alpha > 0.0) {
+        let r = landed_box(item, shot);
+        b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+        any = true;
+    }
+    if !any {
+        return None;
+    }
+    let (bw, bh) = ((b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0));
+    // Pulled back when the page is too big for the screen, in close when it is small.
+    let zoom = (w * 0.86 / bw).min(h * 0.7 / bh).clamp(0.75, most.max(1.0)).min((w * 0.8 / bw).min(h * 0.62 / bh).max(1.0));
+    Some(Framing {
+        focus: [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5],
+        zoom,
+    })
+}
+
+/// The camera on a page at song time `t`: it eases from one framing to the next each time a
+/// word comes on or goes, worked out afresh from the page's start so any frame can be drawn
+/// on its own. Also says until when it is still moving.
+fn follow(items: &[Item], shot: &Shot, t: f32, w: f32, h: f32) -> Option<(Framing, f32)> {
+    let page = shot.page.page;
+    let most = closest(page);
+    if most <= 1.0 || items.is_empty() {
+        return None;
+    }
+    let mut events: Vec<f32> = items
+        .iter()
+        .flat_map(|i| [i.from, i.until])
+        .filter(|e| e.is_finite() && *e < f32::MAX)
+        .collect();
+    events.sort_by(f32::total_cmp);
+    events.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+    let first = events.iter().find_map(|&e| frame_at(items, shot, e, w, h, most))?;
+    let (mut from, mut to, mut since, mut ease) = (first, first, f32::MIN, FRAME_EASE);
+    // Pulling back for a word that would not fit is quick, so it is never cut off for long;
+    // coming in close is slow.
+    let ease_for = |from: Framing, to: Framing| if to.zoom < from.zoom * 0.97 { FRAME_EASE * 0.45 } else { FRAME_EASE };
+    for &e in events.iter().filter(|&&e| e <= t) {
+        let Some(next) = frame_at(items, shot, e, w, h, most) else { continue };
+        if since == f32::MIN {
+            from = next;
+            to = next;
+            since = e;
+            continue;
+        }
+        let k = ease_out_cubic(clamp01((e - since) / ease));
+        from = from.lerp(to, k);
+        to = next;
+        ease = ease_for(from, to);
+        since = e;
+    }
+    if since == f32::MIN {
+        return Some((first, f32::MIN));
+    }
+    let k = ease_out_cubic(clamp01((t - since) / ease));
+    Some((from.lerp(to, k), since + ease))
+}
+
 /// Whether `swatch` can be a stage: some other colour of the scheme reads on it.
 fn readable_ground(scheme: &Scheme, swatch: Swatch) -> bool {
     let g = scheme.get(swatch);
@@ -1553,6 +1815,66 @@ fn tint_rgb(tint: Tint, inks: &Inks) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_comes_close_on_a_lone_word_and_pulls_back_for_a_wide_page() {
+        let shape = Arc::new(Shape {
+            glyphs: Vec::new(),
+            ink: [0.0, -20.0, 80.0, 0.0],
+        });
+        let item = |x: f32, from: f32| Item {
+            shape: shape.clone(),
+            anchor: [0.0, 0.0],
+            pos: [x, 300.0],
+            s: 1.0,
+            rot: 0.0,
+            tint: Tint::Ink,
+            alpha: 1.0,
+            from,
+            until: f32::MAX,
+            enter: Entrance::Snap,
+            word: None,
+            style: Style::Plain,
+            face: Face::Anton,
+            room: 0.0,
+            plate: None,
+        };
+        let shot = Shot {
+            start: 0.0,
+            end: 10.0,
+            layout: Layout::Stack,
+            words: Vec::new(),
+            breaks: Vec::new(),
+            seed: 1,
+            energy: 0.5,
+            chorus: false,
+            repeat: 0,
+            enter: Enter::Cut,
+            face: Face::Anton,
+            ink: Slot::Ink,
+            accent: Slot::Hot,
+            icon: None,
+            back: None,
+            picture: 0,
+            adlibs: Vec::new(),
+            page: PagePlan::default(),
+        };
+        let items = vec![item(100.0, 1.0), item(1180.0, 2.0)];
+        // One small word: as close as a poster page goes, looking right at it.
+        let (lone, _) = follow(&items, &shot, 1.5, 1280.0, 720.0).unwrap();
+        assert!((lone.zoom - closest(Page::Stack)).abs() < 1e-3, "{lone:?}");
+        assert!((lone.focus[0] - 140.0).abs() < 1.0 && (lone.focus[1] - 290.0).abs() < 1.0);
+        // Before it is sung the camera already waits on it.
+        let (early, _) = follow(&items, &shot, 0.2, 1280.0, 720.0).unwrap();
+        assert_eq!(early, lone);
+        // Words too far apart for the screen: the camera backs off, quickly.
+        let (wide, settle) = follow(&items, &shot, 2.0 + FRAME_EASE * 0.45, 1280.0, 720.0).unwrap();
+        assert!(wide.zoom < 1.0 && wide.zoom >= 0.75, "{wide:?}");
+        assert!((settle - (2.0 + FRAME_EASE * 0.45)).abs() < 1e-4);
+        // Halfway through the move it is between the two.
+        let (mid, _) = follow(&items, &shot, 2.05, 1280.0, 720.0).unwrap();
+        assert!(mid.zoom < lone.zoom && mid.zoom > wide.zoom);
+    }
 
     #[test]
     fn held_notes_repeat_their_last_vowel() {
