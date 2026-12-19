@@ -142,8 +142,6 @@ const FLASH: f32 = 0.16;
 /// One more letter of a held note every this many seconds.
 const STRETCH_STEP: f32 = 0.085;
 const STRETCH_MAX: usize = 7;
-/// A held word grows to at most this much wider than it is.
-const STRETCH_GROW: f32 = 1.4;
 
 fn film_key(film: &Film) -> u64 {
     let mut h = film.shots.len() as u64;
@@ -949,7 +947,9 @@ impl Composer {
         let m = self.metrics(text, face);
         let words = &shot.words;
         let u = w.min(h);
-        let cap = u * if face.caps() { 0.07 } else { 0.09 };
+        // A word or two alone, a held note or a call, is set larger than a line.
+        let short = if order.len() <= 2 { 1.6 } else { 1.0 };
+        let cap = u * if face.caps() { 0.07 } else { 0.09 } * short;
         let s = cap / m.cap.max(1.0);
         // Short lines, so a long quiet line is a block the camera can come close to.
         let max_w = if h > w * 1.1 { w * 0.8 } else { w * 0.5 };
@@ -1607,15 +1607,16 @@ impl Composer {
             // A held note grows a letter at a time.
             let word = item.word.and_then(|i| shot.words.get(i));
             let mut shape = item.shape.clone();
-            let mut s = item.s * scale;
+            let s = item.s * scale;
             if let Some(word) = word.filter(|w| w.fx == Fx::Stretch && item.room > 0.0) {
-                let room = item.room.min(item.shape.width() * item.s * STRETCH_GROW);
                 let held = (age.min(word.hold) / STRETCH_STEP) as usize;
-                let extra = held.min(STRETCH_MAX);
+                // A held note grows a letter at a time while there is room for it at its own
+                // size; it never shrinks to fit more in.
+                let (_, per) = held_room(item, word);
+                let fits = ((item.room - item.shape.width() * item.s) / per).max(0.0) as usize;
+                let extra = held.min(STRETCH_MAX).min(fits);
                 if extra > 0 {
                     if let Some(longer) = self.shape(text, item.face, &stretched(&word.text, extra)) {
-                        let fit = room / (longer.width() * item.s).max(1.0);
-                        s = item.s * fit.min(1.0) * scale;
                         shape = longer;
                     }
                     // The next letter is a change of its own: a frame then, none in between.
@@ -1721,11 +1722,19 @@ fn landed_box(item: &Item, shot: &Shot) -> [f32; 4] {
     if let Some(p) = item.plate {
         b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[2]), b[3].max(p[3])];
     }
-    let held = item.word.and_then(|i| shot.words.get(i)).is_some_and(|w| w.fx == Fx::Stretch);
-    if held && item.room > 0.0 {
-        b[2] = b[2].max(b[0] + item.room.min((b[2] - b[0]) * STRETCH_GROW));
+    if let Some(word) = item.word.and_then(|i| shot.words.get(i)).filter(|w| w.fx == Fx::Stretch) {
+        if item.room > 0.0 {
+            b[2] = b[2].max(b[0] + held_room(item, word).0);
+        }
     }
     b
+}
+
+/// How wide a held word grows at most, and how much each letter it grows by adds.
+fn held_room(item: &Item, word: &Word) -> (f32, f32) {
+    let width = item.shape.width() * item.s;
+    let per = (width / word.text.chars().count().max(1) as f32).max(1.0);
+    (item.room.min(width + per * STRETCH_MAX as f32), per)
 }
 
 /// How much closer than the laid-out page the camera may go, by page.
