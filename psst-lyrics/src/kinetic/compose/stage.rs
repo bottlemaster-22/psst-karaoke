@@ -1387,19 +1387,41 @@ impl Composer {
         let s = (w * 0.72 / widest).min(h * 0.6 / tall.max(1.0));
         // The lit word: the beat's, or one every so often without a beat.
         let count = words.len();
-        let lit = match music.beat_at(mt) {
-            Some((i, _)) if music.source == Source::Audio && motion > 0.0 => {
+        // A long break takes turns, two bars at a time: the stack, then the beat's word
+        // alone across the screen.
+        let long = shot.end - shot.start > 8.0 && motion > 0.0;
+        let (lit, alone, since) = match music.beat_at(mt) {
+            Some((i, ago)) if music.source == Source::Audio && motion > 0.0 => {
                 if let Some(&next) = music.beats.get(i + 1) {
                     pace.next = pace.next.min(next - (mt - t));
                 }
-                i % count
+                let bar = music.downbeats.partition_point(|&d| d as usize <= i);
+                (i % count, long && (bar / 2) % 2 == 1, ago)
             }
             _ => {
-                pace.next = pace.next.min(shot.start + ((local / 0.9).floor() + 1.0) * 0.9);
-                (local / 0.9) as usize % count
+                let step = (local / 0.9).floor();
+                pace.next = pace.next.min(shot.start + (step + 1.0) * 0.9);
+                (step as usize % count, long && ((local / 3.6) as usize) % 2 == 1, local - step * 0.9)
             }
         };
         let fade = clamp01(local / 0.5);
+        if alone {
+            // Only words that carry the title go up that big.
+            let strong: Vec<usize> = (0..count).filter(|&i| !crate::kinetic::lexicon::is_stopword(words[i])).collect();
+            let pick = if strong.is_empty() { lit } else { strong[beat_count(music, mt, local) % strong.len()] };
+            let shape = &shapes[pick];
+            let big = (w * 0.86 / shape.width().max(1.0)).min(h * 0.46 / m.cap.max(1.0));
+            // Each word lands with a little punch.
+            let punch = 1.0 + 0.12 * (1.0 - ease_out_cubic(clamp01(since / 0.18)));
+            if since < 0.18 {
+                pace.fast_until = pace.fast_until.max(t + 0.18 - since);
+            }
+            let at = [w * 0.5, h * 0.5];
+            let anchor = [shape.center()[0], shape.ink[3] - m.cap * 0.5];
+            let ink = Ink::new(inks.pop, fade).glow(inks.pop, 0.55 * fade, 0.6);
+            self.put(shape, anchor, &Xf::new(at, big * punch, 0.0, 0.0), ink);
+            return;
+        }
         let mut y = (h - tall * s) * 0.5;
         for line in &lines {
             let mut x = (w - line_w(line) * s) * 0.5;
@@ -1667,21 +1689,34 @@ impl Composer {
 }
 
 /// The words a break is set in: the title without its brackets, a few words at most.
+/// Beats since the song began, or steps of 0.9 s into the page without a heard beat.
+fn beat_count(music: &Music, mt: f32, local: f32) -> usize {
+    match music.beat_at(mt) {
+        Some((i, _)) if music.source == Source::Audio => i,
+        _ => (local / 0.9) as usize,
+    }
+}
+
 fn tunnel_words(title: &str) -> String {
     let bare: String = title.split(['(', '[', '-']).next().unwrap_or(title).trim().to_string();
     let bare = if bare.is_empty() { title.trim().to_string() } else { bare };
     let words: Vec<&str> = bare.split_whitespace().collect();
-    let mut out = String::new();
-    for word in words {
-        if !out.is_empty() && out.chars().count() + word.chars().count() > 16 {
+    // Up to three lines of about ten letters; a title cut short ends on a word that carries
+    // it, not "of" or "a".
+    let mut kept: Vec<&str> = Vec::new();
+    let mut letters = 0;
+    for word in &words {
+        let n = word.chars().count();
+        if !kept.is_empty() && letters + 1 + n > 28 {
+            while kept.len() > 1 && kept.last().is_some_and(|w| crate::kinetic::lexicon::is_stopword(w)) {
+                kept.pop();
+            }
             break;
         }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
+        letters += n + usize::from(!kept.is_empty());
+        kept.push(word);
     }
-    out.to_uppercase()
+    kept.join(" ").to_uppercase()
 }
 
 /// How long the camera takes to settle on a new framing, in seconds.
