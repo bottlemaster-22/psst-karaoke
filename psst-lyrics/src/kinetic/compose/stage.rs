@@ -1707,7 +1707,7 @@ fn tunnel_words(title: &str) -> String {
     let mut letters = 0;
     for word in &words {
         let n = word.chars().count();
-        if !kept.is_empty() && letters + 1 + n > 28 {
+        if !kept.is_empty() && letters + 1 + n > 32 {
             while kept.len() > 1 && kept.last().is_some_and(|w| crate::kinetic::lexicon::is_stopword(w)) {
                 kept.pop();
             }
