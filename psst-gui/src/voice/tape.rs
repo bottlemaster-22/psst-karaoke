@@ -112,6 +112,7 @@ impl Tape {
     }
 
     /// How much of the song was heard, from 0 to 1.
+    #[cfg(test)]
     pub fn coverage(&self) -> f32 {
         let blocks = self.song.div_ceil(BLOCK).max(1);
         let heard = self.heard[..blocks.min(self.heard.len())]
@@ -123,9 +124,11 @@ impl Tape {
 
     /// How many seconds of the song were heard.
     pub fn heard_seconds(&self) -> f32 {
-        self.heard.iter().filter(|h| **h).count() as f32 * BLOCK_SECONDS
+        let blocks = self.song.div_ceil(BLOCK).min(self.heard.len());
+        self.heard[..blocks].iter().filter(|h| **h).count() as f32 * BLOCK_SECONDS
     }
 
+    #[cfg(test)]
     pub fn into_samples(self) -> Vec<f32> {
         self.samples
     }

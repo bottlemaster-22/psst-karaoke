@@ -644,7 +644,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         for (i, s) in film.shots.iter().enumerate() {
             let first = s.words.first().map_or(f32::NAN, |w| w.at);
             let last = s.words.last().map_or(f32::NAN, |w| w.at + w.hold);
-            eprintln!("shot {i:2} {:7.2}-{:7.2} first word {:7.2} last ends {:7.2} {:?}", s.start, s.end, first, last, s.page.page);
+            eprintln!("shot {i:2} {:7.2}-{:7.2} first word {:7.2} last ends {:7.2} {:?}{} {:?}", s.start, s.end, first, last, s.page.ground, if s.chorus { " chorus" } else { "" }, s.page.page);
         }
     }
     if let Ok(path) = std::env::var("PSST_DUMP_MUSIC") {

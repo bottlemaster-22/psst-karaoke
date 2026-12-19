@@ -583,15 +583,18 @@ fn choose(c: Choice) -> Page {
         let page = options[c.turn % options.len()];
         return if page == c.last && page != Page::Stack { Page::Stack } else { page };
     }
-    // A fast run: a word at a time, or a column down the middle.
+    // A fast run: a word at a time, a column down the middle, or the line stacked whole as
+    // it comes; a verse of them takes turns, or twenty punches in a row read as one trick.
     if c.pace > 3.4 && c.n >= 6 {
-        return if c.dark && (c.wide || c.turn % 2 == 1) {
-            Page::Column
+        let options: &[Page] = if c.dark && c.wide {
+            &[Page::Column, Page::Stack, Page::Column, Page::Punch]
         } else if c.energy > 0.55 {
-            Page::Punch
+            &[Page::Punch, Page::Stack, Page::Punch, Page::Column, Page::Stack]
         } else {
-            Page::Column
+            &[Page::Column, Page::Stack, Page::Column, Page::Punch]
         };
+        let page = options[c.turn % options.len()];
+        return if page == c.last && page != Page::Stack { Page::Stack } else { page };
     }
     if c.n <= 2 && c.one_big {
         return if c.energy > 0.45 { Page::Extrude } else { Page::Stack };

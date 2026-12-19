@@ -1685,6 +1685,8 @@ fn tunnel_words(title: &str) -> String {
 
 /// How long the camera takes to settle on a new framing, in seconds.
 const FRAME_EASE: f32 = 0.6;
+/// How long before a word that needs more room lands the camera starts making it.
+const FRAME_LEAD: f32 = 0.18;
 
 /// Where the camera looks and how close: the point put in the middle of the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1777,22 +1779,30 @@ fn follow(items: &[Item], shot: &Shot, t: f32, w: f32, h: f32) -> Option<(Framin
     events.dedup_by(|a, b| (*a - *b).abs() < 0.02);
     let first = events.iter().find_map(|&e| frame_at(items, shot, e, w, h, most))?;
     let (mut from, mut to, mut since, mut ease) = (first, first, f32::MIN, FRAME_EASE);
-    // Pulling back for a word that would not fit is quick, so it is never cut off for long;
-    // coming in close is slow.
-    let ease_for = |from: Framing, to: Framing| if to.zoom < from.zoom * 0.97 { FRAME_EASE * 0.45 } else { FRAME_EASE };
-    for &e in events.iter().filter(|&&e| e <= t) {
+    // Pulling back for a word that would not fit is quick, and starts a moment before the
+    // word lands, so it lands in a frame that holds it; coming in close is slow.
+    let pulls_back = |from: Framing, to: Framing| to.zoom < from.zoom * 0.97;
+    for &e in &events {
         let Some(next) = frame_at(items, shot, e, w, h, most) else { continue };
         if since == f32::MIN {
+            if e > t {
+                break;
+            }
             from = next;
             to = next;
             since = e;
             continue;
         }
-        let k = ease_out_cubic(clamp01((e - since) / ease));
+        let back = pulls_back(to, next);
+        let start = if back { (e - FRAME_LEAD).max(since) } else { e };
+        if start > t {
+            break;
+        }
+        let k = ease_out_cubic(clamp01((start - since) / ease));
         from = from.lerp(to, k);
         to = next;
-        ease = ease_for(from, to);
-        since = e;
+        ease = if back { FRAME_EASE * 0.45 } else { FRAME_EASE };
+        since = start;
     }
     if since == f32::MIN {
         return Some((first, f32::MIN));
@@ -1874,13 +1884,18 @@ mod tests {
         // Before it is sung the camera already waits on it.
         let (early, _) = follow(&items, &shot, 0.2, 1280.0, 720.0).unwrap();
         assert_eq!(early, lone);
-        // Words too far apart for the screen: the camera backs off, quickly.
-        let (wide, settle) = follow(&items, &shot, 2.0 + FRAME_EASE * 0.45, 1280.0, 720.0).unwrap();
+        // Words too far apart for the screen: the camera backs off, quickly, starting a
+        // moment before the second word lands.
+        let settles = 2.0 - FRAME_LEAD + FRAME_EASE * 0.45;
+        let (wide, settle) = follow(&items, &shot, settles, 1280.0, 720.0).unwrap();
         assert!(wide.zoom < 1.0 && wide.zoom >= 0.75, "{wide:?}");
-        assert!((settle - (2.0 + FRAME_EASE * 0.45)).abs() < 1e-4);
+        assert!((settle - settles).abs() < 1e-4);
         // Halfway through the move it is between the two.
-        let (mid, _) = follow(&items, &shot, 2.05, 1280.0, 720.0).unwrap();
+        let (mid, _) = follow(&items, &shot, 1.9, 1280.0, 720.0).unwrap();
         assert!(mid.zoom < lone.zoom && mid.zoom > wide.zoom);
+        // As the word lands the camera has nearly made room for it.
+        let (landing, _) = follow(&items, &shot, 2.0, 1280.0, 720.0).unwrap();
+        assert!((lone.zoom - landing.zoom) / (lone.zoom - wide.zoom) > 0.9, "{landing:?}");
     }
 
     #[test]
