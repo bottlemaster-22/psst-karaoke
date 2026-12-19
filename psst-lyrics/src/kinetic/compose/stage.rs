@@ -387,7 +387,7 @@ impl Composer {
                 // beat and on the song's hits, not on every beat.
                 let loud = 0.4 + music.energy_at(mt);
                 let hit = music.hit(mt);
-                let kick = music.bar_pulse(mt) * 0.02 + hit * 0.045;
+                let kick = music.bar_pulse(mt) * 0.028 + hit * 0.045;
                 cam.zoom *= 1.0 + kick * k * loud;
                 if hit > 0.4 {
                     let a = w.min(h) * 0.007 * hit * k;
@@ -590,6 +590,8 @@ impl Composer {
         let small = 0.4;
         let min_small = u * 0.032;
         let calm = film.typo.glow || !face.caps();
+        // Loud looks streak their words in; the rest rise into place.
+        let energetic = matches!(film.look, Look::Street | Look::Poster | Look::Chrome) && shot.energy > 0.5;
         let face_of = |i: usize| -> Face {
             if words[i].emphasis && matches!(face, Face::DmSerif | Face::YoungSerif | Face::Playfair) {
                 Face::DmSerifItalic
@@ -706,6 +708,8 @@ impl Composer {
                     if word.emphasis { Entrance::Rise } else { Entrance::Fade }
                 } else if (word.emphasis && shot.energy > 0.45) || word.spelled > 0 {
                     Entrance::Slam
+                } else if energetic {
+                    Entrance::Smear
                 } else {
                     Entrance::Rise
                 };
@@ -1553,6 +1557,9 @@ impl Composer {
             if item.until < f32::MAX && item.until > t {
                 pace.next = pace.next.min(item.until);
             }
+            // A word's first frame already shows it a little, so a cut never blinks to an
+            // empty stage.
+            let age = age.max(0.0) + 0.025;
             let enter = if motion <= 0.0 { Entrance::Fade } else { item.enter };
             let k = clamp01(age / ENTER);
             if k < 1.0 {
