@@ -35,6 +35,8 @@ pub(super) enum Entrance {
     Fade,
     /// Just there.
     Snap,
+    /// Pops on from nothing with a twist and an overshoot, like a sticker slapped down.
+    Sticker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +139,8 @@ impl Default for Pace {
 
 /// How long a word takes to come on.
 const ENTER: f32 = 0.2;
+/// How long a sticker takes to land.
+const STICK: f32 = 0.28;
 /// How long a cut's flash lasts.
 const FLASH: f32 = 0.16;
 /// One more letter of a held note every this many seconds.
@@ -537,7 +541,98 @@ impl Composer {
             Page::Stack => self.rows_plain(film, shot, &sung, text, w, h, 0.82, &mut laid)?,
         }
         self.asides(film, shot, text, w, h, &mut laid)?;
+        // A picture that could not be drawn because the atlas is being rebuilt is tried
+        // again with the rest of the page next frame.
+        if self.place_icon(shot, text, w, h, &mut laid).is_none() && self.locked {
+            return None;
+        }
         Some(laid)
+    }
+
+    /// The picture the line calls for, slapped on beside the word that calls for it where it
+    /// covers nothing else on the page while the word shows; left out where there is no room.
+    fn place_icon(&mut self, shot: &Shot, text: &mut TextEngine, w: f32, h: f32, laid: &mut Laid) -> Option<()> {
+        let icon = shot.icon?;
+        let room = matches!(
+            shot.page.page,
+            Page::Stack | Page::Chips | Page::Column | Page::Punch | Page::Quiet | Page::Bubbles | Page::Extrude | Page::Wall
+        );
+        if !room {
+            return Some(());
+        }
+        let k = shot.words.iter().position(|w| w.icon)?;
+        let host = laid.items.iter().find(|i| i.word == Some(k))?.clone();
+        let shape = self.icon(text, icon)?;
+        let u = w.min(h);
+        let b = landed_box(&host, shot);
+        let (from, until) = (host.from + 0.04, host.until);
+        let pad = u * 0.012;
+        let showing: Vec<[f32; 4]> = laid
+            .items
+            .iter()
+            .filter(|i| i.from < until && i.until > from && i.alpha > 0.0)
+            .map(|i| {
+                let mut o = landed_box(i, shot);
+                // An extruded word's copies trail off behind it.
+                if let Style::Extrude { copies, step } = i.style {
+                    let run = [step[0] * copies as f32, step[1] * copies as f32];
+                    o = [o[0] + run[0].min(0.0), o[1] + run[1].min(0.0), o[2] + run[0].max(0.0), o[3] + run[1].max(0.0)];
+                }
+                o
+            })
+            .collect();
+        let mid = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+        let big = ((b[3] - b[1]) * 0.95).clamp(u * 0.09, u * 0.24);
+        // As big as the word where there is room for that, else smaller.
+        let (at, s) = [big, big * 0.7].into_iter().find_map(|size| {
+            let s = size / shape.width().max(shape.height()).max(1.0);
+            let half = [shape.width() * s * 0.5, shape.height() * s * 0.5];
+            let gap = size * 0.22;
+            let free = |c: &[f32; 2]| {
+                let r = [c[0] - half[0] - pad, c[1] - half[1] - pad, c[0] + half[0] + pad, c[1] + half[1] + pad];
+                r[0] >= w * 0.03
+                    && r[2] <= w * 0.97
+                    && r[1] >= h * 0.04
+                    && r[3] <= h * 0.96
+                    && showing.iter().all(|o| r[2] <= o[0] || r[0] >= o[2] || r[3] <= o[1] || r[1] >= o[3])
+            };
+            // After the word first, as it reads; then before it, over its end, under it;
+            // then further along its row.
+            let right = b[2] + gap + half[0];
+            let left = b[0] - gap - half[0];
+            let mut spots = vec![
+                [right, mid[1]],
+                [left, mid[1]],
+                [b[2] - half[0], b[1] - gap - half[1]],
+                [b[2] - half[0], b[3] + gap + half[1]],
+                [mid[0], b[1] - gap - half[1]],
+                [mid[0], b[3] + gap + half[1]],
+            ];
+            for n in 1..4 {
+                let along = n as f32 * size * 0.6;
+                spots.push([right + along, mid[1]]);
+                spots.push([left - along, mid[1]]);
+            }
+            spots.into_iter().find(free).map(|c| (c, s))
+        })?;
+        laid.items.push(Item {
+            anchor: shape.center(),
+            pos: at,
+            s,
+            rot: (rand(shot.seed, 77) - 0.5) * 0.24,
+            tint: Tint::Pop,
+            alpha: 1.0,
+            from,
+            until,
+            enter: Entrance::Sticker,
+            word: None,
+            style: Style::Plain,
+            face: Face::Emoji,
+            room: 0.0,
+            plate: None,
+            shape,
+        });
+        Some(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1611,7 +1706,15 @@ impl Composer {
                     (e, 1.0, 0.0, 6.0 * (1.0 - e), 0.0)
                 }
                 Entrance::Snap => (1.0, 1.0, 0.0, 0.0, 0.0),
+                Entrance::Sticker => {
+                    if age < STICK {
+                        pace.fast_until = pace.fast_until.max(item.from + STICK);
+                    }
+                    (clamp01(age / 0.05), ease_out_back(age / STICK).max(0.0), 0.0, 0.0, 0.0)
+                }
             };
+            // A sticker twists flat as it lands.
+            let twist = if enter == Entrance::Sticker { 0.45 * (1.0 - ease_out_cubic(age / STICK)) } else { 0.0 };
             let alpha = alpha * item.alpha;
             if alpha <= 0.0 {
                 continue;
@@ -1682,7 +1785,7 @@ impl Composer {
                     pace.fast_until = pace.fast_until.max(t + 0.05);
                 }
             }
-            let xf = Xf::new([origin[0] + shake[0], origin[1] + shake[1]], s, item.rot, 0.0);
+            let xf = Xf::new([origin[0] + shake[0], origin[1] + shake[1]], s, item.rot + twist, 0.0);
             self.put(&shape, anchor, &xf, ink);
         }
     }

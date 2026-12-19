@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use super::music::Music;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 9;
+pub const FILM_VERSION: u32 = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {

@@ -374,30 +374,46 @@ pub fn direct(input: &FilmInput) -> Film {
         typo: Typo::default(),
     };
     tidy(&mut film);
-    thin_icons(&mut film.shots);
     attach_adlibs(&mut film, &adlib_lines);
     super::art::dress(&mut film, input.cover, seed);
+    thin_icons(&mut film.shots);
     film
 }
 
-/// Pictograms are a treat: one every twelve seconds at most, and the same one not again
-/// within half a minute, except where a chorus comes back with the one it had.
+/// Pictograms are a treat: one every twelve seconds at most, beside the sung word that
+/// calls for it, on a page with room for one, and the same one not again within half a
+/// minute. A chorus may bring its picture back on the line it was first on, after twenty.
 fn thin_icons(shots: &mut [Shot]) {
     let mut last = f32::MIN;
-    let mut seen: HashMap<char, f32> = HashMap::new();
+    // Each picture: when it was last shown, and the look of the line it was on.
+    let mut seen: HashMap<char, (f32, u32)> = HashMap::new();
     for shot in shots.iter_mut() {
-        let Some(icon) = shot.icon else { continue };
-        let returning = shot.repeat > 0 && seen.contains_key(&icon);
-        let soon = shot.start - last < 12.0 || seen.get(&icon).is_some_and(|&t| shot.start - t < 30.0);
-        if soon && !returning {
-            shot.icon = None;
-            for w in shot.words.iter_mut() {
-                w.icon = false;
+        let hosted = !matches!(shot.page.page, Page::Title | Page::Outro | Page::Break | Page::Ring);
+        let first = shot.words.iter().position(|w| w.icon);
+        let keep = match (shot.icon, first) {
+            (Some(icon), Some(_)) if hosted => {
+                let before = seen.get(&icon).copied();
+                let gap = match before {
+                    Some((_, seed)) if shot.repeat > 0 && seed == shot.seed => 20.0,
+                    _ => 30.0,
+                };
+                shot.start - last >= 12.0 && before.is_none_or(|(t, _)| shot.start - t >= gap)
             }
-            continue;
+            _ => false,
+        };
+        for (i, w) in shot.words.iter_mut().enumerate() {
+            w.icon = keep && Some(i) == first;
         }
-        last = shot.start;
-        seen.insert(icon, shot.start);
+        for w in shot.adlibs.iter_mut() {
+            w.icon = false;
+        }
+        match shot.icon {
+            Some(icon) if keep => {
+                last = shot.start;
+                seen.insert(icon, (shot.start, shot.seed));
+            }
+            _ => shot.icon = None,
+        }
     }
 }
 
@@ -692,6 +708,13 @@ fn meaning(line: &Line) -> Meaning {
         if i + 1 < ideas.len() {
             ideas[i + 1] = None;
             pictures[i + 1] = None;
+        }
+    }
+    // "Low key" is no key, and "oh my god" no cross.
+    for i in 0..line.words.len() {
+        if lexicon::idiom_at(&line.words, i) {
+            ideas[i] = None;
+            pictures[i] = None;
         }
     }
     let mut scores: HashMap<Idea, f32> = HashMap::new();
@@ -1862,11 +1885,15 @@ impl Director {
         let mut words = Vec::new();
         let mut breaks = Vec::new();
         let mut adlibs = Vec::new();
+        let mut sung_icon = None;
         for k in range.clone() {
             if k > range.start {
                 breaks.push(words.len() as u16);
             }
             let (sung, thrown) = split_adlibs(self.words_of(&lines[k], &meanings[k], music, design.layout));
+            if sung_icon.is_none() && sung.iter().any(|w| w.icon) {
+                sung_icon = meanings[k].icon;
+            }
             words.extend(sung);
             adlibs.extend(thrown);
         }
@@ -1893,7 +1920,7 @@ impl Director {
             face: design.face,
             ink: design.ink,
             accent: design.accent,
-            icon: design.icon,
+            icon: design.icon.and(sung_icon),
             back: design.back,
             picture: design.picture,
             adlibs,
@@ -2044,18 +2071,21 @@ impl Director {
         let mut all = Vec::new();
         let mut breaks = Vec::new();
         let mut adlibs = Vec::new();
+        let mut icon = None;
         for k in i..j {
             if k > i {
                 breaks.push(all.len() as u16);
             }
             let (sung, thrown) = split_adlibs(self.words_of(&lines[k], &meanings[k], music, layout));
+            if icon.is_none() && sung.iter().any(|w| w.icon) {
+                icon = meanings[k].icon;
+            }
             all.extend(sung);
             adlibs.extend(thrown);
         }
         rhyme(&mut all, &breaks);
         let energy = section.energy;
         let main = dominant(&meanings[i..j]);
-        let icon = meanings[i..j].iter().find_map(|m| m.icon);
         let face = self.reading_face();
         let (ink, accent) = self.slots(section.role == Role::Chorus);
         // Each new page arrives with a move of its own.
@@ -2137,6 +2167,8 @@ impl Director {
             }
         };
         let (mut words, adlibs) = split_adlibs(self.words_of(line, meaning, music, design.layout));
+        // No picture for a word thrown in as an ad-lib.
+        let icon = design.icon.filter(|_| words.iter().any(|w| w.icon));
         if design.layout == Layout::Flow {
             rhyme(&mut words, &[]);
         }
@@ -2163,7 +2195,7 @@ impl Director {
             face: design.face,
             ink: design.ink,
             accent: design.accent,
-            icon: design.icon,
+            icon,
             back: design.back,
             picture: design.picture,
             adlibs,
@@ -3118,5 +3150,33 @@ mod tests {
         assert_eq!(lexicon::icon_for("see"), None);
         assert_eq!(lexicon::icon_for("time"), None);
         assert!(lexicon::icon_for("wolf").is_some());
+    }
+
+    #[test]
+    fn pictures_stay_with_their_word_and_keep_their_distance() {
+        let lyrics = payload(&[
+            (1_000, "Got your heart in my hands tonight"),
+            (5_000, "With your heart in my hands tonight"),
+            (9_000, "Got your heart in my hands tonight"),
+            (13_000, "With your heart in my hands tonight"),
+            (17_000, "Thank god I never lost the key"),
+            (21_000, "Low key I kept the diamonds anyway"),
+        ]);
+        let film = direct(&input(&lyrics, 30.0));
+        let shown: Vec<&Shot> = film.shots.iter().filter(|s| s.icon.is_some()).collect();
+        assert!(!shown.is_empty());
+        for s in &shown {
+            assert_eq!(s.words.iter().filter(|w| w.icon).count(), 1);
+        }
+        for pair in shown.windows(2) {
+            assert!(pair[1].start - pair[0].start >= 12.0);
+        }
+        let words = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert!(lexicon::idiom_at(&words("Thank god I never lost the key"), 1));
+        assert!(lexicon::idiom_at(&words("Low key I kept the diamonds"), 0));
+        assert!(lexicon::idiom_at(&words("Low key I kept the diamonds"), 1));
+        assert!(!lexicon::idiom_at(&words("I never lost the key"), 4));
+        let low_key = film.shots.iter().find(|s| s.words.iter().any(|w| w.text == "diamonds")).unwrap();
+        assert!(!low_key.words.iter().any(|w| w.icon && w.text == "key"));
     }
 }

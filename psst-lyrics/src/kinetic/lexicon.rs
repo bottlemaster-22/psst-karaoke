@@ -180,13 +180,13 @@ pub fn treatment(idea: Idea) -> Treatment {
             .tint(TEAL),
         Idea::Ice => t(&['❄', '🧊'], P::Snow, Fx::Freeze, 0.9, &[(Swiss, 0.3), (Chrome, 0.4), (Dream, 0.2)])
             .tint(ICE),
-        Idea::Love => t(&['❤', '♥'], P::Petals, Fx::None, 0.8, &[(Dream, 0.5), (Retro, 0.4), (Cover, 0.3)])
+        Idea::Love => t(&['♥', '❤'], P::Petals, Fx::None, 0.8, &[(Dream, 0.5), (Retro, 0.4), (Cover, 0.3)])
             .tint(PINK)
             .voice(Voice::Script),
         Idea::Heartbreak => t(&['💔', '🥀'], P::Ash, Fx::Shake, 0.85, &[(Film, 0.4), (Dream, 0.3), (Gothic, 0.3)])
             .tint(BLOOD),
         Idea::Kiss => t(&['💋'], P::Icons, Fx::None, 0.7, &[(Retro, 0.5), (Poster, 0.3)]).tint(RED),
-        Idea::Money => t(&['💸', '💰', '💵'], P::Icons, Fx::None, 0.9, &[(Street, 0.6), (Poster, 0.4), (Chrome, 0.3)])
+        Idea::Money => t(&['💰', '💵', '💸'], P::Icons, Fx::None, 0.9, &[(Street, 0.6), (Poster, 0.4), (Chrome, 0.3)])
             .tint(GREEN),
         Idea::Diamond => t(&['💎'], P::Sparkles, Fx::None, 0.8, &[(Chrome, 0.6), (Street, 0.3)]).tint(ICE),
         Idea::Win => t(&['🏆', '🥇'], P::Confetti, Fx::Big, 0.75, &[(Poster, 0.4), (Retro, 0.3), (Chrome, 0.3)])
@@ -303,11 +303,11 @@ pub fn treatment(idea: Idea) -> Treatment {
 const WORDS: &str = "
 Fire: fire fires fireball flame flames flaming blaze blazing burn burns burning burned burnt ablaze inferno lighter spark sparks ignite torch heat scorching sizzle lava=🌋 volcano=🌋 molten matches ember embers
 Rain: rain rains raining rained rainy drizzle pour pouring umbrella puddle puddles soaked drenched
-Tears: tear tears teardrop teardrops cry cries crying cried weep weeping wept sob sobbing
+Tears: teardrop teardrops tears=💧 tear cry cries crying cried weep weeping wept sob sobbing
 Ocean: ocean oceans sea seas wave waves tide tides shore shores beach surf water waters river rivers lake swim swimming drown drowning underwater float floating sail sailing boat boats island=🏝 harbor harbour anchor=⚓
-Ice: ice icy cold colder coldest freeze freezing frozen froze snow snowing snowflake snowflakes winter frost frosty chill chilly chills shiver shivering glacier arctic polar
-Love: love loves loved loving lover lovers heart hearts baby babe darling honey sweetheart adore crush romance romantic valentine beloved affection
-Heartbreak: heartbreak heartbroken broken shatter shattered crack cracked goodbye goodbyes apart hurt hurts hurting pain painful scar scars wound wounds bleeding-heart wilted=🥀
+Ice: snowflake snowflakes ice icy cold colder coldest freeze freezing frozen froze snow snowing winter frost frosty chill chilly chills shiver shivering glacier arctic polar
+Love: love loves loved loving lover lovers heart=♥ hearts=♥ baby babe darling honey sweetheart adore crush romance romantic valentine beloved affection
+Heartbreak: heartbreak heartbroken broken-heart=💔 broken-hearts=💔 broken shatter shattered crack cracked goodbye goodbyes apart hurt hurts hurting pain painful scar scars wound wounds bleeding-heart wilted=🥀
 Kiss: kiss kisses kissing kissed lips lipstick
 Money: money cash dollar dollars bucks racks bands stacks bank banks rich richer richest wealth wealthy paid payday check cheque checks millions million billion billions millionaire billionaire broke expensive rent bills mansion=🏠 bag bags
 Diamond: diamond diamonds jewel jewels jewelry jewellery bling crystal crystals glitter glittering sparkle sparkling gem gems pearl pearls flawless
@@ -319,16 +319,16 @@ Stars: star stars starlight starry twinkle twinkling constellation constellation
 Sun: sun suns sunny sunshine sunlight sunrise=🌅 sunset=🌇 summer daylight morning dawn
 Sky: sky skies cloud=☁ clouds=☁ cloudy horizon above atmosphere
 Fly: fly flies flying flew flown wings wing soar soaring glide gliding bird=🕊 birds=🕊 plane=✈ planes=✈ jet=✈ jets=✈ airplane=✈ takeoff=✈
-Holy: god gods lord jesus christ holy heaven heavens heavenly pray prayer prayers praying angel angels church chapel amen bless blessed blessing blessings soul souls saint saints faith grace gospel bible cross crucified divine miracle miracles worship hallelujah eden paradise candle=🕯 candles=🕯
+Holy: hallelujah amen god gods lord jesus christ holy heaven heavens heavenly pray=🙏 prayer=🙏 prayers=🙏 praying=🙏 angel=👼 angels=👼 church=⛪ chapel=⛪ amen bless blessed blessing blessings soul souls saint saints faith grace gospel bible cross=✝ crucified=✝ divine miracle miracles worship hallelujah eden paradise candle=🕯 candles=🕯
 Devil: devil devils demon demons satan lucifer hell hellfire sin sins sinner sinners evil wicked damn damned damnation curse cursed underworld 666 inferno
 Death: death dead die dies dying died kill kills killing killed killer murder murdered murderer grave=🪦 graves=🪦 coffin=⚰ casket=⚰ funeral=⚰ tomb=🪦 tombstone=🪦 skull skulls bones skeleton rip corpse bury buried suicide lifeless afterlife reaper morgue
 Ghost: ghost ghosts haunt haunted haunting spirit spirits phantom vanish vanished disappear disappeared invisible fade fading faded
 Blood: blood bloody bleed bleeding bled vein veins
-Weapon: gun guns shoot shoots shooting shot shots bullet bullets pistol glock rifle trigger blade=🔪 knife=🔪 knives=🔪 sword=🗡 swords=🗡 dagger=🗡 weapon weapons ammo aim war=⚔ battle=⚔ fight=⚔ fights=⚔ fighting=⚔ soldier=⚔ army=⚔ shield=🛡
+Weapon: gun guns shoot shoots shooting shot shots bullet bullets pistol glock rifle trigger blade=🔪 knife=🔪 knives=🔪 sword=🗡 swords=🗡 dagger=🗡 weapon weapons ammo aim war=⚔ battle=⚔ fight fights fighting soldier=⚔ army=⚔ shield=🛡
 Explode: explode explodes exploding exploded explosion blast blasting bomb=💣 bombs=💣 dynamite=🧨 detonate grenade burst bursting smash smashed destroy destroyed wreck wrecked erupt
 Speed: fast faster fastest speed speeding race racing rush rushing hurry quick quickly run runs running ran runaway chase chasing escape accelerate
 Car: car cars drive drives driving drove ride rides riding wheel wheels benz mercedes porsche ferrari lambo lamborghini bentley coupe truck highway road roads freeway cruise cruising
-Space: space galaxy=🌌 galaxies=🌌 universe=🌌 cosmos=🌌 cosmic planet planets mars venus jupiter saturn orbit rocket=🚀 rockets=🚀 astronaut=🚀 gravity comet=☄ comets=☄ meteor=☄ asteroid=☄ nebula=🌌 satellite=🛰 satellites=🛰 launch=🚀
+Space: galaxy=🌌 galaxies=🌌 space universe=🌌 cosmos=🌌 cosmic planet planets mars venus jupiter saturn orbit rocket=🚀 rockets=🚀 astronaut=🚀 gravity comet=☄ comets=☄ meteor=☄ asteroid=☄ nebula=🌌 satellite=🛰 satellites=🛰 launch=🚀
 Party: party parties partying club clubs celebrate celebration turnt disco rave festival weekend fireworks=🎆 firework=🎆 confetti
 Dance: dance dances dancing danced dancer dancefloor groove grooving swing sway bounce bouncing twerk rhythm
 Drink: drink drinks drinking drunk wine=🍷 whiskey whisky vodka tequila champagne=🍾 bottle=🍾 bottles=🍾 cup cups liquor booze beer beers sip sipping toast cheers wasted tipsy hangover
@@ -341,7 +341,7 @@ Eyes: eye eyes see seeing saw seen look looking looked watch watching watched st
 Music: music song songs sing sings singing sang melody melodies radio=📻 record records vinyl tune tunes mic=🎤 microphone=🎤 stereo speaker speakers bass guitar piano drum drums headphones=🎧 playlist harmony choir concert stage
 City: city cities town downtown street streets block blocks avenue boulevard traffic skyline building buildings tower towers subway metro concrete hood neighborhood
 Flower: flower flowers rose roses bloom blooms blooming blossom blossoms petal petals garden gardens daisy daisies lily lilies tulip tulips bouquet orchid sunflower lavender
-Nature: tree=🌲 trees=🌲 forest=🌲 woods=🌲 leaf leaves grass field fields mountain=⛰ mountains=⛰ valley nature roots seed seeds grow growing desert=🌵 canyon jungle=🌴 palm=🌴 palms=🌴
+Nature: tree=🌲 trees=🌲 forest=🌲 woods=🌲 leaf leaves grass field fields mountain=⛰ mountains=⛰ valley nature roots seed seeds grow growing desert=🌵 canyon jungle=🌴 palm palms palm-tree=🌴 palm-trees=🌴
 Storm: storm storms stormy thunder thunderstorm lightning hurricane tornado typhoon cyclone flood flooding earthquake shock electric electricity voltage static
 Wind: wind winds windy breeze blow blowing blew blown gust gale whirlwind
 Dream: dream dreams dreaming dreamed dreamt dreamer sleep sleeping slept asleep awake wake waking bed pillow nightmare nightmares fantasy imagine imagination wonder wonderland lullaby
@@ -349,7 +349,7 @@ Sad: sad sadness sorrow lonely loneliness alone empty emptiness hollow depressed
 Happy: happy happiness happier joy joyful smile smiles smiling laugh laughs laughing laughter glad cheerful rainbow=🌈 rainbows=🌈 yay wonderful lucky=🍀 luck=🍀
 Anger: angry anger rage raging furious fury mad hate hates hating hated hatred revenge vengeance enemy enemies violent violence beef
 Chains: chain chains chained cage caged prison jail locked trapped prisoner handcuffs cuffs shackles
-Key: key=🔑 keys=🔑 lock=🔒 locks=🔒 unlock=🗝 unlocked=🗝 door doors secret secrets password
+Key: key=🔑 keys=🔑 padlock=🔒 lock locks unlock=🗝 unlocked=🗝 door doors secret secrets password
 Mind: mind minds brain brains thoughts memories conscious subconscious
 World: world worlds earth globe everywhere nation nations map
 Snake: snake snakes serpent viper venom poison poisonous toxic rattlesnake cobra
@@ -370,7 +370,7 @@ Light: light lights bright brighter brightest glow glows glowing shine shines sh
 Dark: dark darker darkest darkness shadow shadows shade blackout void abyss gloom gloomy grim
 Home: home house houses room rooms bedroom kitchen hometown
 Camera: camera cameras photo photos picture pictures pic pics snapshot video videos paparazzi selfie
-Screen: tv television screen screens computer=💻 laptop=💻 internet digital pixel pixels virtual game=🕹 games=🕹 gaming=🕹 controller=🕹
+Screen: tv television screen screens computer=💻 laptop=💻 internet digital pixel pixels virtual game games gaming=🕹 controller=🕹
 Robot: robot robots machine machines android cyborg program programmed system systems wired circuits
 Alien: alien aliens ufo martian extraterrestrial abducted
 Wedding: wedding marry married marriage bride husband wife engaged vow vows
@@ -598,7 +598,6 @@ pub fn pictorial(idea: Idea) -> bool {
             | Death
             | Ghost
             | Blood
-            | Weapon
             | Car
             | Space
             | Drink
@@ -641,6 +640,24 @@ pub fn icon_for(word: &str) -> Option<char> {
         }
     }
     None
+}
+
+/// Two words that together mean something neither does alone: no picture for either.
+const IDIOMS: &[&str] = &[
+    "low key", "high key", "dope game", "rap game", "the game", "long game", "game over",
+    "oh god", "my god", "to god", "thank god", "god damn", "oh lord", "my lord", "lord knows",
+    "jesus christ", "holy shit", "holy moly", "some space", "my space", "your space",
+    "need space", "dead serious", "dead wrong", "drop dead", "dead ass", "cold blooded",
+    "cold hearted", "heart attack", "stone cold", "cash out", "smoke out",
+];
+
+/// Whether word `i` of a line is half of an idiom.
+pub fn idiom_at(words: &[String], i: usize) -> bool {
+    let pair = |a: usize| {
+        let p = format!("{} {}", bare(&words[a]), bare(&words[a + 1]));
+        IDIOMS.contains(&p.as_str())
+    };
+    (i + 1 < words.len() && pair(i)) || (i > 0 && i < words.len() && pair(i - 1))
 }
 
 /// Ideas of two-word phrases in a line ("shooting star", "bling bling"), by word index.

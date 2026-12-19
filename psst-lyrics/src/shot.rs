@@ -640,6 +640,21 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         None => demo_film(shot)?,
     };
     let private = shot.song.is_some();
+    if std::env::var("PSST_ICONS").is_ok() {
+        for s in &film.shots {
+            if let Some(icon) = s.icon {
+                let k = s.words.iter().position(|w| w.icon);
+                let line: Vec<String> = s
+                    .words
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| if Some(i) == k { format!("[{}]", w.text) } else { w.text.clone() })
+                    .collect();
+                let at = k.map_or(f32::NAN, |k| s.words[k].at);
+                eprintln!("icon {:7.2} word {:7.2} {} {:?} | {}", s.start, at, icon, s.page.page, line.join(" "));
+            }
+        }
+    }
     if std::env::var("PSST_SHOT_TIMES").is_ok() {
         for (i, s) in film.shots.iter().enumerate() {
             let first = s.words.first().map_or(f32::NAN, |w| w.at);
