@@ -25,6 +25,20 @@ pub enum Paint {
     // 14 was scanlines, now drawn with the grain.
     Iris = 15,
     Dots = 16,
+    Stage = 17,
+}
+
+/// Grain and a vignette over the whole frame, worked into every quad as it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grade {
+    /// The colour the edges fall away into, straight sRGB, and how far they do.
+    pub vignette: [f32; 3],
+    pub strength: f32,
+    /// How far out from the middle the vignette starts.
+    pub start: f32,
+    /// Grain strength, and its cell in pixels.
+    pub grain: f32,
+    pub cell: f32,
 }
 
 /// How a run of quads lands on what is already drawn.
@@ -38,6 +52,8 @@ pub enum Blend {
     Multiply = 2,
     /// Turns what is under it to its negative.
     Invert = 3,
+    /// Covers what is under it without reading it: for a quad with nothing to show through.
+    Opaque = 4,
 }
 
 #[repr(C)]
@@ -76,13 +92,15 @@ impl Instance {
 struct Globals {
     screen: [f32; 4],
     misc: [f32; 4],
+    vignette: [f32; 4],
+    grain: [f32; 4],
 }
 
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     srgb_output: bool,
-    pipelines: [wgpu::RenderPipeline; 4],
+    pipelines: [wgpu::RenderPipeline; 5],
     layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     instances: wgpu::Buffer,
@@ -158,10 +176,11 @@ impl Renderer {
         };
         use wgpu::BlendFactor as F;
         let blends = [
-            color(F::One, F::OneMinusSrcAlpha),
-            color(F::One, F::OneMinusSrc),
-            color(F::Dst, F::OneMinusSrcAlpha),
-            color(F::OneMinusDst, F::OneMinusSrc),
+            Some(color(F::One, F::OneMinusSrcAlpha)),
+            Some(color(F::One, F::OneMinusSrc)),
+            Some(color(F::Dst, F::OneMinusSrcAlpha)),
+            Some(color(F::OneMinusDst, F::OneMinusSrc)),
+            None,
         ];
         let pipelines = blends.map(|color| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -189,7 +208,7 @@ impl Renderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState { color, alpha }),
+                        blend: color.map(|color| wgpu::BlendState { color, alpha }),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -307,6 +326,7 @@ impl Renderer {
         clear: [f32; 3],
         instances: &[Instance],
         runs: &[(Blend, u32)],
+        grade: Grade,
         timer: Option<&crate::GpuTimer>,
     ) {
         let globals = Globals {
@@ -322,6 +342,8 @@ impl Renderer {
                 self.atlas_size as f32,
                 0.0,
             ],
+            vignette: [grade.vignette[0], grade.vignette[1], grade.vignette[2], grade.strength],
+            grain: [grade.grain, grade.cell, grade.start, 0.0],
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

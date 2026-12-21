@@ -296,6 +296,7 @@ impl Kinetic {
             clear,
             &self.composer.instances,
             &self.composer.runs,
+            self.composer.grade,
             timer,
         );
     }

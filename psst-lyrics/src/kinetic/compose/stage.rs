@@ -343,10 +343,15 @@ impl Composer {
             } else {
                 (mix(inks.ground, [1.0; 3], 0.75), 0.55)
             };
-            let mut q = Instance::new(Paint::Blob, [w * 0.5 + drift[0], h * 0.47 + drift[1]], [big * 1.45, big * 1.05]);
-            q.color = with_alpha(tint, (a * (1.0 + swell)).min(1.0));
+            // Drawn with the ground itself, in one opaque quad over the whole stage.
+            let mut q = Instance::new(Paint::Stage, [w * 0.5, h * 0.5], [w, h]);
+            q.color = with_alpha(inks.ground, 1.0);
+            q.color2 = with_alpha(tint, (a * (1.0 + swell)).min(1.0));
+            q.fx = [w * 0.5 + drift[0], h * 0.47 + drift[1], big * 0.725, big * 0.525];
             q.params = [1.6, 0.0, 0.0, 0.0];
+            self.blend(Blend::Opaque);
             self.instances.push(q);
+            self.blend(Blend::Normal);
         }
         let content = self.instances.len();
         let mut pace = Pace {
@@ -443,19 +448,20 @@ impl Composer {
             pace.fast_until = pace.fast_until.max(shot.start + FLASH);
         }
         // Grain and a vignette over it all: the edges fall away into the stage's own dark.
-        {
-            let mut q = Instance::new(Paint::Grain, [w * 0.5, h * 0.5], [w, h]);
-            q.color = with_alpha(mix(inks.ground, [0.0; 3], if dark { 0.7 } else { 0.35 }), 1.0);
-            let grain = if !options.grain {
+        // Every quad takes them in as it is drawn, rather than a pass over the whole screen.
+        self.grade = Grade {
+            vignette: mix(inks.ground, [0.0; 3], if dark { 0.7 } else { 0.35 }),
+            strength: if dark { 0.75 } else { 0.4 },
+            start: 0.32,
+            grain: if !options.grain {
                 0.0
             } else if dark {
                 0.085
             } else {
                 0.06
-            };
-            q.params = [grain, (w.min(h) / 540.0).max(1.0), if dark { 0.75 } else { 0.4 }, 0.32];
-            self.instances.push(q);
-        }
+            },
+            cell: (w.min(h) / 540.0).max(1.0),
+        };
         self.blend(Blend::Normal);
         if let Some(next) = film.shots.get(index + 1) {
             pace.next = pace.next.min(next.start);
@@ -1826,6 +1832,8 @@ fn tunnel_words(title: &str) -> String {
 const FRAME_EASE: f32 = 0.6;
 /// How long before a word that needs more room lands the camera starts making it.
 const FRAME_LEAD: f32 = 0.18;
+/// How slow, in pixels a second, a camera move is before it can do without every frame.
+const SETTLED: f32 = 24.0;
 
 /// Where the camera looks and how close: the point put in the middle of the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1835,6 +1843,16 @@ struct Framing {
 }
 
 impl Framing {
+    /// About how far the picture moves on screen from one framing to the other, in pixels:
+    /// the focus shifts, and the edges move with the zoom.
+    fn distance(self, to: Framing, w: f32, h: f32) -> f32 {
+        let dx = to.focus[0] - self.focus[0];
+        let dy = to.focus[1] - self.focus[1];
+        let shift = (dx * dx + dy * dy).sqrt() * to.zoom.max(self.zoom);
+        let scale = (to.zoom / self.zoom.max(1e-3) - 1.0).abs() * 0.5 * (w * w + h * h).sqrt();
+        shift + scale
+    }
+
     fn lerp(self, to: Framing, k: f32) -> Framing {
         Framing {
             focus: [
@@ -1955,7 +1973,16 @@ fn follow(items: &[Item], shot: &Shot, t: f32, w: f32, h: f32) -> Option<(Framin
         return Some((first, f32::MIN));
     }
     let k = ease_out_cubic(clamp01((t - since) / ease));
-    Some((from.lerp(to, k), since + ease))
+    // A move needs every frame only while it is quick: eased out, it is down to SETTLED
+    // pixels a second this far through, and its slow end reads as smooth at the page's own
+    // drift rate. A move of a few pixels needs no frames of its own at all.
+    let distance = from.distance(to, w, h);
+    let quick = if distance > 0.0 {
+        (1.0 - (SETTLED * ease / (3.0 * distance)).sqrt()).max(0.0)
+    } else {
+        0.0
+    };
+    Some((from.lerp(to, k), since + ease * quick))
 }
 
 /// Whether `swatch` can be a stage: some other colour of the scheme reads on it.
@@ -2036,7 +2063,8 @@ mod tests {
         let settles = 2.0 - FRAME_LEAD + FRAME_EASE * 0.45;
         let (wide, settle) = follow(&items, &shot, settles, 1280.0, 720.0).unwrap();
         assert!(wide.zoom < 1.0 && wide.zoom >= 0.75, "{wide:?}");
-        assert!((settle - settles).abs() < 1e-4);
+        // Every frame while it moves quickly, not through the slow end of the move.
+        assert!(settle <= settles + 1e-4 && settle > 2.0 - FRAME_LEAD + 0.5 * FRAME_EASE * 0.45, "{settle}");
         // Halfway through the move it is between the two.
         let (mid, _) = follow(&items, &shot, 1.9, 1280.0, 720.0).unwrap();
         assert!(mid.zoom < lone.zoom && mid.zoom > wide.zoom);

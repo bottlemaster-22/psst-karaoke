@@ -89,6 +89,7 @@ struct Running {
     focused: bool,
     cover_checked: Option<Instant>,
     refresh_hz: f64,
+    /// When the last frame started.
     last_frame: Option<Instant>,
     /// Frame accounting, while Settings shows it or PSST_FRAME_STATS is set.
     perf: Option<Perf>,
@@ -144,7 +145,10 @@ impl ApplicationHandler<UserEvent> for Shell {
         if response.repaint {
             run.wake(Wake::Input);
             run.egui_dirty = true;
-            run.window.request_redraw();
+            // Input between frames is taken in by the next one, when the frame cap allows it.
+            if run.frame_allowed().is_none_or(|at| at <= Instant::now()) {
+                run.window.request_redraw();
+            }
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -201,11 +205,20 @@ impl ApplicationHandler<UserEvent> for Shell {
         let mut wake: Option<Instant> = run.app.next_tick();
         let mut soon = |at: Instant| wake = Some(wake.map_or(at, |w: Instant| w.min(at)));
         if !hidden {
+            // Scrolling, hovering and every other animation keep to the frame cap as the
+            // lyrics do, rather than drawing at the display's full rate.
+            let allowed = run.frame_allowed();
+            let ready = |at: Instant| allowed.map_or(at, |a| a.max(at));
+            let close = now + Duration::from_micros(900);
             if run.egui_dirty {
-                run.window.request_redraw();
+                if ready(now) <= close {
+                    run.window.request_redraw();
+                } else {
+                    soon(ready(now));
+                }
             }
-            if let Some(due) = run.egui_due {
-                if due <= now {
+            if let Some(due) = run.egui_due.map(ready) {
+                if due <= close {
                     if let Some(perf) = &mut run.perf {
                         perf.wake(Wake::Timer);
                     }
@@ -217,8 +230,8 @@ impl ApplicationHandler<UserEvent> for Shell {
                 }
             }
             let cap = run.app.fps_cap(run.refresh_hz, run.focused);
-            if let Some(due) = run.app.stage_next_frame(run.refresh_hz, cap) {
-                if due <= now + Duration::from_micros(900) {
+            if let Some(due) = run.app.stage_next_frame(run.refresh_hz, cap).map(ready) {
+                if due <= close {
                     if let Some(perf) = &mut run.perf {
                         perf.wake(Wake::Lyrics);
                     }
@@ -589,7 +602,7 @@ impl Running {
         self.gpu.queue.present(texture);
         self.free_textures(&textures);
         textures.clear();
-        self.last_frame = Some(Instant::now());
+        self.last_frame = Some(started);
         if let Some(perf) = &mut self.perf {
             perf.frame(run_ui, staged, prepared);
         }
@@ -662,6 +675,17 @@ impl Running {
             }
         }
         Some(perf.next_report())
+    }
+
+    /// The soonest the next frame may start, under the frame cap: a whole number of the
+    /// display's refreshes after the last one, so motion stays even. A little early, since
+    /// the frame waits for its refresh anyway.
+    fn frame_allowed(&self) -> Option<Instant> {
+        let refresh = self.refresh_hz.max(1.0);
+        let cap = self.app.fps_cap(refresh, self.focused).clamp(1.0, refresh);
+        let gap = (refresh / cap).round().max(1.0) / refresh;
+        self.last_frame
+            .map(|at| at + Duration::from_secs_f64(gap * 0.9))
     }
 
     /// Shows the window the first time it is called; it starts hidden so it never flashes

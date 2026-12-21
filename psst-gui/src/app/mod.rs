@@ -588,7 +588,7 @@ impl App {
         if !self.signed_in {
             chrome::title_bar(self, ui, false);
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(theme::BG))
+                .frame(egui::Frame::NONE)
                 .show(ui, |ui| login::page(self, ui));
             chrome::window_edges(self, ui);
             widgets::toasts(self, ui);
@@ -596,17 +596,19 @@ impl App {
             return;
         }
 
+        // The window is cleared to the background before the interface is drawn, so the
+        // panels leave it showing rather than painting it again over the whole window.
         if self.lyrics.view.is_some() {
             lyrics::takeover(self, ui);
         } else {
             chrome::title_bar(self, ui, true);
             egui::Panel::bottom("player")
                 .exact_size(theme::PLAYER_BAR)
-                .frame(egui::Frame::NONE.fill(theme::BG))
+                .frame(egui::Frame::NONE)
                 .show_separator_line(false)
                 .show(ui, |ui| player_bar::bar(self, ui));
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(theme::BG))
+                .frame(egui::Frame::NONE)
                 .show(ui, |ui| pages::page(self, ui));
         }
         chrome::window_edges(self, ui);

@@ -19,7 +19,7 @@ use cosmic_text::Weight;
 use super::{
     film::*,
     music::{Music, Source},
-    render::{Blend, Instance, Paint},
+    render::{Blend, Grade, Instance, Paint},
 };
 use crate::text::{TextEngine, TextStyle};
 
@@ -483,6 +483,8 @@ pub struct Composer {
     laid: Option<stage::Laid>,
     /// How soon the picture next changes.
     pub pace: Pace,
+    /// Grain and vignette over the frame, for pages that grade it as they draw.
+    pub grade: Grade,
     /// The size of the stage being drawn.
     stage: [f32; 2],
 }
@@ -503,6 +505,7 @@ impl Composer {
             retimed: None,
             laid: None,
             pace: Pace::default(),
+            grade: Grade::default(),
             stage: [1.0, 1.0],
         }
     }
@@ -724,6 +727,7 @@ impl Composer {
         self.spot = None;
         self.ground = None;
         self.scan = None;
+        self.grade = Grade::default();
         let (w, h) = (size[0].max(1.0), size[1].max(1.0));
         self.stage = [w, h];
         if film.version >= 7 {

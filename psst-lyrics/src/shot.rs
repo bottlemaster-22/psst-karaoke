@@ -810,7 +810,10 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
 /// The CPU cost of Dynamic Lyrics frames: composing, uploading and recording.
 pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let (device, queue) = gpu()?;
-    let (film, photos) = demo_film(shot)?;
+    let (film, photos) = match &shot.song {
+        Some(dir) => song_film(dir, shot)?,
+        None => demo_film(shot)?,
+    };
     let (_texture, view) = target(&device, shot.width, shot.height);
     let mut player = Kinetic::new(
         device.clone(),

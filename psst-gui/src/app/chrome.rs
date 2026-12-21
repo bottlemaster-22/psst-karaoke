@@ -21,7 +21,7 @@ const SEARCH_DELAY: Duration = Duration::from_millis(380);
 pub fn title_bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
     egui::Panel::top("title-bar")
         .exact_size(theme::TITLE_BAR)
-        .frame(egui::Frame::NONE.fill(theme::BG))
+        .frame(egui::Frame::NONE)
         .show_separator_line(false)
         .show(ui, |ui| bar(app, ui, show_nav));
 }

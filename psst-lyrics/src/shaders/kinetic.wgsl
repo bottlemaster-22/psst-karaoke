@@ -7,6 +7,10 @@ struct Globals {
     screen: vec4<f32>,
     // time, sRGB target, atlas size, unused
     misc: vec4<f32>,
+    // The grade over everything: the vignette's colour and strength...
+    vignette: vec4<f32>,
+    // ...and grain strength, grain cell, where the vignette starts, unused.
+    grain: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -154,8 +158,34 @@ fn picture(uv: vec2<f32>, layer: i32, lod: f32) -> vec3<f32> {
     return textureSampleLevel(pictures, samp, uv, layer, lod).rgb;
 }
 
+// Film grain, then the vignette, over everything. Each quad takes them in over its own
+// coverage, which blends to the very picture laying them over the finished frame would,
+// without a pass of their own over the whole screen.
+fn grade(c: vec4<f32>, pos: vec2<f32>) -> vec4<f32> {
+    if (c.a <= 0.0) {
+        return c;
+    }
+    var rgb = c.rgb;
+    if (g.grain.x > 0.0) {
+        let cell = floor(pos / max(g.grain.y, 1.0));
+        let n = hash(cell + vec2<f32>(fract(g.misc.x * 7.13) * 91.0, fract(g.misc.x * 3.7) * 57.0)) - 0.5;
+        let s = finish(select(vec3<f32>(0.0), vec3<f32>(1.0), n > 0.0), abs(n) * g.grain.x);
+        rgb = s.rgb * c.a + rgb * (1.0 - s.a);
+    }
+    if (g.vignette.w > 0.0) {
+        let v = vignette(pos - g.screen.xy * 0.5, g.screen.xy, g.vignette.w, g.grain.z);
+        let s = finish(g.vignette.rgb, v);
+        rgb = s.rgb * c.a + rgb * (1.0 - s.a);
+    }
+    return vec4<f32>(rgb, c.a);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+    return grade(paint(in), in.pos.xy);
+}
+
+fn paint(in: VOut) -> vec4<f32> {
     switch in.paint {
         // RECT: rounded box or its outline. params: radius, stroke. fx: torn edge (px), seed,
         // vertical gradient into color2.
@@ -308,6 +338,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             let wave = 0.5 + 0.5 * cos(in.pos.y * TAU / max(in.fx.x, 1.0));
             let scan = finish(in.color2.rgb, wave * wave * in.fx.y);
             return top + scan * (1.0 - top.a);
+        }
+        // STAGE: the ground in color, lit round fx.xy (half-size fx.zw) in color2 at color2.a,
+        // falling off at the rate params.x. Opaque, under everything.
+        case 17u: {
+            let r = length((in.pos.xy - in.fx.xy) / max(in.fx.zw, vec2<f32>(1.0)));
+            let light = finish(in.color2.rgb, pow(clamp(1.0 - r, 0.0, 1.0), max(in.params.x, 0.1)) * in.color2.a);
+            return light + finish(in.color.rgb, 1.0) * (1.0 - light.a);
         }
         // GRADIENT from color to color2. fx: angle (0 runs downward), radial.
         case 6u: {
