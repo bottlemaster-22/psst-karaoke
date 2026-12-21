@@ -37,7 +37,7 @@ pub enum Origin {
 
 impl Origin {
     /// The Spotify context, so Soloist can let Spotify run the queue.
-    fn context(&self) -> Option<String> {
+    pub fn context(&self) -> Option<String> {
         match self {
             Origin::Playlist(link) => Some(format!("spotify:playlist:{}", link.id)),
             Origin::Album(link) => Some(format!("spotify:album:{}", link.id)),
@@ -728,6 +728,39 @@ impl Player {
         });
     }
 
+    /// Plays a Spotify playlist or album that has no list of songs to hand, such as the DJ:
+    /// Soloist asks Spotify to run it, and each song shows up as Spotify plays it.
+    pub fn play_context(&mut self, origin: Origin) {
+        let Some(context) = origin.context() else {
+            return;
+        };
+        if !matches!(self.engine, Some(Engine::Soloist(_))) && !self.starting {
+            self.messages.push((
+                "Only Soloist can play this. Turn it on in Settings → Playback.".into(),
+                true,
+            ));
+            return;
+        }
+        self.queue = Vec::new();
+        self.index = 0;
+        self.origin = origin;
+        self.now = None;
+        self.now_id = None;
+        self.restored = None;
+        self.scrobbled = false;
+        self.loading = true;
+        self.playing = true;
+        self.anchor = (Duration::ZERO, Instant::now());
+        self.run(Command::Load {
+            items: Vec::new(),
+            position: 0,
+            context: Some(context),
+            start: Duration::ZERO,
+            paused: false,
+            normalize_album: false,
+        });
+    }
+
     /// Shows `queue[index]` as playing from `at`, with no engine behind it.
     #[cfg(feature = "demo")]
     pub fn demo(&mut self, queue: Vec<Arc<Track>>, index: usize, at: Duration, playing: bool) {
@@ -801,7 +834,13 @@ impl Player {
         if self.now.is_none() {
             return;
         }
-        let position = position.min(self.duration());
+        // Never past the end: Spotify takes a seek beyond the song as a skip to the next one.
+        let duration = self.duration();
+        let position = if duration > Duration::from_secs(3) {
+            position.min(duration - Duration::from_millis(1500))
+        } else {
+            position.min(duration)
+        };
         self.anchor = (position, Instant::now());
         if let Some(restored) = &mut self.restored {
             *restored = position;

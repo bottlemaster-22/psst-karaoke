@@ -640,10 +640,12 @@ fn control_loop(
                 retry_at = None;
                 told_pairing = false;
             } else {
-                // Keep only the newest load and what came after it.
+                // Keep only the newest load and what came after it. A seek is for the moment it
+                // was asked: sent late, it could land in another song.
                 if let Some(last) = keep.iter().rposition(|c| matches!(c, Command::Load { .. })) {
                     keep.drain(..last);
                 }
+                keep.retain(|c| !matches!(c, Command::Seek(_)));
                 misses += 1;
                 retry_at =
                     Some(Instant::now() + Duration::from_millis(500 * u64::from(misses.min(6))));
@@ -1069,6 +1071,8 @@ fn label(command: &Command) -> &'static str {
 enum Wire {
     /// Nothing to do: Soloist is not Spotify's active device, so it plays nothing.
     Skip,
+    /// For the device that is playing, which is not Soloist: through the Web API.
+    Remote,
     Send {
         /// Make Soloist the active device first, as it refuses transport while idle.
         activate: bool,
@@ -1089,10 +1093,23 @@ fn wire(command: &Command, active: Option<bool>) -> Option<Wire> {
                 field: None,
             })
         }
+        // Another device is playing, as in a Jam someone else leads: skips and seeks are
+        // for it. Taking playback over first would pull in that device's state, and a seek
+        // sent after it could land partway into the next song.
+        Command::Next | Command::Previous | Command::Seek(_) if active == Some(false) => {
+            return Some(Wire::Remote)
+        }
         Command::Resume => ("play", None),
         Command::Next => ("skip_next", None),
         Command::Previous => ("skip_prev", None),
-        Command::Seek(at) => ("seek", Some(("position_ms", json!(at.as_millis() as u64)))),
+        Command::Seek(at) => {
+            // A seek never takes playback over: it is for the song playing now.
+            return Some(Wire::Send {
+                activate: false,
+                name: "seek",
+                field: Some(("position_ms", json!(at.as_millis() as u64))),
+            });
+        }
         _ => return None,
     };
     Some(Wire::Send {
@@ -1100,6 +1117,29 @@ fn wire(command: &Command, active: Option<bool>) -> Option<Wire> {
         name,
         field,
     })
+}
+
+/// A skip or seek for the device that is playing when it is not Soloist: through the Web
+/// API, aimed at no device, so Spotify sends it to the one playing.
+fn remote(api: &WebApi, command: &Command, shared: &Mutex<Shared>) -> Result<(), RunError> {
+    let (method, path) = match command {
+        Command::Next => ("POST", "/next".to_string()),
+        Command::Previous => ("POST", "/previous".to_string()),
+        Command::Seek(at) => ("PUT", format!("/seek?position_ms={}", at.as_millis())),
+        _ => return Ok(()),
+    };
+    let what = label(command);
+    match api.player_request(method, &path, None) {
+        Ok(_) => {
+            trace(shared, &format!("asked Spotify to {what} on the device playing"));
+            Ok(())
+        }
+        Err(err) => match err.status() {
+            Some(code) if code == 429 || code >= 500 => Err(RunError::NotYet),
+            Some(code) => Err(RunError::Failed(refused(what, code, err.reason()))),
+            None => Err(RunError::Failed(format!("Couldn't reach Spotify to {what}: {err}"))),
+        },
+    }
 }
 
 /// Runs a transport command, a load or a queue addition. `device` is the id the Web API
@@ -1117,6 +1157,7 @@ fn run(
     if socket.is_some() {
         match wire(command, live.active) {
             Some(Wire::Skip) => return Ok(()),
+            Some(Wire::Remote) => return remote(api, command, shared),
             Some(Wire::Send {
                 activate,
                 name,
@@ -1156,6 +1197,11 @@ fn run(
                 (Some(context), Some(first)) => json!({
                     "context_uri": context,
                     "offset": { "uri": first },
+                    "position_ms": position_ms,
+                }),
+                // A context with no list of songs to hand, such as the DJ: Spotify runs it.
+                (Some(context), None) if items.is_empty() => json!({
+                    "context_uri": context,
                     "position_ms": position_ms,
                 }),
                 _ => {
@@ -1702,30 +1748,43 @@ mod tests {
 
     #[test]
     fn activates_soloist_before_transport_it_would_refuse() {
-        for idle in [None, Some(false)] {
-            for (command, name) in [
-                (Command::Resume, "play"),
-                (Command::Next, "skip_next"),
-                (Command::Previous, "skip_prev"),
-            ] {
-                assert_eq!(
-                    wire(&command, idle),
-                    Some(Wire::Send {
-                        activate: true,
-                        name,
-                        field: None
-                    })
-                );
-            }
+        for (command, name) in [
+            (Command::Resume, "play"),
+            (Command::Next, "skip_next"),
+            (Command::Previous, "skip_prev"),
+        ] {
+            assert_eq!(
+                wire(&command, None),
+                Some(Wire::Send {
+                    activate: true,
+                    name,
+                    field: None
+                })
+            );
         }
         assert_eq!(
-            wire(&Command::Seek(Duration::from_millis(1500)), Some(true)),
+            wire(&Command::Resume, Some(false)),
             Some(Wire::Send {
-                activate: false,
-                name: "seek",
-                field: Some(("position_ms", json!(1500)))
+                activate: true,
+                name: "play",
+                field: None
             })
         );
+        // While another device plays, as in someone else's Jam, skips and seeks go to it and
+        // never take playback over.
+        for command in [Command::Next, Command::Previous, Command::Seek(Duration::from_secs(9))] {
+            assert_eq!(wire(&command, Some(false)), Some(Wire::Remote));
+        }
+        for active in [None, Some(true)] {
+            assert_eq!(
+                wire(&Command::Seek(Duration::from_millis(1500)), active),
+                Some(Wire::Send {
+                    activate: false,
+                    name: "seek",
+                    field: Some(("position_ms", json!(1500)))
+                })
+            );
+        }
         // Pausing never activates, and an idle Soloist has nothing to pause.
         assert_eq!(
             wire(&Command::Pause, None),

@@ -127,6 +127,11 @@ pub fn playlist(app: &mut App, ui: &mut Ui, link: &PlaylistLink) {
         name: link.name.to_string(),
         image,
     };
+    let spotify_made = info
+        .as_ref()
+        .map(|p| p.owner.id.as_ref() == "spotify")
+        .or_else(|| fallback.as_ref().map(|p| p.owner.id.as_ref() == "spotify"))
+        .unwrap_or(false);
     let playlist = info.as_deref().cloned().or(fallback);
     actions(app, ui, ready.as_ref(), &origin, |app, ui| {
         if let Some(playlist) = playlist.filter(|p| !app.lib.is_mine(p)) {
@@ -154,6 +159,11 @@ pub fn playlist(app: &mut App, ui: &mut Ui, link: &PlaylistLink) {
         }
     });
     match tracks {
+        Load::Ready(list) if list.is_empty() && spotify_made => widgets::empty(
+            ui,
+            "Spotify picks these as it plays",
+            "Press play to start it.",
+        ),
         Load::Ready(list) if list.is_empty() => widgets::empty(
             ui,
             "This playlist is empty",
@@ -370,6 +380,10 @@ pub fn play_route(app: &mut App, route: &Route) {
         }
         Route::Playlist(link) => {
             if let Some(list) = app.lib.playlist_tracks(&link.id) {
+                if list.is_empty() {
+                    app.player.play_context(Origin::Playlist(link.clone()));
+                    return;
+                }
                 app.player.play(
                     list.as_ref().clone(),
                     0,
@@ -389,9 +403,17 @@ pub fn play_route(app: &mut App, route: &Route) {
                             .entry(link.id.clone())
                             .or_default()
                             .tracks = Load::Ready(Arc::new(list.clone()));
-                        app.player
-                            .play(list, 0, Origin::Playlist(link), &app.config);
+                        if list.is_empty() {
+                            // Filled by Spotify as it plays, as the DJ is.
+                            app.player.play_context(Origin::Playlist(link));
+                        } else {
+                            app.player
+                                .play(list, 0, Origin::Playlist(link), &app.config);
+                        }
                     }
+                    // Spotify won't list the songs of some of its own, such as the DJ, but
+                    // will play them.
+                    Err(_) if app.player.has_engine() => app.player.play_context(Origin::Playlist(link)),
                     Err(err) => app.toast_error(crate::app::library::describe(&err)),
                 })
             });

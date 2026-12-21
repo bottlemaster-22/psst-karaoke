@@ -620,18 +620,18 @@ pub fn actions(
             .on_hover_text(if playing_here { "Pause" } else { "Play" })
             .clicked()
         {
+            let resumable =
+                app.player.origin == *origin && app.player.now().is_some() && *origin != Origin::None;
             if playing_here {
                 app.player.pause();
-            } else if let Some(tracks) = tracks {
-                if app.player.origin == *origin
-                    && app.player.now().is_some()
-                    && *origin != Origin::None
-                {
-                    app.player.resume(&app.config);
-                } else {
-                    app.player
-                        .play(tracks.as_ref().clone(), 0, origin.clone(), &app.config);
-                }
+            } else if resumable {
+                app.player.resume(&app.config);
+            } else if let Some(tracks) = tracks.filter(|t| !t.is_empty()) {
+                app.player
+                    .play(tracks.as_ref().clone(), 0, origin.clone(), &app.config);
+            } else if origin.context().is_some() {
+                // No songs to hand, as with the DJ, or not loaded yet: Spotify runs it.
+                app.player.play_context(origin.clone());
             }
         }
         if let Some(tracks) = tracks {

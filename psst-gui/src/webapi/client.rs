@@ -247,9 +247,6 @@ impl WebApi {
             Method::Post => configure_request(self.agent.post(&url), token, ct, headers)
                 .send_json(request.get_body())
                 .map_err(|err| Error::WebApiError(err.to_string())),
-            Method::Put => configure_request(self.agent.put(&url), token, ct, headers)
-                .send_json(request.get_body())
-                .map_err(|err| Error::WebApiError(err.to_string())),
             Method::Delete => configure_request(self.agent.delete(&url), token, ct, headers)
                 .force_send_body()
                 .send_json(request.get_body())
@@ -2382,7 +2379,6 @@ impl From<image::ImageError> for Error {
 #[derive(Debug, Clone)]
 enum Method {
     Post,
-    Put,
     Delete,
     Get,
 }
@@ -2471,10 +2467,6 @@ impl RequestBuilder {
     }
     fn get_body(&self) -> Option<&serde_json::Value> {
         self.body.as_ref()
-    }
-    fn set_body(mut self, body: Option<serde_json::Value>) -> Self {
-        self.body = body;
-        self
     }
     fn get_method(&self) -> &Method {
         &self.method

@@ -659,6 +659,7 @@ fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
         music.snap_words(&mut times, line.pace() > 4.5, 0.0);
     }
     let end = line.end();
+    pace_letters(line, &mut times, music, end);
     (0..times.len())
         .map(|i| {
             let next = times.get(i + 1).copied().unwrap_or(end);
@@ -666,6 +667,43 @@ fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
             (times[i], hold)
         })
         .collect()
+}
+
+/// A word spelled out is chanted to the beat: its letters not heard one by one go on an even
+/// step from its first letter, a beat or a half or a quarter apart, the longest that fits
+/// before the next word, rather than smeared over whatever gap follows.
+fn pace_letters(line: &Line, times: &mut [f32], music: &Music, end: f32) {
+    let n = times.len().min(line.spelled.len());
+    let mut i = 0;
+    while i < n {
+        let group = line.spelled[i];
+        if group == 0 {
+            i += 1;
+            continue;
+        }
+        let stop = (i..n).find(|&k| line.spelled[k] != group).unwrap_or(n);
+        let count = stop - i;
+        let heard_after = (i + 1..stop).any(|k| line.heard.get(k).copied().flatten().is_some());
+        if count >= 2 && !heard_after {
+            let start = times[i];
+            let limit = times.get(stop).copied().unwrap_or(end).max(start + 0.1);
+            let room = (limit - start) / count as f32;
+            let beat = music.beat_len();
+            let heard = !music.beats.is_empty();
+            let step = if heard {
+                [beat, beat * 0.5, beat * 0.25]
+                    .into_iter()
+                    .find(|&s| s <= room && s >= 0.09)
+                    .unwrap_or(room)
+            } else {
+                room.min(0.42)
+            };
+            for (j, t) in times[i..stop].iter_mut().enumerate() {
+                *t = start + step * j as f32;
+            }
+        }
+        i = stop;
+    }
 }
 
 /// Fills `times` from the words heard sung, spreading those not heard by `weights` between
