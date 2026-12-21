@@ -218,9 +218,26 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
     ui.add_space(24.0);
 
     step_title(ui, "2", "Paste its Client ID");
-    let field = widgets::field(ui, &mut app.login.client_id, "Client ID", width, false);
+    let (field, paste) = widgets::field_with_action(
+        ui,
+        &mut app.login.client_id,
+        "Client ID",
+        width,
+        false,
+        "Paste",
+        app.accent,
+    );
     if field.changed() {
         app.login.error = None;
+    }
+    if paste {
+        match widgets::clipboard_text() {
+            Ok(text) => {
+                app.login.client_id = text;
+                app.login.error = None;
+            }
+            Err(err) => app.login.error = Some(err),
+        }
     }
     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.add_space(24.0);

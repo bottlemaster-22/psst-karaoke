@@ -81,6 +81,8 @@ pub struct SettingsUi {
     /// Where Soloist was found, and when that was looked up, so the disk is not asked
     /// on every frame.
     soloist_found: Option<(std::time::Instant, Option<std::path::PathBuf>)>,
+    /// The Open dialog for soloist.exe is up.
+    browsing: bool,
 }
 
 /// The order of the per-song list in Settings → Storage.
@@ -316,7 +318,31 @@ fn group(ui: &mut Ui, text: &str) {
 
 /// A label with a line of explanation on the left, its control on the right.
 fn row(ui: &mut Ui, label: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
+    row_inner(ui, label, detail, None, control);
+}
+
+/// A row whose explanation ends in a link, such as where to get what the field wants. True
+/// when the link was clicked.
+fn row_with_link(
+    ui: &mut Ui,
+    label: &str,
+    detail: &str,
+    link: &str,
+    accent: Color32,
+    control: impl FnOnce(&mut Ui),
+) -> bool {
+    row_inner(ui, label, detail, Some((link, accent)), control)
+}
+
+fn row_inner(
+    ui: &mut Ui,
+    label: &str,
+    detail: &str,
+    link: Option<(&str, Color32)>,
+    control: impl FnOnce(&mut Ui),
+) -> bool {
     let width = ui.available_width();
+    let mut clicked = false;
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.set_width(width);
@@ -339,21 +365,30 @@ fn row(ui: &mut Ui, label: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
                     .wrap(),
                 );
             }
+            if let Some((link, accent)) = link {
+                ui.add_space(4.0);
+                clicked = widgets::link(ui, link, accent, 12.0).clicked();
+            }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
     ui.add_space(12.0);
     super::hairline(ui);
+    clicked
 }
 
 fn status_line(ui: &mut Ui, color: Color32, text: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         let (dot, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
         ui.painter().circle_filled(dot.center(), 3.5, color);
-        ui.label(
-            egui::RichText::new(text)
-                .font(theme::body(12.5))
-                .color(theme::TEXT_DIM),
+        // Long news, such as why Spotify refused Soloist, wraps rather than runs off.
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(text)
+                    .font(theme::body(12.5))
+                    .color(theme::TEXT_DIM),
+            )
+            .wrap(),
         );
     });
 }
@@ -389,26 +424,75 @@ fn playback(app: &mut App, ui: &mut Ui) {
     }
 
     let mut save_key = false;
-    row(
+    let mut paste_key = false;
+    let get_key = row_with_link(
         ui,
         "Soloist API key",
-        "From the Spotify developer site. It stays on this computer.",
+        "Make it on Spotify's Soloist API key page while signed in as the Premium account you \
+         play with. It isn't the Client ID or Secret you signed in with. It stays on this computer.",
+        "Open the Soloist API key page",
+        app.accent,
         |ui| {
             if widgets::button(ui, "Save", false, app.accent).clicked() {
                 save_key = true;
             }
-            let field = widgets::field(ui, &mut app.settings.soloist_key, "Paste key", 240.0, true);
+            let (field, paste) = widgets::field_with_action(
+                ui,
+                &mut app.settings.soloist_key,
+                "Soloist API key",
+                250.0,
+                true,
+                "Paste",
+                app.accent,
+            );
+            paste_key = paste;
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 save_key = true;
             }
         },
     );
-    if save_key {
-        let key = app.settings.soloist_key.trim().to_string();
+    if get_key {
+        let _ = open::that_in_background(soloist::KEY_PAGE);
+    }
+    if paste_key {
+        match widgets::clipboard_text() {
+            Ok(text) if text.chars().any(char::is_whitespace) || text.contains("://") => {
+                app.toast_error("That isn't a key: copy just the key from the Soloist API key page");
+            }
+            Ok(text) => {
+                app.settings.soloist_key = text;
+                save_key = true;
+            }
+            Err(err) => app.toast_error(err),
+        }
+    }
+    let key = app.settings.soloist_key.trim().to_string();
+    // The likeliest mix-up: the Client ID from signing in, which Spotify refuses to Soloist.
+    let is_client_id = !key.is_empty() && app.config.webapi_client_id_value() == Some(key.as_str());
+    if save_key && is_client_id {
+        app.toast_error(
+            "That's the Client ID Psst signs in with, not a Soloist key. Make one on the \
+             Soloist API key page.",
+        );
+    } else if save_key {
         app.config.soloist_key = (!key.is_empty()).then_some(key);
         app.save_now();
         reattach(app);
-        app.toast("Soloist key saved");
+        app.toast(if paste_key {
+            "Key pasted and saved. Soloist restarts with it"
+        } else {
+            "Soloist key saved"
+        });
+    }
+    if is_client_id {
+        ui.add_space(6.0);
+        status_line(
+            ui,
+            theme::DANGER,
+            "This is the Client ID Psst signs in with. Soloist needs its own key from the \
+             Soloist API key page.",
+        );
+        ui.add_space(6.0);
     }
 
     let fresh = app
@@ -475,29 +559,58 @@ fn playback(app: &mut App, ui: &mut Ui) {
     }
 
     let mut save_path = false;
+    let mut browse = false;
     row(
         ui,
         "Soloist location",
-        "Leave empty to use the downloaded copy or one next to Psst.",
+        "Point Psst at soloist.exe if it lives somewhere else. Leave empty to use the \
+         downloaded copy or one next to Psst.",
         |ui| {
             if widgets::button(ui, "Save", false, app.accent).clicked() {
                 save_path = true;
             }
-            widgets::field(
+            let (field, clicked) = widgets::field_with_action(
                 ui,
                 &mut app.settings.soloist_path,
                 "Automatic",
-                240.0,
+                250.0,
                 false,
+                if cfg!(windows) { "Browse…" } else { "Paste" },
+                app.accent,
             );
+            browse = clicked;
+            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save_path = true;
+            }
         },
     );
+    if browse {
+        if cfg!(windows) {
+            browse_for_soloist(app);
+        } else {
+            match widgets::clipboard_text() {
+                Ok(text) => {
+                    app.settings.soloist_path = text;
+                    save_path = true;
+                }
+                Err(err) => app.toast_error(err),
+            }
+        }
+    }
     if save_path {
-        let path = app.settings.soloist_path.trim().to_string();
+        let path = app
+            .settings
+            .soloist_path
+            .trim()
+            .trim_matches('"')
+            .trim()
+            .to_string();
+        app.settings.soloist_path = path.clone();
         app.config.soloist_path = (!path.is_empty()).then_some(path);
         app.settings.soloist_found = None;
         app.save_now();
         reattach(app);
+        app.toast("Soloist location saved");
     }
 
     if app.player.kind == Some(EngineKind::Soloist) {
@@ -625,7 +738,10 @@ fn engine_status(app: &App) -> (Color32, String) {
                         .to_string()
                 }
                 Some(Note::Restarting(why)) => format!("Soloist is restarting ({why})"),
-                Some(Note::LoginFailed) => "Soloist couldn't log in. Check the key.".to_string(),
+                Some(Note::LoginFailed) => "Spotify won't sign Soloist in with this key. It must \
+                                            come from the Soloist API key page, made by the \
+                                            Premium account you play with."
+                    .to_string(),
                 Some(Note::Expired) => "This Soloist build expired. Update it below.".to_string(),
                 Some(Note::AnotherSession) => "Another Soloist is using this key.".to_string(),
                 Some(Note::Exited(why)) => format!("Soloist stopped: {why}"),
@@ -655,6 +771,76 @@ fn engine_status(app: &App) -> (Color32, String) {
         ),
         None => (theme::TEXT_FAINT, "No player running".into()),
     }
+}
+
+/// Opens the system's Open dialog for soloist.exe, on its own thread so the window keeps
+/// drawing, and saves what was picked.
+fn browse_for_soloist(app: &mut App) {
+    if std::mem::replace(&mut app.settings.browsing, true) {
+        return;
+    }
+    let current = std::path::PathBuf::from(app.settings.soloist_path.trim().trim_matches('"'));
+    let start = current
+        .parent()
+        .filter(|dir| dir.is_dir())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            let downloads = std::env::var_os("USERPROFILE")?;
+            let downloads = std::path::Path::new(&downloads).join("Downloads");
+            downloads.is_dir().then_some(downloads)
+        });
+    let window = app.window.clone();
+    app.jobs.spawn_thread("soloist-browse", move || {
+        let picked = pick_soloist(&window, start);
+        Box::new(move |app: &mut App| {
+            app.settings.browsing = false;
+            let Some(path) = picked else {
+                return;
+            };
+            let named = path.file_stem().is_some_and(|stem| {
+                stem.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("soloist")
+            });
+            if !named {
+                app.toast_error(format!(
+                    "{} isn't soloist.exe. Pick the soloist.exe from Spotify's download.",
+                    path.display()
+                ));
+                return;
+            }
+            let path = path.display().to_string();
+            app.settings.soloist_path = path.clone();
+            app.config.soloist_path = Some(path);
+            app.settings.soloist_found = None;
+            app.save_now();
+            reattach(app);
+            app.toast("Soloist location saved");
+        })
+    });
+}
+
+#[cfg(windows)]
+fn pick_soloist(
+    window: &winit::window::Window,
+    start: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Find soloist.exe")
+        .add_filter("Soloist", &["exe"])
+        .set_parent(window);
+    if let Some(dir) = start {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_file()
+}
+
+#[cfg(not(windows))]
+fn pick_soloist(
+    _window: &winit::window::Window,
+    _start: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    None
 }
 
 fn reattach(app: &mut App) {

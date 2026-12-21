@@ -27,6 +27,9 @@ use crate::{data::Config, error::Error, webapi::WebApi};
 
 /// The name Soloist shows in Spotify's device list.
 pub const DEVICE_NAME: &str = "Psst";
+/// Where a Soloist API key comes from: a page of its own, apart from the Web API apps whose
+/// Client ID signs Psst in.
+pub const KEY_PAGE: &str = "https://developer.spotify.com/dashboard/soloist";
 const CDN: &str = "https://soloist-builds.spotifycdn.com/";
 const STALE_FILES: [&str; 3] = ["ws.addr", "ws.port", "soloist.pid"];
 const PREFS_MARKER: &str = ".psst-prefs";
@@ -362,6 +365,8 @@ fn supervise(
         drop(lines);
         let mut quality = Quality::default();
         let mut verdict: Option<Note> = None;
+        // Whether this sign-in attempt's refusal has been told, so its two lines say it once.
+        let mut told_refusal = false;
         for line in output.iter() {
             let Some(event) = parse_line(&strip_ansi(&line)) else {
                 continue;
@@ -396,7 +401,17 @@ fn supervise(
                     trace(&shared, "waiting to be picked once from a Spotify app");
                     emit(EngineEvent::Soloist(Note::NeedsPairing));
                 }
-                LogEvent::LoginFailed => verdict = Some(Note::LoginFailed),
+                LogEvent::LoginAttempt => told_refusal = false,
+                LogEvent::LoggedIn => verdict = None,
+                // Soloist keeps waiting after a refusal, so say so now rather than when it
+                // exits: otherwise the app only shows Spotify's "Connecting…" forever.
+                LogEvent::LoginFailed => {
+                    verdict = Some(Note::LoginFailed);
+                    if !std::mem::replace(&mut told_refusal, true) {
+                        trace(&shared, "Spotify refused to sign Soloist in with this key");
+                        emit(EngineEvent::Soloist(Note::LoginFailed));
+                    }
+                }
                 LogEvent::Expired => verdict = Some(Note::Expired),
                 LogEvent::AnotherSession => verdict = Some(Note::AnotherSession),
                 LogEvent::ExpiresIn(count, unit) => {
@@ -680,6 +695,14 @@ fn control_loop(
                     let was = state.active;
                     for event in state.apply(text.as_str()) {
                         match &event {
+                            // Commands sent before anyone signed Soloist in: the status line
+                            // already says to pick Psst, so these stay in the log.
+                            EngineEvent::Failed { message, .. }
+                                if message.contains("requires authentication") =>
+                            {
+                                trace(&shared, message);
+                                continue;
+                            }
                             EngineEvent::Failed { message, .. } => trace(&shared, message),
                             // In case its log said nothing Psst could read.
                             EngineEvent::Soloist(Note::Ready) => {
@@ -1175,13 +1198,16 @@ fn run(
         Command::Volume(_) | Command::Shuffle(_) | Command::Repeat(_) => return Ok(()),
     };
     let what = label(command);
-    match api.player_request(method, &path, body) {
+    let err = match api.player_request(method, &path, body) {
         Ok(_) => {
             trace(shared, &format!("asked Spotify to {what} on device {id}"));
             *device = Some(id);
-            Ok(())
+            return Ok(());
         }
-        Err(Error::WebApiStatus(404)) => {
+        Err(err) => err,
+    };
+    match err.status() {
+        Some(404) => {
             trace(
                 shared,
                 &format!("Spotify doesn't know device {id} yet ({what})"),
@@ -1189,23 +1215,33 @@ fn run(
             *device = None;
             Err(RunError::NotYet)
         }
-        Err(Error::WebApiStatus(403)) if matches!(command, Command::Pause) => {
+        Some(403) if matches!(command, Command::Pause) => {
             trace(shared, "Spotify says there's nothing to pause");
             Ok(())
         }
-        Err(Error::WebApiStatus(code)) if code == 429 || code >= 500 => {
+        Some(code) if code == 429 || code >= 500 => {
             trace(
                 shared,
                 &format!("Spotify answered {code} to {what}; trying again"),
             );
             Err(RunError::NotYet)
         }
-        Err(Error::WebApiStatus(code)) => Err(RunError::Failed(format!(
-            "Spotify refused to {what} on Soloist (HTTP {code})."
-        ))),
-        Err(err) => Err(RunError::Failed(format!(
+        Some(code) => Err(RunError::Failed(refused(what, code, err.reason()))),
+        None => Err(RunError::Failed(format!(
             "Couldn't reach Spotify to {what}: {err}"
         ))),
+    }
+}
+
+/// Says why Spotify turned a command down, with what to check when it gave no reason.
+fn refused(what: &str, code: u16, reason: Option<&str>) -> String {
+    match (code, reason) {
+        (_, Some(reason)) => format!("Spotify refused to {what} on Soloist: {reason}."),
+        (403, None) => format!(
+            "Spotify refused to {what} on Soloist (HTTP 403). Soloist may not be signed in yet: \
+             see Settings → Playback."
+        ),
+        (code, None) => format!("Spotify refused to {what} on Soloist (HTTP {code})."),
     }
 }
 
@@ -1351,6 +1387,9 @@ enum LogEvent {
     Ready(Option<String>),
     WsListening(u16),
     WaitingForLogin,
+    /// A Spotify app handed Soloist a sign-in to try.
+    LoginAttempt,
+    LoggedIn,
     LoginFailed,
     ExpiresIn(u32, String),
     Expired,
@@ -1398,6 +1437,12 @@ fn parse_line(line: &str) -> Option<LogEvent> {
     }
     if text.contains("waiting for login") {
         return Some(LogEvent::WaitingForLogin);
+    }
+    if text.contains("loginAuthToken") {
+        return Some(LogEvent::LoginAttempt);
+    }
+    if text.contains("-> LOGGED_IN") {
+        return Some(LogEvent::LoggedIn);
     }
     if text.contains("login failed") {
         return Some(LogEvent::LoginFailed);
@@ -1617,6 +1662,33 @@ mod tests {
             parse_line("I [x] sample rate: 44100 Hz"),
             Some(LogEvent::SampleRate(44100))
         );
+    }
+
+    #[test]
+    fn tells_a_refused_sign_in_from_the_steps_around_it() {
+        assert_eq!(
+            parse_line("07:54:45.416 I [/f:376        ] loginAuthToken"),
+            Some(LogEvent::LoginAttempt)
+        );
+        for step in ["LOGGED_OUT -> LOGGING_IN", "LOGGING_IN -> LOGGED_OUT"] {
+            assert_eq!(
+                parse_line(&format!(
+                    "07:54:45.416 I [/f:369   ] SpeakerAuth: Login state changed: {step}"
+                )),
+                None
+            );
+        }
+        assert_eq!(
+            parse_line("I [/f:369 ] SpeakerAuth: Login state changed: LOGGING_IN -> LOGGED_IN"),
+            Some(LogEvent::LoggedIn)
+        );
+        assert_eq!(
+            parse_line("07:54:45.632 W [/f:571  ] login failed while API key is configured"),
+            Some(LogEvent::LoginFailed)
+        );
+        assert!(refused("start playback", 403, Some("this Spotify account needs Premium"))
+            .ends_with("needs Premium."));
+        assert!(refused("start playback", 403, None).contains("Settings → Playback"));
     }
 
     #[test]

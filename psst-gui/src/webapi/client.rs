@@ -342,7 +342,14 @@ impl WebApi {
             *self.cooldown.lock() = Some(std::time::Instant::now() + wait);
         }
         if !(200..300).contains(&status) {
-            return Err(Error::WebApiStatus(status));
+            let text = response.body_mut().read_to_string().unwrap_or_default();
+            return Err(match refusal(&text) {
+                Some(reason) => {
+                    log::info!("Spotify refused {method} /me/player{path} ({status}): {reason}");
+                    Error::Refused(status, reason)
+                }
+                None => Error::WebApiStatus(status),
+            });
         }
         let text = response
             .body_mut()
@@ -2313,6 +2320,20 @@ enum Method {
     Get,
 }
 
+/// Spotify's reason in an error body (`{"error": {"message", "reason"}}`), in plain words.
+fn refusal(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let error = &value["error"];
+    let message = error["message"].as_str().unwrap_or_default().trim();
+    let said = match error["reason"].as_str().unwrap_or_default() {
+        "PREMIUM_REQUIRED" => "this Spotify account needs Premium".to_string(),
+        "NO_ACTIVE_DEVICE" => "Spotify has no active device to play on".to_string(),
+        _ if !message.is_empty() => message.to_string(),
+        _ => return None,
+    };
+    Some(said)
+}
+
 /// What to say while Spotify has asked the app to wait.
 fn slow_down(wait: Duration) -> String {
     let minutes = wait.as_secs().div_ceil(60);
@@ -2409,5 +2430,26 @@ impl RequestBuilder {
             );
         }
         url
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refusal;
+
+    #[test]
+    fn spotify_refusals_read_as_reasons() {
+        let premium = r#"{"error":{"status":403,"message":"Player command failed: Premium required","reason":"PREMIUM_REQUIRED"}}"#;
+        assert_eq!(
+            refusal(premium).as_deref(),
+            Some("this Spotify account needs Premium")
+        );
+        let other = r#"{"error":{"status":403,"message":"Player command failed: Restriction violated","reason":"UNKNOWN"}}"#;
+        assert_eq!(
+            refusal(other).as_deref(),
+            Some("Player command failed: Restriction violated")
+        );
+        assert_eq!(refusal(""), None);
+        assert_eq!(refusal(r#"{"error":{"status":403}}"#), None);
     }
 }

@@ -565,7 +565,9 @@ impl Player {
                 false,
             )),
             Note::LoginFailed => self.messages.push((
-                "Soloist couldn't log in. Check the API key in Settings → Playback.".into(),
+                "Spotify refused to sign Soloist in. In Settings → Playback, use a key from the \
+                 Soloist API key page, made by the Premium account you play with."
+                    .into(),
                 true,
             )),
             Note::Expired => self.messages.push((

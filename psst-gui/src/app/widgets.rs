@@ -406,6 +406,88 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, secret: boo
     ui.put(inner, edit)
 }
 
+/// A text field with a small button inside its right end, such as Paste, for people who
+/// type on an on-screen keyboard or can't reach a shortcut. Returns the field's response
+/// and whether the button was clicked.
+pub fn field_with_action(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    secret: bool,
+    action: &str,
+    accent: Color32,
+) -> (Response, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let id = ui.next_auto_id();
+    let focused = ui.memory(|m| m.has_focus(id));
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        theme::SURFACE,
+        Stroke::new(
+            1.0,
+            if focused {
+                theme::BORDER
+            } else {
+                theme::HAIRLINE
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(action.to_owned(), theme::semibold(12.0), accent);
+    let size = vec2(galley.size().x + 22.0, rect.height() - 10.0);
+    let button = Rect::from_min_size(pos2(rect.right() - 5.0 - size.x, rect.top() + 5.0), size);
+    let response = ui
+        .interact(button, id.with("action"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    let pressed = response.is_pointer_button_down_on();
+    let shape = if pressed { button.shrink(0.5) } else { button };
+    ui.painter().rect_filled(
+        shape,
+        CornerRadius::same(6),
+        theme::mix(theme::SURFACE_HI, theme::SURFACE_TOP, hover),
+    );
+    let label = pos2(
+        button.center().x - galley.size().x * 0.5,
+        button.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(label, galley, accent);
+    let inner = Rect::from_min_max(
+        rect.min + vec2(12.0, 8.0),
+        pos2(button.left() - 8.0, rect.bottom() - 8.0),
+    );
+    let edit = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(egui::RichText::new(hint).color(theme::TEXT_FAINT))
+        .frame(egui::Frame::NONE)
+        .font(theme::body(13.5))
+        .text_color(theme::TEXT)
+        .password(secret)
+        .desired_width(inner.width());
+    (ui.put(inner, edit), response.clicked())
+}
+
+/// The text on the system clipboard, trimmed, or why there is none.
+pub fn clipboard_text() -> Result<String, String> {
+    let text = arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_text())
+        .map_err(|err| match err {
+            arboard::Error::ContentNotAvailable => "The clipboard has no text in it".to_string(),
+            other => format!("Couldn't read the clipboard: {other}"),
+        })?;
+    let text = text.trim().trim_matches('"').trim().to_string();
+    if text.is_empty() {
+        return Err("The clipboard has no text in it".to_string());
+    }
+    Ok(text)
+}
+
 /// Asks for the next frame when a progress line `width` points wide, or the clocks beside it,
 /// will visibly change: not sooner. `position` and `duration` are in seconds.
 pub fn repaint_progress(ui: &Ui, position: f64, duration: f64, width: f32) {
