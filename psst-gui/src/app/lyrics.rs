@@ -910,7 +910,10 @@ fn transport(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
     );
     let filled = Rect::from_min_max(
         rail.min,
-        pos2(rail.left() + rail.width() * fraction, rail.bottom()),
+        pos2(
+            rail.left() + widgets::progress_fill(ui, rail.width(), fraction),
+            rail.bottom(),
+        ),
     );
     painter.rect_filled(filled, CornerRadius::same(3), white);
     if hover > 0.0 {
@@ -1133,7 +1136,7 @@ fn unavailable(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
     );
     let mut x = rect.left() + 18.0;
     if busy {
-        let t = ui.input(|i| i.time) as f32;
+        let t = widgets::ticking(ui, 30.0);
         let centre = pos2(x + 8.0, rect.center().y);
         let points: Vec<egui::Pos2> = (0..=20)
             .map(|k| {
@@ -1145,7 +1148,6 @@ fn unavailable(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
             points,
             Stroke::new(2.0, app.accent.gamma_multiply(alpha)),
         ));
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
         x += lead;
     }
     painter.text(

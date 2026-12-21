@@ -272,7 +272,7 @@ fn transport(app: &mut App, ui: &mut Ui, rect: Rect) {
     let filled = Rect::from_min_max(
         track_rect.min,
         pos2(
-            track_rect.left() + track_rect.width() * shown,
+            track_rect.left() + widgets::progress_fill(ui, track_rect.width(), shown),
             track_rect.bottom(),
         ),
     );
@@ -316,7 +316,7 @@ fn transport(app: &mut App, ui: &mut Ui, rect: Rect) {
 }
 
 fn spinner(ui: &Ui, centre: egui::Pos2, radius: f32, color: Color32) {
-    let t = ui.input(|i| i.time) as f32;
+    let t = widgets::ticking(ui, 30.0);
     let start = t * 5.0;
     let points: Vec<egui::Pos2> = (0..=24)
         .map(|i| {
@@ -326,7 +326,6 @@ fn spinner(ui: &Ui, centre: egui::Pos2, radius: f32, color: Color32) {
         .collect();
     ui.painter()
         .add(egui::Shape::line(points, Stroke::new(2.0, color)));
-    ui.ctx().request_repaint_after(Duration::from_millis(16));
 }
 
 fn extras(app: &mut App, ui: &mut Ui, rect: Rect) {

@@ -91,6 +91,14 @@ struct Running {
     refresh_hz: f64,
     /// When the last frame started.
     last_frame: Option<Instant>,
+    /// When the interface last ran, drawn or not: input runs it no more often than frames.
+    last_run: Option<Instant>,
+    /// What the window shows now, as the interface last painted it. A run that paints the
+    /// same again, as most pointer moves over empty space do, draws and presents nothing.
+    shown_shapes: Vec<egui::epaint::ClippedShape>,
+    /// The window's contents must be drawn again whatever the interface paints: after a
+    /// resize, a lost surface, or coming back into view.
+    must_draw: bool,
     /// Frame accounting, while Settings shows it or PSST_FRAME_STATS is set.
     perf: Option<Perf>,
     timer: Option<psst_lyrics::GpuTimer>,
@@ -146,7 +154,7 @@ impl ApplicationHandler<UserEvent> for Shell {
             run.wake(Wake::Input);
             run.egui_dirty = true;
             // Input between frames is taken in by the next one, when the frame cap allows it.
-            if run.frame_allowed().is_none_or(|at| at <= Instant::now()) {
+            if run.run_allowed().is_none_or(|at| at <= Instant::now()) {
                 run.window.request_redraw();
             }
         }
@@ -165,16 +173,19 @@ impl ApplicationHandler<UserEvent> for Shell {
                 }
                 run.wake(Wake::Resize);
                 run.egui_dirty = true;
+                run.must_draw = true;
                 run.window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 run.egui_dirty = true;
+                run.must_draw = true;
                 run.window.request_redraw();
             }
             WindowEvent::Occluded(occluded) => {
                 run.occluded = occluded;
                 if !occluded {
                     run.egui_dirty = true;
+                    run.must_draw = true;
                     run.window.request_redraw();
                 }
             }
@@ -209,15 +220,19 @@ impl ApplicationHandler<UserEvent> for Shell {
             // lyrics do, rather than drawing at the display's full rate.
             let allowed = run.frame_allowed();
             let ready = |at: Instant| allowed.map_or(at, |a| a.max(at));
+            // The interface also runs no more often than that, drawn or not; a run that
+            // changed nothing does not hold back the lyrics' next frame.
+            let run_allowed = run.run_allowed();
+            let run_ready = |at: Instant| run_allowed.map_or(at, |a| a.max(at));
             let close = now + Duration::from_micros(900);
             if run.egui_dirty {
-                if ready(now) <= close {
+                if run_ready(now) <= close {
                     run.window.request_redraw();
                 } else {
-                    soon(ready(now));
+                    soon(run_ready(now));
                 }
             }
-            if let Some(due) = run.egui_due.map(ready) {
+            if let Some(due) = run.egui_due.map(run_ready) {
                 if due <= close {
                     if let Some(perf) = &mut run.perf {
                         perf.wake(Wake::Timer);
@@ -414,6 +429,9 @@ impl Running {
             cover_checked: None,
             refresh_hz,
             last_frame: None,
+            last_run: None,
+            shown_shapes: Vec::new(),
+            must_draw: true,
             perf: None,
             timer: None,
             perf_env: std::env::var_os("PSST_FRAME_STATS").is_some_and(|v| v != "0"),
@@ -443,9 +461,11 @@ impl Running {
         let run_ui = self.egui_dirty
             || self.jobs.is_empty()
             || self.egui_due.is_some_and(|due| due <= Instant::now());
+        let mut repaint = !run_ui;
         if run_ui {
             self.egui_dirty = false;
             self.egui_due = None;
+            self.last_run = Some(started);
             egui_winit::update_viewport_info(&mut self.info, &self.ctx, &self.window, false);
             self.egui_state
                 .egui_input_mut()
@@ -483,15 +503,35 @@ impl Running {
                 }
             }
             textures = output.textures_delta;
-            self.jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-            self.screen = egui_wgpu::ScreenDescriptor {
+            let screen = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [size.width, size.height],
                 pixels_per_point: output.pixels_per_point,
             };
+            repaint = self.jobs.is_empty()
+                || !textures.is_empty()
+                || screen.size_in_pixels != self.screen.size_in_pixels
+                || screen.pixels_per_point != self.screen.pixels_per_point
+                || output.shapes != self.shown_shapes;
+            if repaint {
+                self.jobs = self
+                    .ctx
+                    .tessellate(output.shapes.clone(), output.pixels_per_point);
+                self.shown_shapes = output.shapes;
+                self.screen = screen;
+            }
         }
         if close {
             textures.clear();
             return true;
+        }
+        // Nothing on screen would change: the pointer moved over empty space, or a timer
+        // fired for something that looks the same. Keep the frame already shown.
+        let stage_due = self.stage_due();
+        if !repaint && !stage_due && !self.must_draw {
+            if let Some(perf) = &mut self.perf {
+                perf.skipped();
+            }
+            return false;
         }
 
         let waiting = Instant::now();
@@ -509,6 +549,7 @@ impl Running {
                     .configure(&self.gpu.device, &self.surface_config);
                 self.skip_textures(&mut textures);
                 self.egui_dirty = true;
+                self.must_draw = true;
                 self.window.request_redraw();
                 return false;
             }
@@ -522,6 +563,7 @@ impl Running {
                 }
                 self.skip_textures(&mut textures);
                 self.egui_dirty = true;
+                self.must_draw = true;
                 self.window.request_redraw();
                 return false;
             }
@@ -603,6 +645,7 @@ impl Running {
         self.free_textures(&textures);
         textures.clear();
         self.last_frame = Some(started);
+        self.must_draw = false;
         if let Some(perf) = &mut self.perf {
             perf.frame(run_ui, staged, prepared);
         }
@@ -623,6 +666,7 @@ impl Running {
             if self.covered {
                 self.covered = false;
                 self.egui_dirty = true;
+                self.must_draw = true;
                 self.window.request_redraw();
             }
             return None;
@@ -634,6 +678,7 @@ impl Running {
                 self.covered = covered;
                 if !covered {
                     self.egui_dirty = true;
+                    self.must_draw = true;
                     self.window.request_redraw();
                 }
             }
@@ -681,11 +726,34 @@ impl Running {
     /// display's refreshes after the last one, so motion stays even. A little early, since
     /// the frame waits for its refresh anyway.
     fn frame_allowed(&self) -> Option<Instant> {
+        self.last_frame.map(|at| at + self.frame_gap())
+    }
+
+    /// The soonest the interface may run again, whether or not that run draws.
+    fn run_allowed(&self) -> Option<Instant> {
+        match (
+            self.frame_allowed(),
+            self.last_run.map(|at| at + self.frame_gap()),
+        ) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn frame_gap(&self) -> Duration {
         let refresh = self.refresh_hz.max(1.0);
         let cap = self.app.fps_cap(refresh, self.focused).clamp(1.0, refresh);
         let gap = (refresh / cap).round().max(1.0) / refresh;
-        self.last_frame
-            .map(|at| at + Duration::from_secs_f64(gap * 0.9))
+        Duration::from_secs_f64(gap * 0.9)
+    }
+
+    /// The lyrics have a new frame to show now.
+    fn stage_due(&self) -> bool {
+        let refresh = self.refresh_hz.max(1.0);
+        let cap = self.app.fps_cap(refresh, self.focused).clamp(1.0, refresh);
+        self.app
+            .stage_next_frame(refresh, cap)
+            .is_some_and(|at| at <= Instant::now() + Duration::from_micros(900))
     }
 
     /// Shows the window the first time it is called; it starts hidden so it never flashes
@@ -693,6 +761,8 @@ impl Running {
     fn show(&mut self) {
         if !self.shown {
             self.shown = true;
+            // The first frame was drawn while hidden: draw it again once it can be seen.
+            self.must_draw = true;
             self.window.set_visible(true);
             self.window.request_redraw();
         }

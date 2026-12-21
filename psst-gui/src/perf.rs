@@ -30,6 +30,8 @@ pub struct Report {
     /// Frames that ran the interface rather than reusing its last one.
     pub interface: u32,
     pub lyrics: u32,
+    /// Interface runs that changed nothing on screen, so drew nothing.
+    pub skipped: u32,
     /// Main-thread milliseconds spent preparing each frame, on average.
     pub cpu_ms: f32,
     /// GPU milliseconds each frame took, on average, when the GPU can tell.
@@ -49,6 +51,9 @@ impl Report {
             "{} fps ({} interface, {} lyrics), CPU {:.2} ms/frame",
             self.frames, self.interface, self.lyrics, self.cpu_ms
         );
+        if self.skipped > 0 {
+            out += &format!(", {} unchanged not drawn", self.skipped);
+        }
         if let (Some(ms), Some(busy)) = (self.gpu_ms, self.gpu_busy_ms) {
             out += &format!(", GPU {ms:.3} ms/frame = {:.2}% busy", busy / 10.0);
         }
@@ -82,6 +87,7 @@ pub struct Perf {
     frames: u32,
     interface: u32,
     lyrics: u32,
+    skipped: u32,
     cpu: Duration,
     gpu: Vec<f32>,
     wakes: [u32; 5],
@@ -98,6 +104,7 @@ impl Perf {
             frames: 0,
             interface: 0,
             lyrics: 0,
+            skipped: 0,
             cpu: Duration::ZERO,
             gpu: Vec::new(),
             wakes: [0; 5],
@@ -128,6 +135,12 @@ impl Perf {
                 *count += 1;
             }
         }
+        self.pending = 0;
+    }
+
+    /// An interface run that drew nothing, as it changed nothing.
+    pub fn skipped(&mut self) {
+        self.skipped += 1;
         self.pending = 0;
     }
 
@@ -169,6 +182,7 @@ impl Perf {
             frames: per_second(self.frames),
             interface: per_second(self.interface),
             lyrics: per_second(self.lyrics),
+            skipped: per_second(self.skipped),
             cpu_ms: if self.frames > 0 {
                 self.cpu.as_secs_f32() * 1000.0 / self.frames as f32
             } else {
@@ -192,6 +206,7 @@ impl Perf {
         self.frames = 0;
         self.interface = 0;
         self.lyrics = 0;
+        self.skipped = 0;
         self.cpu = Duration::ZERO;
         self.gpu.clear();
         self.wakes = [0; 5];

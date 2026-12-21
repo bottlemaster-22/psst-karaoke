@@ -488,6 +488,26 @@ pub fn clipboard_text() -> Result<String, String> {
     Ok(text)
 }
 
+/// How far a progress line `width` points wide is filled at `fraction`, in whole pixels. The
+/// fill moves only when it moves a pixel, so a frame drawn in between, as a pointer move
+/// asks for, paints the same and costs nothing.
+pub fn progress_fill(ui: &Ui, width: f32, fraction: f32) -> f32 {
+    let ppp = ui.ctx().pixels_per_point();
+    (width * ppp * fraction.clamp(0.0, 1.0)).floor() / ppp
+}
+
+/// The clock of an animation that moves `fps` times a second, held still between its steps
+/// so that a frame drawn in between paints the same. Asks for the next step.
+pub fn ticking(ui: &Ui, fps: f64) -> f32 {
+    let now = ui.input(|i| i.time);
+    let step = 1.0 / fps;
+    let n = (now / step).floor();
+    ui.ctx().request_repaint_after(Duration::from_secs_f64(
+        ((n + 1.0) * step - now).max(0.0) + 0.001,
+    ));
+    (n * step) as f32
+}
+
 /// Asks for the next frame when a progress line `width` points wide, or the clocks beside it,
 /// will visibly change: not sooner. `position` and `duration` are in seconds.
 pub fn repaint_progress(ui: &Ui, position: f64, duration: f64, width: f32) {
@@ -791,7 +811,7 @@ pub fn count(n: i64) -> String {
 /// A loading indicator: three dots breathing.
 pub fn loading(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
-    let t = ui.input(|i| i.time) as f32;
+    let t = ticking(ui, 30.0);
     for i in 0..3 {
         let phase = (t * 3.0 - i as f32 * 0.6).sin() * 0.5 + 0.5;
         ui.painter().circle_filled(
@@ -800,7 +820,6 @@ pub fn loading(ui: &mut Ui) {
             theme::TEXT_FAINT.gamma_multiply(0.4 + 0.6 * phase),
         );
     }
-    ui.ctx().request_repaint_after(Duration::from_millis(33));
 }
 
 pub fn failed(ui: &mut Ui, message: &str) -> bool {

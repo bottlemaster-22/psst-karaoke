@@ -652,7 +652,12 @@ fn add_to_playlist(app: &mut App, ui: &mut Ui, chosen: &[Arc<Track>]) {
 
 /// Three little bars for the song that is playing.
 fn bars(ui: &Ui, centre: egui::Pos2, color: Color32, moving: bool) {
-    let t = ui.input(|i| i.time) as f32;
+    // Slow enough to cost nothing, smooth enough to read as motion.
+    let t = if moving {
+        widgets::ticking(ui, 15.0)
+    } else {
+        0.0
+    };
     for k in 0..3 {
         let phase = if moving {
             ((t * (5.0 + k as f32 * 1.3)) + k as f32 * 1.7).sin() * 0.5 + 0.5
@@ -669,11 +674,6 @@ fn bars(ui: &Ui, centre: egui::Pos2, color: Color32, moving: bool) {
             CornerRadius::same(1),
             color,
         );
-    }
-    if moving {
-        // Slow enough to cost nothing, smooth enough to read as motion.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(66));
     }
 }
 
