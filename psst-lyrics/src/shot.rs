@@ -450,6 +450,18 @@ fn song_film(dir: &std::path::Path, shot: &FilmShot) -> Result<(kinetic::Film, V
         ),
         None => eprintln!("nothing heard"),
     }
+    let mut photos = vec![art.photo()];
+    let mut pictures = Vec::new();
+    for path in &shot.photos {
+        let photo = cover::photo(&open_image(path)?);
+        pictures.push(kinetic::PictureInput {
+            kind: kinetic::PictureKind::Artist,
+            file: path.display().to_string(),
+            luma: photo.luma,
+            aspect: photo.aspect,
+        });
+        photos.push(photo);
+    }
     let input = kinetic::FilmInput {
         track_id: &old.track_id,
         title: &old.title,
@@ -461,10 +473,10 @@ fn song_film(dir: &std::path::Path, shot: &FilmShot) -> Result<(kinetic::Film, V
         analysis: None,
         hearing: hearing.as_ref(),
         genres: &shot.genres,
-        pictures: &[],
+        pictures: &pictures,
         look: Some(shot.look.unwrap_or(old.look)),
     };
-    Ok((kinetic::direct(&input), vec![art.photo()]))
+    Ok((kinetic::direct(&input), photos))
 }
 
 fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), String> {
@@ -659,7 +671,20 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         for (i, s) in film.shots.iter().enumerate() {
             let first = s.words.first().map_or(f32::NAN, |w| w.at);
             let last = s.words.last().map_or(f32::NAN, |w| w.at + w.hold);
-            eprintln!("shot {i:2} {:7.2}-{:7.2} first word {:7.2} last ends {:7.2} {:?}{} {:?}", s.start, s.end, first, last, s.page.ground, if s.chorus { " chorus" } else { "" }, s.page.page);
+            eprintln!(
+                "shot {i:2} {:7.2}-{:7.2} first word {:7.2} last ends {:7.2} {:?}{} {:?} {:?} {:?} tilt {} {}",
+                s.start,
+                s.end,
+                first,
+                last,
+                s.page.ground,
+                if s.chorus { " chorus" } else { "" },
+                s.page.page,
+                s.page.cam,
+                s.page.trans,
+                s.page.tilt,
+                if s.icon.is_some() { "icon" } else { "" }
+            );
         }
     }
     if let Ok(path) = std::env::var("PSST_DUMP_MUSIC") {
@@ -675,6 +700,12 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         film.shots.len(),
         film.faces
     );
+    let hex = |c: [f32; 3]| format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
+    let scheme = |s: &kinetic::Scheme| format!("bg {} ink {} accent {} accent2 {}", hex(s.bg), hex(s.ink), hex(s.accent), hex(s.accent2));
+    eprintln!("mood {:?}, scheme {}", film.mood, scheme(&film.scheme));
+    for (i, s) in film.schemes.iter().enumerate() {
+        eprintln!("  world {i}: {}", scheme(s));
+    }
     for s in &film.scenes {
         eprintln!(
             "  scene {:6.2}–{:6.2} {:?} {:?} {:?} {:?} motif {:?} repeat {}",

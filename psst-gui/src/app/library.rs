@@ -474,19 +474,23 @@ impl Library {
         let count = ids.len();
         jobs.spawn(move || {
             let api = WebApi::global();
-            let failed = ids
-                .iter()
-                .filter(|id| {
-                    if like {
-                        api.save_track(id).is_err()
-                    } else {
-                        api.unsave_track(id).is_err()
-                    }
-                })
-                .count();
+            let mut failed = 0;
+            let mut reason = None;
+            for id in &ids {
+                let result = if like {
+                    api.save_track(id)
+                } else {
+                    api.unsave_track(id)
+                };
+                if let Err(err) = result {
+                    failed += 1;
+                    reason.get_or_insert_with(|| err.to_string());
+                }
+            }
             Box::new(move |app: &mut App| {
                 if failed > 0 {
-                    app.toast_error("Spotify didn't save that change. Refreshing Liked Songs.");
+                    let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+                    app.toast_error(format!("Spotify didn't save that change{why}. Refreshing Liked Songs."));
                     app.lib.load_liked(&app.jobs);
                 } else if count > 1 {
                     let verb = if like { "Liked" } else { "Removed" };

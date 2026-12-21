@@ -166,6 +166,8 @@ struct Line {
     span: f32,
     /// Per word: when it was heard sung, where the lyrics were timed from the song itself.
     heard: Vec<Option<f32>>,
+    /// The line hits hard: what it says weighs more than the rest of the song.
+    heavy: bool,
 }
 
 impl Line {
@@ -301,6 +303,8 @@ pub fn direct(input: &FilmInput) -> Film {
 
     let mut sections = find_sections(&lines, &hook, &heard, intro_end, duration);
     rate_sections(&mut sections, &lines, &heard, &music);
+    mark_heavy(&mut lines, &sections);
+    let mood = mood_of(&lines, &meanings);
 
     if music.energy.is_empty() {
         music.energy = energy_from_words(&lines, &sections, duration);
@@ -321,6 +325,7 @@ pub fn direct(input: &FilmInput) -> Film {
     }
 
     let cover_stats = input.cover.map(cover_stats);
+    let vivid = vividness(input.genres, &feel, &meanings, cover_stats, mood);
     let chosen = choose_look(input, &lines, &meanings, &feel, cover_stats, &mut rng);
     let look = input.look.unwrap_or(chosen);
     let palette = make_palette(input.cover, look, &mut rng);
@@ -372,10 +377,13 @@ pub fn direct(input: &FilmInput) -> Film {
         pictures,
         scheme: Scheme::default(),
         typo: Typo::default(),
+        mood,
+        schemes: Vec::new(),
+        worlds: Vec::new(),
     };
     tidy(&mut film);
     attach_adlibs(&mut film, &adlib_lines);
-    super::art::dress(&mut film, input.cover, seed);
+    super::art::dress(&mut film, input.cover, seed, vivid);
     thin_icons(&mut film.shots);
     film
 }
@@ -388,7 +396,10 @@ fn thin_icons(shots: &mut [Shot]) {
     // Each picture: when it was last shown, and the look of the line it was on.
     let mut seen: HashMap<char, (f32, u32)> = HashMap::new();
     for shot in shots.iter_mut() {
-        let hosted = !matches!(shot.page.page, Page::Title | Page::Outro | Page::Break | Page::Ring);
+        let hosted = !matches!(
+            shot.page.page,
+            Page::Title | Page::Outro | Page::Break | Page::Ring | Page::Heavy | Page::Spell | Page::Punch
+        );
         let first = shot.words.iter().position(|w| w.icon);
         let keep = match (shot.icon, first) {
             (Some(icon), Some(_)) if hosted => {
@@ -397,7 +408,7 @@ fn thin_icons(shots: &mut [Shot]) {
                     Some((_, seed)) if shot.repeat > 0 && seed == shot.seed => 20.0,
                     _ => 30.0,
                 };
-                shot.start - last >= 12.0 && before.is_none_or(|(t, _)| shot.start - t >= gap)
+                shot.start - last >= 9.0 && before.is_none_or(|(t, _)| shot.start - t >= gap)
             }
             _ => false,
         };
@@ -498,6 +509,7 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             sung: 0.0,
             span: 0.0,
             heard,
+            heavy: false,
         });
     }
     lines
@@ -748,6 +760,222 @@ fn meaning(line: &Line) -> Meaning {
         icon_at: if best_icon_score >= 0.55 { icon_at } else { None },
         shout,
     }
+}
+
+/// Marks the lines that hit hardest: a word of pain, loss or death that the line turns on,
+/// more so said in the first person, landing late in the line, or closing a passage. A few
+/// a song and well apart, so they stay a shock; a line that comes back hits again.
+fn mark_heavy(lines: &mut [Line], sections: &[Section]) {
+    let n = lines.len();
+    if n == 0 {
+        return;
+    }
+    let ends: Vec<usize> = sections
+        .iter()
+        .filter(|s| s.lines.end > s.lines.start)
+        .map(|s| s.lines.end - 1)
+        .collect();
+    let mut scored: Vec<(f32, usize)> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.adlib || line.words.len() < 2 || line.spelled.iter().any(|&s| s > 0) {
+            continue;
+        }
+        let sung: Vec<&String> = line
+            .words
+            .iter()
+            .zip(&line.aside)
+            .filter(|(_, &aside)| !aside)
+            .map(|(w, _)| w)
+            .collect();
+        let weights: Vec<f32> = sung.iter().map(|w| lexicon::gravity(w)).collect();
+        let strongest = weights.iter().copied().fold(0.0, f32::max);
+        let phrase = lexicon::grave_phrase(&line.words);
+        if strongest < 1.0 && phrase == 0.0 {
+            continue;
+        }
+        let mut score = weights.iter().sum::<f32>().min(2.5) + phrase;
+        let first_person = sung.iter().any(|w| {
+            matches!(
+                lexicon::bare(w).as_str(),
+                "i" | "i'm" | "im" | "my" | "me" | "myself" | "mine" | "i've" | "i'd" | "i'll"
+            )
+        });
+        if first_person {
+            score += 0.4;
+        }
+        if let Some(at) = weights.iter().rposition(|&g| g >= 1.0) {
+            if at + 3 >= weights.len() {
+                score += 0.3;
+            }
+        }
+        if ends.contains(&i) || line.next - line.end() > 0.8 {
+            score += 0.35;
+        }
+        match sung.len() {
+            3..=10 => score += 0.25,
+            15.. => score -= 0.5,
+            _ => {}
+        }
+        if score >= 1.6 {
+            scored.push((score, i));
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let most = (n / 8).clamp(1, 6);
+    let mut keys: Vec<String> = Vec::new();
+    let mut marked: Vec<f32> = Vec::new();
+    for (_, i) in scored {
+        if keys.len() >= most {
+            break;
+        }
+        let t = lines[i].start;
+        if keys.contains(&lines[i].key) || marked.iter().any(|&m| (m - t).abs() < 14.0) {
+            continue;
+        }
+        keys.push(lines[i].key.clone());
+        marked.push(t);
+    }
+    // Every time a chosen line is sung, unless it comes round again straight away.
+    let mut last: HashMap<String, f32> = HashMap::new();
+    for line in lines.iter_mut() {
+        if line.key.is_empty() || !keys.contains(&line.key) {
+            continue;
+        }
+        if last.get(&line.key).is_some_and(|&t| line.start - t < 10.0) {
+            continue;
+        }
+        line.heavy = true;
+        last.insert(line.key.clone(), line.start);
+    }
+}
+
+/// What the song's words are about, as far as its colours go.
+fn mood_of(lines: &[Line], meanings: &[Meaning]) -> Mood {
+    if lines.is_empty() {
+        return Mood::Neutral;
+    }
+    let (mut grim, mut bleak, mut hype, mut lust) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for (line, m) in lines.iter().zip(meanings) {
+        let (mut g, mut b, mut h, mut x) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for (word, idea) in line.words.iter().zip(&m.ideas) {
+            match idea.map(|(i, _)| i) {
+                Some(
+                    Idea::Death
+                    | Idea::Blood
+                    | Idea::Weapon
+                    | Idea::Devil
+                    | Idea::Anger
+                    | Idea::Explode
+                    | Idea::Drugs
+                    | Idea::Chains,
+                ) => g += 1.0,
+                Some(Idea::Sad | Idea::Tears | Idea::Heartbreak | Idea::Ghost | Idea::Ice | Idea::Rain | Idea::Dark) => {
+                    b += 1.0
+                }
+                Some(
+                    Idea::Money
+                    | Idea::Diamond
+                    | Idea::Win
+                    | Idea::Royal
+                    | Idea::Party
+                    | Idea::Dance
+                    | Idea::Drink
+                    | Idea::Car
+                    | Idea::Speed
+                    | Idea::Happy
+                    | Idea::Sun,
+                ) => h += 1.0,
+                Some(Idea::Kiss) => x += 1.0,
+                _ => {}
+            }
+            let weight = lexicon::gravity(word);
+            if weight >= 1.0 {
+                b += 0.6;
+                g += 0.3;
+            } else if weight > 0.0 {
+                b += 0.25;
+            }
+            if lexicon::sensual(word) {
+                x += 1.0;
+            }
+        }
+        grim += g.min(2.0);
+        bleak += b.min(2.0);
+        hype += h.min(2.0);
+        lust += x.min(2.0);
+    }
+    let n = lines.len() as f32;
+    let (grim, bleak, hype, lust) = (grim / n, bleak / n, hype / n, lust / n);
+    let dark = grim + bleak;
+    if dark >= 0.35 && dark >= hype * 1.4 && dark >= lust * 1.3 {
+        if grim >= bleak * 0.8 {
+            Mood::Grim
+        } else {
+            Mood::Bleak
+        }
+    } else if lust >= 0.3 && lust >= hype {
+        Mood::Sensual
+    } else if hype >= 0.3 {
+        Mood::Hype
+    } else {
+        Mood::Neutral
+    }
+}
+
+/// How much colour a song wants, 0..1: bright pop, dance and anime songs, loud and major
+/// and quick, want flat loud stages in several colours; dark songs want almost none.
+fn vividness(genres: &[String], feel: &Feel, meanings: &[Meaning], cover: Option<(f32, f32)>, mood: Mood) -> f32 {
+    const BRIGHT: &[&str] = &[
+        "pop", "vocaloid", "utaite", "utau", "anime", "denpa", "kawaii", "bubblegum", "dance",
+        "edm", "disco", "funk", "city pop", "house", "electro", "eurobeat", "j-core",
+        "happy hardcore", "nightcore", "synth", "latin", "reggaeton", "afrobeat", "party",
+        "future bass", "j-rock", "idol", "hyper", "k-pop", "j-pop", "breakcore", "drum and bass",
+    ];
+    const SOMBRE: &[&str] = &[
+        "metal", "goth", "dark", "horrorcore", "phonk", "doom", "emo", "sad", "drill",
+        "witch house", "deathcore", "industrial", "post-punk", "shoegaze", "slowcore", "grunge",
+    ];
+    let mut v = 0.35;
+    let mut from_genres = 0.0f32;
+    for g in genres {
+        let g = g.to_lowercase();
+        if BRIGHT.iter().any(|b| g.contains(b)) {
+            from_genres += 0.18;
+        }
+        if SOMBRE.iter().any(|d| g.contains(d)) {
+            from_genres -= 0.2;
+        }
+    }
+    v += from_genres.clamp(-0.4, 0.4);
+    if feel.heard {
+        v += (feel.energy - 0.5) * 0.6 + (feel.bright - 0.5) * 0.5;
+        v += if feel.minor { -0.05 } else { 0.08 };
+        if feel.tempo > 118.0 {
+            v += 0.08;
+        }
+    }
+    let glad = meanings
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.main,
+                Some((Idea::Happy | Idea::Party | Idea::Dance | Idea::Sun | Idea::Love | Idea::Money | Idea::Win, _))
+            )
+        })
+        .count() as f32
+        / meanings.len().max(1) as f32;
+    v += glad * 0.5;
+    if let Some((sat, luma)) = cover {
+        v += (sat - 0.3) * 0.5 + (luma - 0.45) * 0.2;
+    }
+    v += match mood {
+        Mood::Grim => -0.45,
+        Mood::Bleak => -0.35,
+        Mood::Hype => 0.15,
+        Mood::Sensual => 0.05,
+        Mood::Neutral => 0.0,
+    };
+    v.clamp(0.0, 1.0)
 }
 
 /// Cuts the song into sections at long pauses, where choruses begin and end, and where the
@@ -1851,6 +2079,7 @@ impl Director {
             picture: 0,
             adlibs,
             page: PagePlan::default(),
+            heavy: false,
         });
     }
 
@@ -1925,6 +2154,7 @@ impl Director {
             picture: design.picture,
             adlibs,
             page: PagePlan::default(),
+            heavy: false,
         });
     }
 
@@ -2012,6 +2242,7 @@ impl Director {
         // A line heard before keeps its own design, even inside a fast verse.
         let own = |director: &Self, k: usize| {
             lines[k].spelled.iter().any(|&s| s > 0)
+                || lines[k].heavy
                 || director
                     .designs
                     .get(&lines[k].key)
@@ -2118,6 +2349,7 @@ impl Director {
             picture: 0,
             adlibs,
             page: PagePlan::default(),
+            heavy: false,
         };
         for line in &lines[i..j] {
             self.designs.entry(line.key.clone()).or_insert(Design {
@@ -2200,6 +2432,7 @@ impl Director {
             picture: design.picture,
             adlibs,
             page: PagePlan::default(),
+            heavy: line.heavy,
         });
     }
 
@@ -2575,6 +2808,7 @@ impl Director {
             picture: 0,
             adlibs: Vec::new(),
             page: PagePlan::default(),
+            heavy: false,
         });
     }
 
@@ -2608,6 +2842,7 @@ impl Director {
             picture,
             adlibs: Vec::new(),
             page: PagePlan::default(),
+            heavy: false,
         });
     }
 
@@ -2648,6 +2883,7 @@ impl Director {
             picture: 0,
             adlibs: Vec::new(),
             page: PagePlan::default(),
+            heavy: false,
         });
     }
 
@@ -2714,6 +2950,7 @@ impl Director {
                 picture: 0,
                 adlibs: Vec::new(),
                 page: PagePlan::default(),
+                heavy: false,
             });
             t += span;
             i += 1;
@@ -2770,7 +3007,7 @@ fn rhyme(words: &mut [Word], breaks: &[u16]) {
 /// Where a run of short lines sung in quick succession, starting at line `i`, ends; `i + 1`
 /// when there is no such run.
 fn short_run(lines: &[Line], i: usize, end: usize) -> usize {
-    let short = |l: &Line| (1..=3).contains(&l.words.len()) && !l.spelled.iter().any(|&s| s > 0);
+    let short = |l: &Line| (1..=3).contains(&l.words.len()) && !l.spelled.iter().any(|&s| s > 0) && !l.heavy;
     if !short(&lines[i]) {
         return i + 1;
     }

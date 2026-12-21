@@ -10,7 +10,7 @@
 
 use super::{
     director::Rng,
-    film::{Look, Scheme},
+    film::{Look, Mood, Scheme},
 };
 use crate::cover::Cover;
 
@@ -223,7 +223,7 @@ pub fn read(cover: &Cover) -> CoverColours {
 fn look_accent(look: Look, rng: &mut Rng) -> f32 {
     let pick = |rng: &mut Rng, hues: &[f32]| hues[rng.below(hues.len())];
     match look {
-        Look::Street | Look::Gothic => pick(rng, &[27.0, 27.0, 85.0]),
+        Look::Street | Look::Gothic => pick(rng, &[27.0, 85.0, 150.0, 200.0, 265.0]),
         Look::Neon => pick(rng, &[350.0, 210.0, 300.0]),
         Look::Chrome => pick(rng, &[220.0, 300.0]),
         Look::Dream => pick(rng, &[300.0, 250.0, 15.0]),
@@ -273,24 +273,94 @@ pub fn stage_for(look: Look, energy: f32, colours: &CoverColours) -> Stage {
     }
 }
 
-/// The film's colours from its cover.
-pub fn scheme(look: Look, energy: f32, colours: &CoverColours, rng: &mut Rng) -> Scheme {
-    let stage = stage_for(look, energy, colours);
-    let (acc_h, acc_c) = colours
-        .accent
-        .unwrap_or_else(|| (look_accent(look, rng), 0.17));
+/// The accent a song reaches for when its cover has no colour: its mood first, then its look.
+fn mood_accent(mood: Mood, look: Look, rng: &mut Rng) -> (f32, f32) {
+    let pick = |rng: &mut Rng, hues: &[f32]| hues[rng.below(hues.len())];
+    match mood {
+        // Blood red most often; now and then a sick green, a bruise violet or a sodium orange,
+        // so that every dark song does not look the same.
+        Mood::Grim => (pick(rng, &[25.0, 25.0, 25.0, 140.0, 295.0, 50.0]), 0.19),
+        Mood::Bleak => (pick(rng, &[235.0, 250.0, 200.0]), 0.07),
+        Mood::Sensual => (pick(rng, &[350.0, 330.0, 15.0]), 0.2),
+        Mood::Hype => (pick(rng, &[85.0, 150.0, 265.0, 40.0]), 0.18),
+        Mood::Neutral => (look_accent(look, rng), 0.17),
+    }
+}
+
+/// Pinks, roses and magentas: candy colours a dark song should not wear.
+fn pinkish(h: f32) -> bool {
+    !(25.0..300.0).contains(&h)
+}
+
+/// Reds read as salmon and pink when they are made light; they stay red set deeper.
+fn reddish(h: f32) -> bool {
+    hue_gap(h, 18.0) < 32.0 || hue_gap(h, 345.0) < 18.0
+}
+
+/// The film's colours from its cover, kept to the song's mood: a dark song gets a near-black
+/// stage and bone, steel or a deep red; a vivid one a flat loud stage.
+pub fn scheme(look: Look, energy: f32, colours: &CoverColours, mood: Mood, vivid: f32, rng: &mut Rng) -> Scheme {
+    let mut stage = stage_for(look, energy, colours);
+    if mood.dark() {
+        if stage == Stage::Loud {
+            stage = Stage::Dark;
+        }
+    } else if vivid >= 0.6 && !(stage == Stage::Light && colours.light_share > 0.5) {
+        stage = Stage::Loud;
+    }
+    let (mut acc_h, mut acc_c) = match colours.accent {
+        Some(accent) => accent,
+        None => mood_accent(mood, look, rng),
+    };
+    match mood {
+        // Blood, not bubblegum.
+        Mood::Grim if pinkish(acc_h) => {
+            acc_h = 25.0;
+            acc_c = acc_c.max(0.17);
+        }
+        // Sorrow keeps the cover's colour but takes the sugar out of it: pinks and roses
+        // cool to a bruised violet.
+        Mood::Bleak if pinkish(acc_h) => {
+            acc_h = 285.0;
+            acc_c *= 0.6;
+        }
+        Mood::Bleak if colours.accent.is_some() => acc_c *= 0.6,
+        _ => {}
+    }
     // A cover of soft colour still gets an accent with life in it; a loud one keeps its own.
-    let acc_c = (acc_c * 1.35).clamp(0.13, 0.22);
+    let acc_c = match mood {
+        Mood::Bleak => acc_c.clamp(0.05, 0.1),
+        _ if vivid >= 0.6 => (acc_c * 1.4).clamp(0.16, 0.24),
+        _ => (acc_c * 1.35).clamp(0.13, 0.22),
+    };
     let (main_h, main_c) = if colours.main.1 >= 0.015 { colours.main } else { (acc_h, 0.0) };
     let second = colours.second;
+    build(stage, mood, (acc_h, acc_c), (main_h, main_c), second)
+}
+
+/// A scheme for `stage` round an accent, the cover's main colour and its second.
+fn build(stage: Stage, mood: Mood, accent: (f32, f32), main: (f32, f32), second: Option<(f32, f32)>) -> Scheme {
+    let (acc_h, acc_c) = accent;
+    let (main_h, main_c) = main;
     match stage {
         Stage::Dark => {
-            let bg = lch(0.17, (main_c * 0.7).clamp(0.012, 0.045), main_h);
-            let ink = lch(0.96, 0.012, main_h);
-            let accent = lch(0.74, acc_c, acc_h);
-            let accent2 = match second {
-                Some((h, c)) => lch(0.82, (c * 1.2).clamp(0.07, 0.16), h),
-                None => lch(0.86, 0.05, acc_h + 30.0),
+            let (bg, ink) = if mood.dark() {
+                let ink_h = if mood == Mood::Grim { 85.0 } else { 240.0 };
+                (lch(0.12, (main_c * 0.4).clamp(0.004, 0.02), main_h), lch(0.95, 0.008, ink_h))
+            } else {
+                (lch(0.17, (main_c * 0.7).clamp(0.012, 0.045), main_h), lch(0.96, 0.012, main_h))
+            };
+            let accent = match mood {
+                Mood::Grim => lch(0.58, acc_c.max(0.18), acc_h),
+                Mood::Bleak => lch(0.78, acc_c, acc_h),
+                _ if reddish(acc_h) => lch(0.64, acc_c.max(0.17), acc_h),
+                _ => lch(0.74, acc_c, acc_h),
+            };
+            let accent2 = match (mood, second) {
+                (Mood::Bleak, _) => lch(0.62, 0.02, acc_h),
+                (Mood::Grim, _) => lch(0.72, 0.015, 80.0),
+                (_, Some((h, c))) => lch(0.82, (c * 1.2).clamp(0.07, 0.16), h),
+                (_, None) => lch(0.86, 0.05, acc_h + 30.0),
             };
             Scheme {
                 bg,
@@ -315,29 +385,85 @@ pub fn scheme(look: Look, energy: f32, colours: &CoverColours, rng: &mut Rng) ->
                 accent2,
             }
         }
-        Stage::Loud => {
-            // Yellows and limes only shine light, with black on them; every other colour is
-            // set deep enough for white.
-            let sunny = (70.0..=130.0).contains(&acc_h);
-            let bg = lch(if sunny { 0.87 } else { 0.5 }, acc_c.max(0.15), acc_h);
-            let white = lch(0.985, 0.008, acc_h);
-            let black = lch(0.17, 0.02, acc_h);
-            // The loud words take a second colour that reads on the stage; the plain
-            // opposite of the ink is the third.
-            let (h2, c2) = second.unwrap_or((acc_h + 40.0, 0.07));
-            let (ink, accent, accent2) = if sunny {
-                (black, lch(0.36, c2.clamp(0.08, 0.15), h2), white)
-            } else {
-                (white, lch(0.92, c2.clamp(0.06, 0.12), h2), black)
-            };
-            Scheme {
-                bg,
-                ink,
-                accent,
-                accent2,
-            }
-        }
+        Stage::Loud => loud(
+            acc_h,
+            acc_c,
+            second.map(|s| s.0).filter(|&p| hue_gap(p, partner(acc_h)) < 50.0).unwrap_or(partner(acc_h)),
+        ),
     }
+}
+
+/// A flat loud stage of hue `h`, with words in white or black and a second colour `pop_h`
+/// that reads on it.
+/// The colour the loud words take on a flat stage of hue `h`: the pairings of poster print,
+/// yellow on red and blue, pink on green, cyan on orange.
+fn partner(h: f32) -> f32 {
+    let h = h.rem_euclid(360.0);
+    match h {
+        h if h < 50.0 => 98.0,
+        h if h < 70.0 => 205.0,
+        h if h < 130.0 => 15.0,
+        h if h < 180.0 => 350.0,
+        h if h < 230.0 => 95.0,
+        h if h < 285.0 => 100.0,
+        h if h < 325.0 => 125.0,
+        _ => 95.0,
+    }
+}
+
+fn loud(h: f32, c: f32, pop_h: f32) -> Scheme {
+    // Yellows and limes only shine light, with black on them; every other colour is set deep
+    // enough for white.
+    let sunny = (70.0..=130.0).contains(&h);
+    let bg = lch(if sunny { 0.87 } else { 0.52 }, c.max(0.16), h);
+    let white = lch(0.985, 0.008, h);
+    let black = lch(0.17, 0.02, h);
+    let (ink, accent, accent2) = if sunny {
+        (black, lch(0.42, 0.17, pop_h), white)
+    } else {
+        // The loud words in a light colour of their own: yellow on red, pink on blue.
+        (white, lch(0.9, 0.17, pop_h), black)
+    };
+    Scheme {
+        bg,
+        ink,
+        accent,
+        accent2,
+    }
+}
+
+/// More colour worlds for a vivid song, beside its first scheme: flat stages in hues round the
+/// wheel from the cover's, each with words in a colour from another. Empty for any other song.
+pub fn worlds(first: &Scheme, colours: &CoverColours, mood: Mood, vivid: f32, rng: &mut Rng) -> Vec<Scheme> {
+    if vivid < 0.55 || mood.dark() {
+        return Vec::new();
+    }
+    let lab = oklab(first.accent);
+    let base = colours.accent.map_or_else(|| hue(lab), |a| a.0);
+    // The cover's second colour when it has one, else a hue well round the wheel.
+    let second = colours
+        .second
+        .map(|s| s.0)
+        .filter(|&h| hue_gap(h, base) >= 60.0)
+        .unwrap_or_else(|| base + 150.0 + rng.range(-25.0, 25.0));
+    let third = {
+        let candidates = [base + 90.0, base + 230.0, base - 70.0, second + 110.0];
+        candidates
+            .into_iter()
+            .map(|h| h.rem_euclid(360.0))
+            .max_by(|a, b| {
+                let score = |h: f32| hue_gap(h, base).min(hue_gap(h, second));
+                score(*a).total_cmp(&score(*b))
+            })
+            .unwrap_or(base + 90.0)
+    };
+    let hues = [base.rem_euclid(360.0), second.rem_euclid(360.0), third];
+    let c = 0.19;
+    vec![
+        *first,
+        loud(hues[1], c, partner(hues[1])),
+        loud(hues[2], c, partner(hues[2])),
+    ]
 }
 
 #[cfg(test)]
@@ -369,7 +495,7 @@ mod tests {
                         luma,
                         light_share: luma * 0.5,
                     };
-                    let s = scheme(look, 0.7, &colours, &mut rng);
+                    let s = scheme(look, 0.7, &colours, Mood::Neutral, 0.4, &mut rng);
                     // Display type: large-text contrast is the bar, and most stages clear it
                     // by far.
                     assert!(contrast(s.ink, s.bg) >= 4.5, "{look:?} {accent:?} {luma}: ink");

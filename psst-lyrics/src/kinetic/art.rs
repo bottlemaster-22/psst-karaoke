@@ -418,25 +418,69 @@ fn key_word(words: &[Word]) -> usize {
         .unwrap_or(0)
 }
 
-/// Sets the film's scheme, type and pages.
-pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64) {
+/// Sets the film's scheme, type and pages. `vivid` is how much colour the song wants.
+pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
     let mut rng = Rng::new(seed ^ 0xA27_D1EC7);
     let energy = if film.music.energy.is_empty() {
         0.5
     } else {
         film.music.energy.iter().map(|&e| e as f32).sum::<f32>() / film.music.energy.len() as f32 / 255.0
     };
+    film.schemes.clear();
+    film.worlds.clear();
     film.scheme = match cover {
-        Some(cover) => super::palette::scheme(film.look, energy, &super::palette::read(cover), &mut rng),
+        Some(cover) => {
+            let colours = super::palette::read(cover);
+            let first = super::palette::scheme(film.look, energy, &colours, film.mood, vivid, &mut rng);
+            film.schemes = super::palette::worlds(&first, &colours, film.mood, vivid, &mut rng);
+            first
+        }
         None => scheme_for(film.look, energy, None, &mut rng),
     };
+    if !film.schemes.is_empty() {
+        film.worlds = worlds_for(&film.scenes);
+    }
     film.typo = typo_for(film.look, &mut rng);
     plan_pages(film, &mut rng);
+}
+
+/// Which colour world each scene plays in: the choruses in one of their own, every time; the
+/// verses and the rest taking turns between the others.
+fn worlds_for(scenes: &[Scene]) -> Vec<u8> {
+    let mut turn = 0u8;
+    scenes
+        .iter()
+        .map(|scene| match scene.role {
+            Role::Chorus => 1,
+            Role::Intro | Role::Outro => 0,
+            _ => {
+                let world = if turn.is_multiple_of(2) { 0 } else { 2 };
+                turn = turn.wrapping_add(1);
+                world
+            }
+        })
+        .collect()
 }
 
 /// How quiet the film is overall: slow looks and soft songs keep pages small.
 fn soft(film: &Film) -> bool {
     matches!(film.look, Look::Dream | Look::Editorial | Look::Film)
+}
+
+/// The word a heavy line turns on: its heaviest, the later one of equals.
+fn heaviest_word(words: &[Word]) -> usize {
+    let mut best = (key_word(words), 0.0f32);
+    for (i, w) in words.iter().enumerate().filter(|(_, w)| !w.aside) {
+        let g = lexicon::gravity(&w.text);
+        if g <= 0.0 {
+            continue;
+        }
+        let score = g + w.text.chars().count().min(10) as f32 * 0.02 + i as f32 * 0.001;
+        if score > best.1 {
+            best = (i, score);
+        }
+    }
+    best.0
 }
 
 fn plan_pages(film: &mut Film, rng: &mut Rng) {
@@ -448,6 +492,7 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
     let soft = soft(film);
     let dark = scheme.dark();
     let wide = matches!(film.typo.big, Face::Unbounded | Face::Syne);
+    let pictures = film.pictures.len();
     // The ground a chorus flips to: one of the scheme's own colours that words read on.
     let chorus_ground = if alt_grounds.is_empty() || soft {
         Swatch::Bg
@@ -456,10 +501,12 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
     };
     let mut kept: HashMap<String, PagePlan> = HashMap::new();
     let mut last_page = Page::Title;
-    let mut verse_turn = 0usize;
-    let mut chorus_turn = 0usize;
+    let mut recent: Vec<Page> = Vec::new();
     let mut last_scene = usize::MAX;
     let mut left = rng.chance(0.5);
+    let mut last_portrait = f32::MIN;
+    let mut portraits = 0usize;
+    let mut since_trans = 0usize;
     let scenes = film.scenes.clone();
     for i in 0..film.shots.len() {
         let shot = &film.shots[i];
@@ -475,20 +522,21 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
             .last()
             .map_or(len, |w| (w.at + w.hold - shot.words[0].at).max(0.2));
         let pace = n as f32 / sung;
-        let key = key_word(&shot.words) as u8;
+        let heavy = shot.heavy;
+        let key = if heavy { heaviest_word(&shot.words) } else { key_word(&shot.words) } as u8;
         let mut plan = PagePlan {
             key,
             ..PagePlan::default()
         };
+        let text = normalize(&shot.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
         plan.page = match shot.layout {
             Layout::Title => Page::Title,
             Layout::Interlude => Page::Break,
             Layout::Outro => Page::Outro,
             Layout::Subtitle => Page::Quiet,
-            Layout::Spell => Page::Punch,
+            Layout::Spell => Page::Spell,
             _ if n == 0 => Page::Break,
             _ => {
-                let text = normalize(&shot.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
                 if let Some(again) = kept.get(&text) {
                     // A line that comes back comes back the way it looked.
                     let mut again = *again;
@@ -496,36 +544,38 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
                     again.flash = false;
                     film.shots[i].page = again;
                     last_page = again.page;
+                    recent.push(again.page);
+                    since_trans += 1;
                     continue;
                 }
-                let page = choose(Choice {
-                    n,
-                    pace,
-                    energy: shot.energy,
-                    chorus,
-                    soft,
-                    dark,
-                    wide,
-                    turn: if chorus { chorus_turn } else { verse_turn },
-                    last: last_page,
-                    one_big: shot.words.iter().filter(|w| !lexicon::is_stopword(&w.text)).count() <= 2,
-                });
-                if chorus {
-                    chorus_turn += 1;
+                if heavy {
+                    Page::Heavy
                 } else {
-                    verse_turn += 1;
+                    let portrait = pictures > 0 && (3..=10).contains(&n) && shot.start - last_portrait >= 20.0;
+                    choose(
+                        Choice {
+                            n,
+                            pace,
+                            energy: shot.energy,
+                            chorus,
+                            soft,
+                            dark,
+                            wide,
+                            last: last_page,
+                            recent: &recent,
+                            one_big: shot.words.iter().filter(|w| !lexicon::is_stopword(&w.text)).count() <= 2,
+                            portrait,
+                        },
+                        rng,
+                    )
                 }
-                if !text.is_empty() {
-                    kept.insert(text, PagePlan { page, key, ..plan });
-                }
-                page
             }
         };
         plan.ground = match plan.page {
-            Page::Break | Page::Title | Page::Outro | Page::Quiet => Swatch::Bg,
+            Page::Break | Page::Title | Page::Outro | Page::Quiet | Page::Heavy | Page::Portrait => Swatch::Bg,
             _ if chorus => chorus_ground,
             // A line set as a centrepiece gets a stage of its own colour.
-            Page::Extrude | Page::Ring if !soft && !alt_grounds.is_empty() => {
+            Page::Extrude | Page::Ring | Page::Spell if !soft && !alt_grounds.is_empty() => {
                 alt_grounds[(i + key as usize) % alt_grounds.len()]
             }
             _ => Swatch::Bg,
@@ -539,24 +589,64 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
             left = rng.chance(if wide { 0.15 } else { 0.45 });
         }
         plan.left = left && matches!(plan.page, Page::Stack | Page::Chips | Page::Wall);
-        // The chorus's lines keep this design when they come back.
-        if let Some(text) = film.shots[i]
-            .words
-            .first()
-            .map(|_| normalize(&film.shots[i].words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")))
-        {
-            if let Some(k) = kept.get_mut(&text) {
-                k.ground = plan.ground;
-                k.left = plan.left;
-                k.strobe = plan.strobe;
+        // The camera: how it moves over this page, and whether the page sits at an angle.
+        plan.cam = match plan.page {
+            Page::Stack | Page::Chips => {
+                rng.weighted(&[(Cam::Follow, 1.3), (Cam::Reveal, 1.0), (Cam::Wide, 0.7), (Cam::Drift, 0.9)])
             }
+            Page::Column => rng.weighted(&[(Cam::Follow, 1.2), (Cam::Drift, 1.0), (Cam::Wide, 0.5)]),
+            Page::Extrude | Page::Wall => rng.weighted(&[(Cam::Follow, 1.0), (Cam::Reveal, 0.9), (Cam::Wide, 0.6)]),
+            Page::Quiet => rng.weighted(&[(Cam::Follow, 1.0), (Cam::Drift, 1.0)]),
+            Page::Portrait => rng.weighted(&[(Cam::Drift, 1.0), (Cam::Wide, 1.0)]),
+            _ => Cam::Follow,
+        };
+        if matches!(plan.page, Page::Stack | Page::Chips | Page::Column | Page::Wall) && !soft && rng.chance(0.22) {
+            let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
+            plan.tilt = (side * rng.range(4.0, 9.0)).round() as i8;
+        }
+        if plan.page == Page::Portrait {
+            plan.picture = 1 + (portraits % pictures.max(1)) as u8;
+            portraits += 1;
+            last_portrait = shot.start;
+        }
+        // How it comes on: most pages cut, a new section often slides, zooms or wipes in,
+        // and now and then a page within one does. A flash or a heavy line is its own entrance.
+        let after_title = i > 0 && film.shots[i - 1].page.page == Page::Title;
+        let chance = if plan.flash || heavy || i == 0 || after_title {
+            0.0
+        } else if new_scene {
+            0.7
+        } else if since_trans >= 3 {
+            0.2
+        } else {
+            0.0
+        };
+        if rng.chance(chance) {
+            plan.trans = if soft {
+                rng.weighted(&[(Trans::Zoom, 1.0), (Trans::Iris, 0.8), (Trans::Wipe, 0.6)])
+            } else {
+                rng.weighted(&[
+                    (Trans::Whip, 1.2),
+                    (Trans::Zoom, 1.0),
+                    (Trans::Wipe, 1.0),
+                    (Trans::Iris, 0.6),
+                    (Trans::Blinds, 0.7),
+                ])
+            };
+            since_trans = 0;
+        } else {
+            since_trans += 1;
+        }
+        if !text.is_empty() && !matches!(plan.page, Page::Title | Page::Break | Page::Outro) {
+            kept.insert(text, plan);
         }
         film.shots[i].page = plan;
         last_page = plan.page;
+        recent.push(plan.page);
     }
 }
 
-struct Choice {
+struct Choice<'a> {
     n: usize,
     pace: f32,
     energy: f32,
@@ -564,60 +654,82 @@ struct Choice {
     soft: bool,
     dark: bool,
     wide: bool,
-    turn: usize,
     last: Page,
+    /// The pages before this one, oldest first.
+    recent: &'a [Page],
     one_big: bool,
+    /// Whether an artist's photo may take this page.
+    portrait: bool,
 }
 
-fn choose(c: Choice) -> Page {
-    if c.soft {
-        // Slow songs set big and calm: no slams, no walls of words, the odd line small.
+/// A page for a line, by what the line is like, weighed against the pages just used so a
+/// song keeps changing: the same special page never twice running, and less of what has
+/// just been seen.
+fn choose(c: Choice, rng: &mut Rng) -> Page {
+    use Page::*;
+    let photo = |w: f32| if c.portrait { w } else { 0.0 };
+    let mut options: Vec<(Page, f32)> = if c.soft {
         if c.chorus {
-            return [Page::Stack, Page::Extrude, Page::Stack, Page::Wall][c.turn % 4];
+            vec![(Stack, 2.0), (Extrude, 1.0), (Wall, 0.7), (Ring, 0.4), (Portrait, photo(1.2))]
+        } else {
+            vec![(Stack, 2.0), (Quiet, 1.2), (Column, 0.8), (Chips, 0.4), (Portrait, photo(1.0))]
         }
-        let options: &[Page] = if c.n >= 10 {
-            &[Page::Stack, Page::Quiet, Page::Stack, Page::Column]
-        } else {
-            &[Page::Stack, Page::Stack, Page::Quiet, Page::Stack, Page::Column]
-        };
-        let page = options[c.turn % options.len()];
-        return if page == c.last && page != Page::Stack { Page::Stack } else { page };
-    }
-    // A fast run: a word at a time, a column down the middle, or the line stacked whole as
-    // it comes; a verse of them takes turns, or twenty punches in a row read as one trick.
-    if c.pace > 3.4 && c.n >= 6 {
-        let options: &[Page] = if c.dark && c.wide {
-            &[Page::Column, Page::Stack, Page::Column, Page::Punch]
-        } else if c.energy > 0.55 {
-            &[Page::Punch, Page::Stack, Page::Punch, Page::Column, Page::Stack]
-        } else {
-            &[Page::Column, Page::Stack, Page::Column, Page::Punch]
-        };
-        let page = options[c.turn % options.len()];
-        return if page == c.last && page != Page::Stack { Page::Stack } else { page };
-    }
-    if c.n <= 2 && c.one_big {
-        return if c.energy > 0.45 { Page::Extrude } else { Page::Stack };
-    }
-    let options: &[Page] = if c.chorus {
-        if c.n <= 6 {
-            &[Page::Stack, Page::Wall, Page::Extrude, Page::Stack, Page::Ring]
-        } else {
-            &[Page::Stack, Page::Wall, Page::Stack, Page::Extrude]
-        }
-    } else if c.dark && c.wide {
-        &[Page::Column, Page::Stack, Page::Column, Page::Stack]
-    } else if c.n >= 9 {
-        &[Page::Stack, Page::Column, Page::Stack, Page::Stack]
+    } else if c.pace > 3.4 && c.n >= 6 {
+        // A fast run: a word at a time, a column, the line stacked whole as it comes.
+        vec![
+            (Punch, if c.energy > 0.55 { 1.6 } else { 1.0 }),
+            (Stack, 1.6),
+            (Column, 1.2),
+            (Chips, 0.9),
+            (Wall, 0.4),
+            (Portrait, photo(0.7)),
+        ]
+    } else if c.n <= 2 && c.one_big {
+        vec![
+            (Extrude, if c.energy > 0.45 { 2.0 } else { 0.8 }),
+            (Stack, 1.0),
+            (Punch, 0.8),
+            (Ring, if c.chorus { 0.8 } else { 0.3 }),
+        ]
+    } else if c.chorus {
+        vec![
+            (Stack, 1.6),
+            (Wall, 1.2),
+            (Extrude, if c.n <= 7 { 1.2 } else { 0.3 }),
+            (Ring, if c.n <= 6 { 0.9 } else { 0.0 }),
+            (Chips, 0.9),
+            (Punch, 0.6),
+            (Portrait, photo(1.0)),
+        ]
     } else {
-        &[Page::Stack, Page::Stack, Page::Column, Page::Stack, Page::Punch]
+        vec![
+            (Stack, 2.0),
+            (Chips, 1.1),
+            (Column, 1.0),
+            (Punch, if c.n >= 4 { 0.9 } else { 0.3 }),
+            (Extrude, if c.n <= 7 { 0.8 } else { 0.2 }),
+            (Wall, if c.n <= 9 { 0.6 } else { 0.0 }),
+            (Quiet, if c.energy < 0.5 { 0.6 } else { 0.15 }),
+            (Ring, if c.n <= 6 { 0.3 } else { 0.0 }),
+            (Portrait, photo(1.3)),
+        ]
     };
-    let mut page = options[c.turn % options.len()];
-    // The same special page twice running looks like a template.
-    if page == c.last && page != Page::Stack {
-        page = Page::Stack;
+    for (page, w) in options.iter_mut() {
+        if c.dark && c.wide && *page == Column {
+            *w *= 1.5;
+        }
+        let used = c.recent.iter().rev().take(4).filter(|&&r| r == *page).count() as f32;
+        if *page == c.last && *page != Stack {
+            *w = 0.0;
+        } else {
+            *w /= 1.0 + used * if *page == Stack { 0.5 } else { 1.2 };
+        }
     }
-    page
+    options.retain(|(_, w)| *w > 0.0);
+    if options.is_empty() {
+        return Stack;
+    }
+    rng.weighted(&options)
 }
 
 #[cfg(test)]

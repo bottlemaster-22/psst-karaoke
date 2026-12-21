@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use super::music::Music;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 10;
+pub const FILM_VERSION: u32 = 11;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -35,6 +35,37 @@ pub struct Film {
     /// The film's type: one face for the words that matter, one for the rest, one for asides.
     #[serde(default)]
     pub typo: Typo,
+    /// What the song is about, as far as its colour goes.
+    #[serde(default)]
+    pub mood: Mood,
+    /// More colour worlds for a song that wants several, beside `scheme`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemes: Vec<Scheme>,
+    /// Per scene, which of `schemes` it plays in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worlds: Vec<u8>,
+}
+
+/// The feeling of a song's words, which its colours keep to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Mood {
+    #[default]
+    Neutral,
+    /// Loneliness, pain, the cold: ash and steel, no candy colours.
+    Bleak,
+    /// Death, blood, violence and rage: black, bone and a deep red.
+    Grim,
+    /// Money, parties, winning: loud and gold.
+    Hype,
+    /// Lust and late nights: deep reds and magentas.
+    Sensual,
+}
+
+impl Mood {
+    /// A dark mood: no bright stages, no pastel accents.
+    pub fn dark(self) -> bool {
+        matches!(self, Mood::Bleak | Mood::Grim)
+    }
 }
 
 impl Film {
@@ -43,6 +74,15 @@ impl Film {
         self.scenes
             .partition_point(|s| s.start <= t)
             .saturating_sub(1)
+    }
+
+    /// The colours of the scene playing at `t`.
+    pub fn scheme_at(&self, t: f32) -> &Scheme {
+        if self.schemes.is_empty() || self.scenes.is_empty() {
+            return &self.scheme;
+        }
+        let world = self.worlds.get(self.scene_at(t)).copied().unwrap_or(0) as usize;
+        self.schemes.get(world).unwrap_or(&self.scheme)
     }
 }
 
@@ -615,6 +655,9 @@ pub struct Shot {
     /// How the page is set.
     #[serde(default)]
     pub page: PagePlan,
+    /// The line hits hard: it weighs more than the rest of the song.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heavy: bool,
 }
 
 impl Shot {
@@ -899,6 +942,45 @@ pub enum Page {
     Break,
     /// After the last line.
     Outro,
+    /// A line that hits hard: the stage goes black, the words come quietly and the one
+    /// that carries the line slams in huge.
+    Heavy,
+    /// A word spelled out, a letter on a tile at a time.
+    Spell,
+    /// An artist's photo beside or behind the line.
+    Portrait,
+}
+
+/// How the camera moves over a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Cam {
+    /// From word to word as they are sung.
+    #[default]
+    Follow,
+    /// The whole page in frame, a slow push.
+    Wide,
+    /// In close on the first word, pulling back as the page fills.
+    Reveal,
+    /// A steady slide across the page.
+    Drift,
+}
+
+/// How a page comes on after the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Trans {
+    /// A hard cut.
+    #[default]
+    Cut,
+    /// The camera whips off sideways and the new page swings in.
+    Whip,
+    /// Through the old page into the new.
+    Zoom,
+    /// A band of colour sweeps across.
+    Wipe,
+    /// A disc of colour closes in and opens out.
+    Iris,
+    /// Shutters close and open.
+    Blinds,
 }
 
 /// How one shot is set: chosen once per film by the art direction.
@@ -915,4 +997,16 @@ pub struct PagePlan {
     pub strobe: bool,
     /// The word the page is built on, for walls, rings and extrusions.
     pub key: u8,
+    /// How the camera moves.
+    #[serde(default)]
+    pub cam: Cam,
+    /// The page turned, in degrees.
+    #[serde(default)]
+    pub tilt: i8,
+    /// How it comes on.
+    #[serde(default)]
+    pub trans: Trans,
+    /// The picture of a portrait page, counting the cover as 0.
+    #[serde(default)]
+    pub picture: u8,
 }

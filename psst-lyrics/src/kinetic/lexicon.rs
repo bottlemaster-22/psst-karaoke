@@ -806,6 +806,151 @@ pub fn rhyme_key(word: &str) -> Option<String> {
     Some(key)
 }
 
+/// Words that weigh on a line: pain, loss, death, being alone. 1 for the heaviest, about 0.5
+/// for words that darken a line without carrying it alone.
+pub fn gravity(word: &str) -> f32 {
+    const HEAVIEST: &[&str] = &[
+        "isolation", "isolated", "alone", "lonely", "loneliness", "suicide", "suicidal", "die",
+        "dying", "died", "death", "dead", "kill", "killing", "killed", "murder", "pain", "painful",
+        "agony", "misery", "miserable", "depression", "depressed", "trauma", "traumatized",
+        "demons", "demon", "hell", "grave", "graves", "coffin", "casket", "funeral", "overdose",
+        "noose", "numb", "empty", "emptiness", "hollow", "void", "worthless", "hopeless",
+        "nobody", "abandoned", "despair", "torment", "tormented", "tortured", "suffer",
+        "suffering", "bleed", "bleeding", "scars", "wounds", "shattered", "grief", "mourn",
+        "mourning", "sorrow", "regret", "guilt", "ashamed", "shame", "hatred", "abyss",
+        "darkness", "rot", "rotting", "decay", "cancer", "poison", "poisoned", "heartbreak",
+        "heartbroken", "goodbye", "forgotten", "lifeless", "cursed", "damned", "insane",
+        "anxiety", "paranoia", "paranoid", "self-harm", "cutting", "razor", "pills", "relapse",
+        "withdrawal", "fentanyl", "heroin", "corpse", "skeleton", "tomb", "afterlife", "ghost",
+        "haunted", "hate", "end",
+    ];
+    const HEAVY: &[&str] = &[
+        "hurt", "hurts", "hurting", "sad", "sadness", "lost", "lose", "cold", "dark", "tired",
+        "afraid", "fear", "scared", "nightmare", "nightmares", "shadow", "shadows", "blood",
+        "bloody", "war", "chains", "cage", "prison", "trapped", "drown", "drowning", "fall",
+        "falling", "fade", "fading", "gone", "never", "nothing", "forget", "crying", "cry",
+        "tears", "broken", "sick", "dope", "drugs", "lean", "xans", "percs", "devil", "sin",
+        "sins", "pray", "praying", "heaven", "god", "weak", "bury", "buried", "ashes", "dust",
+        "silence", "sinking", "drowned", "strangers", "goodbyes", "leave", "left", "bottom",
+        "low", "vacant", "lonesome", "tragedy", "victim", "hollowed", "voices", "monster",
+        "monsters", "mental", "therapy", "sorry",
+    ];
+    let w = bare(word);
+    if w.len() < 2 {
+        return 0.0;
+    }
+    for form in stems(&w) {
+        if HEAVIEST.contains(&form.as_str()) {
+            return 1.0;
+        }
+        if HEAVY.contains(&form.as_str()) {
+            return 0.5;
+        }
+    }
+    0.0
+}
+
+/// Turns of phrase that weigh more than their words: "kill myself", "on my own".
+pub fn grave_phrase(words: &[String]) -> f32 {
+    const PHRASES: &[&str] = &[
+        "kill myself", "want to die", "wanna die", "end it all", "end my life", "take my life",
+        "on my own", "by myself", "no one", "nobody cares", "all alone", "can't breathe",
+        "cannot breathe", "rest in peace", "six feet", "let me go", "let go", "no way out",
+        "don't wanna live", "dont wanna live", "hate myself", "lost my mind", "losing my mind",
+        "in my head", "inside my head", "pull the trigger", "my own grave",
+    ];
+    let text = words.iter().map(|w| bare(w)).collect::<Vec<_>>().join(" ");
+    let padded = format!(" {text} ");
+    PHRASES
+        .iter()
+        .filter(|p| padded.contains(&format!(" {p} ")))
+        .count() as f32
+        * 0.9
+}
+
+/// Words of lust and late nights, for a song's colour.
+pub fn sensual(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "sex", "sexy", "naked", "nude", "body", "bodies", "lick", "licking", "thighs", "hips",
+        "booty", "ass", "freak", "freaky", "nasty", "kinky", "horny", "moan", "moaning",
+        "sheets", "strip", "stripper", "lingerie", "wet", "grind", "grinding", "seduce",
+        "seduction", "lust", "desire", "touch", "touching", "skin", "bedroom", "pussy", "dick",
+        "neck", "waist", "curves", "tongue", "bite", "panties", "thong", "fuck", "fucking",
+        "climax", "sweat", "sweaty", "hot", "hottie", "baddie", "lips", "kiss", "kissing",
+    ];
+    let w = bare(word);
+    stems(&w).iter().any(|f| WORDS.contains(&f.as_str()))
+}
+
+/// How a pictogram lives once it is on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Life {
+    /// Bobs gently and leans with the beat.
+    Bob,
+    /// Beats like a heart, on the beat.
+    Beat,
+    /// Flickers and licks upward, throwing embers.
+    Flame,
+    /// Flutters, and notes like it drift down around it.
+    Flutter,
+    /// Bursts of buzzing.
+    Buzz,
+    /// Ticks round in steps.
+    Tick,
+    /// Sparkles glint around it.
+    Glint,
+    /// Drops fall from it.
+    Drip,
+    /// Puffs rise from it.
+    Puff,
+    /// Floats up and down, fading in and out.
+    Haunt,
+    /// Kicks back on the beat with a flash.
+    Recoil,
+    /// Drives in from the side.
+    Drive,
+    /// Turns slowly.
+    Turn,
+    /// Swings from the top like a pendulum.
+    Swing,
+}
+
+/// The way pictogram `icon` moves.
+pub fn life(icon: char) -> Life {
+    match icon {
+        '💰' | '💵' | '💸' | '🤑' | '🧾' => Life::Flutter,
+        '🔥' | '🌋' | '🕯' | '🧨' => Life::Flame,
+        '♥' | '❤' | '💔' | '💘' | '💖' | '💗' | '💓' | '🫀' | '💋' => Life::Beat,
+        '📱' | '📞' | '☎' | '🔔' | '⏰' => Life::Buzz,
+        '⏳' | '⌛' | '🕰' | '⏱' | '🕛' => Life::Tick,
+        '💎' | '👑' | '⭐' | '🌟' | '✨' | '🏆' | '🥇' | '💍' | '🪙' => Life::Glint,
+        '💧' | '🌧' | '😢' | '😭' | '🩸' | '🌊' | '☔' => Life::Drip,
+        '🚬' | '💨' | '☁' | '🌫' | '🍃' | '☕' => Life::Puff,
+        '👻' | '💀' | '☠' | '🕸' | '🦇' | '🌙' | '🌕' | '🪦' | '⚰' => Life::Haunt,
+        '🔫' | '💣' | '💥' | '🗡' | '🔪' | '⚔' | '🎯' => Life::Recoil,
+        '🚗' | '🏎' | '🚓' | '🚀' | '✈' | '🚕' | '🛸' | '🏍' => Life::Drive,
+        '🌍' | '🌎' | '🌏' | '☀' | '🌀' | '💿' | '📀' | '🎰' | '🎲' | '💊' | '🌌' | '🪐' => Life::Turn,
+        '⛓' | '🔒' | '🔑' | '🗝' | '⚓' | '🥀' | '🔗' => Life::Swing,
+        _ => Life::Bob,
+    }
+}
+
+/// A smaller thing a pictogram throws off as it lives, if any: bills for money, drops for
+/// tears. `None` where the movement says enough.
+pub fn shed(icon: char) -> Option<char> {
+    match icon {
+        '💰' | '💵' | '💸' | '🤑' => Some('💸'),
+        '💧' | '😢' | '😭' | '🌧' | '☔' => Some('💧'),
+        '💔' | '♥' | '❤' | '💘' | '💖' => Some('♥'),
+        '⭐' | '🌟' | '✨' | '💎' | '👑' | '🏆' => Some('✨'),
+        '🎵' | '🎶' | '🎤' | '🎧' | '📻' => Some('🎵'),
+        '🌸' | '🌹' | '🥀' | '🌷' => Some('🌸'),
+        '🍾' | '🥂' => Some('🫧'),
+        _ => None,
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

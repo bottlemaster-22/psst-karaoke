@@ -1533,6 +1533,7 @@ mod tests {
             picture: 0,
             adlibs: Vec::new(),
             page: PagePlan::default(),
+            heavy: false,
         };
         let shots = [shot(0.0), shot(2.0), shot(5.0)];
         assert_eq!(current_shot(&shots, -1.0), 0);

@@ -57,6 +57,8 @@ pub struct WebApi {
     local_track_manager: Mutex<LocalTrackManager>,
     /// The most items loaded for one list; Settings can change it.
     paginated_limit: AtomicUsize,
+    /// Which form of the library call Spotify last took.
+    library_form: AtomicUsize,
     /// Until when Spotify asked this app to stop calling the Web API.
     cooldown: Mutex<Option<std::time::Instant>>,
     webapi_token: Mutex<Option<WebApiToken>>,
@@ -90,6 +92,7 @@ impl WebApi {
             cache: WebApiCache::new(cache_base),
             local_track_manager: Mutex::new(LocalTrackManager::new()),
             paginated_limit: AtomicUsize::new(paginated_limit),
+            library_form: AtomicUsize::new(0),
             cooldown: Mutex::new(None),
             webapi_token: Mutex::new(None),
             webapi_client_id: Mutex::new(None),
@@ -1658,18 +1661,12 @@ impl WebApi {
             .collect())
     }
 
-    // https://developer.spotify.com/documentation/web-api/reference/save-to-library/
     pub fn save_album(&self, id: &str) -> Result<(), Error> {
-        let request = &RequestBuilder::new("v1/me/library", Method::Put, None)
-            .set_body(Some(json!({"uris": [format!("spotify:album:{id}")]})));
-        self.send_empty_json(request)
+        self.change_library(true, "album", id)
     }
 
-    // https://developer.spotify.com/documentation/web-api/reference/remove-from-library/
     pub fn unsave_album(&self, id: &str) -> Result<(), Error> {
-        let request = &RequestBuilder::new("v1/me/library", Method::Delete, None)
-            .set_body(Some(json!({"uris": [format!("spotify:album:{id}")]})));
-        self.send_empty_json(request)
+        self.change_library(false, "album", id)
     }
 
     // https://developer.spotify.com/documentation/web-api/reference/get-users-saved-tracks/
@@ -1687,18 +1684,94 @@ impl WebApi {
             .collect())
     }
 
-    // https://developer.spotify.com/documentation/web-api/reference/save-to-library/
     pub fn save_track(&self, id: &str) -> Result<(), Error> {
-        // Spotify's /v1/me/tracks takes the base62 ids as a query param, not a
-        // uris body.
-        let request = &RequestBuilder::new("v1/me/tracks", Method::Put, None).query("ids", id);
-        self.send_empty_json(request)
+        self.change_library(true, "track", id)
     }
 
-    // https://developer.spotify.com/documentation/web-api/reference/remove-from-library/
     pub fn unsave_track(&self, id: &str) -> Result<(), Error> {
-        let request = &RequestBuilder::new("v1/me/tracks", Method::Delete, None).query("ids", id);
-        self.send_empty_json(request)
+        self.change_library(false, "track", id)
+    }
+
+    /// Saves (or removes) one item in the user's library. Spotify has moved these calls
+    /// around: one `/me/library` call that takes URIs, in the query or in the body, and the
+    /// older calls per kind that take ids. Each form is tried in turn, starting with the one
+    /// that last worked, and every refusal is logged with Spotify's reason.
+    fn change_library(&self, save: bool, kind: &str, id: &str) -> Result<(), Error> {
+        let uri = format!("spotify:{kind}:{id}");
+        let old = match kind {
+            "track" => Some("v1/me/tracks"),
+            "album" => Some("v1/me/albums"),
+            _ => None,
+        };
+        let forms: [(&str, Option<serde_json::Value>, Option<(&str, &str)>); 4] = [
+            ("v1/me/library", None, Some(("uris", uri.as_str()))),
+            ("v1/me/library", Some(json!({ "uris": [uri] })), None),
+            (old.unwrap_or(""), None, Some(("ids", id))),
+            (old.unwrap_or(""), Some(json!({ "ids": [id] })), None),
+        ];
+        let first = self.library_form.load(Ordering::Relaxed).min(forms.len() - 1);
+        let mut last = Error::WebApiStatus(400);
+        for k in (0..forms.len()).map(|k| (first + k) % forms.len()) {
+            let (path, body, query) = &forms[k];
+            if path.is_empty() {
+                continue;
+            }
+            match self.library_call(save, path, body.clone(), *query) {
+                Ok(()) => {
+                    self.library_form.store(k, Ordering::Relaxed);
+                    return Ok(());
+                }
+                // Signed out, or asked to wait: another form won't help.
+                Err(err) if matches!(err.status(), Some(401 | 429)) => return Err(err),
+                Err(err) => last = err,
+            }
+        }
+        log::warn!("Spotify would not {} {uri}: {last}", if save { "save" } else { "remove" });
+        Err(last)
+    }
+
+    fn library_call(
+        &self,
+        save: bool,
+        path: &str,
+        body: Option<serde_json::Value>,
+        query: Option<(&str, &str)>,
+    ) -> Result<(), Error> {
+        let until = *self.cooldown.lock();
+        if until.is_some_and(|t| t > std::time::Instant::now()) {
+            return Err(Error::WebApiStatus(429));
+        }
+        let mut url = format!("https://api.spotify.com/{path}");
+        if let Some((key, value)) = query {
+            url.push_str(&format!("?{key}={value}"));
+        }
+        let auth = format!("Bearer {}", self.access_token()?);
+        let body = body.unwrap_or_else(|| json!({}));
+        let response = if save {
+            self.agent.put(&url).header("Authorization", &auth).send_json(&body)
+        } else {
+            self.agent
+                .delete(&url)
+                .header("Authorization", &auth)
+                .force_send_body()
+                .send_json(&body)
+        };
+        let mut response = response.map_err(|err| Error::WebApiError(err.to_string()))?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        let how = if query.is_some() { "query" } else { "body" };
+        log::info!(
+            "library {} {path} ({how}) answered {status}: {}",
+            if save { "PUT" } else { "DELETE" },
+            text.chars().take(200).collect::<String>()
+        );
+        Err(match refusal(&text) {
+            Some(reason) => Error::Refused(status, reason),
+            None => Error::WebApiStatus(status),
+        })
     }
 }
 
@@ -1987,17 +2060,11 @@ impl WebApi {
     }
 
     pub fn follow_playlist(&self, id: &str) -> Result<(), Error> {
-        let request = &RequestBuilder::new("v1/me/library", Method::Put, None)
-            .set_body(Some(json!({"uris": [format!("spotify:playlist:{id}")]})));
-        self.send_empty_json(request)?;
-        Ok(())
+        self.change_library(true, "playlist", id)
     }
 
     pub fn unfollow_playlist(&self, id: &str) -> Result<(), Error> {
-        let request = &RequestBuilder::new("v1/me/library", Method::Delete, None)
-            .set_body(Some(json!({"uris": [format!("spotify:playlist:{id}")]})));
-        self.send_empty_json(request)?;
-        Ok(())
+        self.change_library(false, "playlist", id)
     }
 
     // https://developer.spotify.com/documentation/web-api/reference/get-playlist

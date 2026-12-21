@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::kinetic::art::{inks, Inks};
+use crate::kinetic::lexicon::{self, Life};
 
 /// What a word or label is coloured with, worked out against the page's stage each frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,6 +19,8 @@ pub(super) enum Tint {
     Ground,
     /// For copies and shapes: stands out from the stage, need not be read.
     Deco,
+    /// A colour of its own, sRGB: a colour a word names.
+    Rgb([f32; 3]),
 }
 
 /// How a word comes on.
@@ -37,6 +40,10 @@ pub(super) enum Entrance {
     Snap,
     /// Pops on from nothing with a twist and an overshoot, like a sticker slapped down.
     Sticker,
+    /// Lands like a blow: from bigger, fast, the page shaking with it.
+    Impact,
+    /// Falls into place from above and bounces once.
+    Drop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +55,8 @@ pub(super) enum Style {
     Chip(Tint, f32),
     /// In a message bubble of `Tint`.
     Bubble(Tint, f32),
+    /// Torn into colour copies either side as it lands, which close in and throb on the beat.
+    Split,
 }
 
 /// A word, or a piece of one, where it lands.
@@ -106,6 +115,27 @@ pub(super) enum Deco {
         rot: f32,
         from: f32,
         mono: bool,
+    },
+    /// Empty tiles waiting for the letters of a word spelled out.
+    Slots {
+        boxes: Vec<[f32; 4]>,
+        from: f32,
+        until: f32,
+    },
+    /// A picture of the artist: a print sliding in beside the words, or the whole stage
+    /// behind them, toned so the words read.
+    Picture {
+        layer: u8,
+        aspect: f32,
+        center: [f32; 2],
+        size: [f32; 2],
+        rot: f32,
+        /// Which way it slides in from: -1 left, 1 right.
+        slide: f32,
+        /// The whole stage rather than a print.
+        full: bool,
+        /// In two tones rather than its own colours.
+        duo: bool,
     },
 }
 
@@ -310,7 +340,9 @@ impl Composer {
             options.intensity.clamp(0.25, 1.5)
         };
 
-        // The stage: the page's own colour, or the strobe's for the word being sung.
+        // The stage: the page's own colour, or the strobe's for the word being sung, from the
+        // scheme of the part of the song it is in.
+        let scheme = film.scheme_at(shot.start + 0.01);
         let mut ground = plan.ground;
         if plan.strobe {
             let sung = shot.words.iter().filter(|w| w.at <= t).count();
@@ -319,15 +351,29 @@ impl Composer {
                     Swatch::ALL
                         .iter()
                         .copied()
-                        .filter(|&s| s != plan.ground && readable_ground(&film.scheme, s)),
+                        .filter(|&s| s != plan.ground && readable_ground(scheme, s)),
                 )
                 .collect();
             ground = cycle[sung.saturating_sub(1) % cycle.len()];
         }
-        let inks = inks(&film.scheme, ground);
+        let mut inks = inks(scheme, ground);
+        let heavy = plan.page == Page::Heavy;
+        if heavy {
+            inks = heavy_inks(scheme, &inks);
+        }
+        // When the heavy word of a heavy line lands.
+        let impact = if heavy {
+            self.laid
+                .as_ref()
+                .and_then(|l| l.items.iter().find(|i| i.enter == Entrance::Impact))
+                .map(|i| i.from)
+        } else {
+            None
+        };
 
         // The light: a haze of the accent behind the words where the camera looks, swelling a
-        // little on each bar's first beat. It hides the flatness of a plain stage.
+        // little on each bar's first beat. It hides the flatness of a plain stage. A dark song
+        // gets a cold, dim light rather than a glow of its accent.
         let dark = luma(inks.ground) < 0.4;
         {
             let big = w.max(h);
@@ -338,8 +384,14 @@ impl Composer {
                 [0.0, 0.0]
             };
             let swell = if heard { music.bar_pulse(mt) * 0.35 * motion } else { 0.0 };
-            let (tint, a) = if dark {
-                (mix(inks.ground, inks.pop, 0.5), 0.5)
+            let (tint, a) = if heavy {
+                // Barely lit until the heavy word lands, then a pool of its colour.
+                let lit = impact.map_or(0.0, |at| clamp01((t - at) / 0.5));
+                (mix(inks.ground, inks.pop, 0.22), 0.25 + 0.35 * lit)
+            } else if dark && film.mood.dark() {
+                (mix(inks.ground, inks.ink, 0.1), 0.4)
+            } else if dark {
+                (mix(inks.ground, inks.pop, 0.35), 0.45)
             } else {
                 (mix(inks.ground, [1.0; 3], 0.75), 0.55)
             };
@@ -362,6 +414,7 @@ impl Composer {
             drift: match (motion > 0.0, plan.page) {
                 (false, _) => if options.grain { 12.0 } else { 0.0 },
                 (_, Page::Wall | Page::Ring | Page::Break) => 30.0,
+                _ if plan.cam == Cam::Reveal => 30.0,
                 _ => 20.0,
             },
         };
@@ -370,13 +423,19 @@ impl Composer {
         }
         if let Some(laid) = self.laid.take() {
             self.draw_decos(film, &laid.decos, t, local, &inks, motion);
-            self.draw_items(film, &shot, &laid.items, text, t, &inks, motion, &mut pace);
+            self.draw_items(film, &shot, &laid.items, text, t, music, mt, &inks, motion, &mut pace);
             self.laid = Some(laid);
         }
 
         // The camera: framed on what has been sung so far, with a slow push over the page, a
         // kick on the beat and a jolt on a hit.
-        let framed = self.laid.as_ref().and_then(|l| follow(&l.items, &shot, t, w, h));
+        // Or the whole page held wide, in close on the first word pulling back as the page
+        // fills, or a steady slide across it.
+        let framed = match plan.cam {
+            Cam::Follow => self.laid.as_ref().and_then(|l| follow(&l.items, &shot, t, w, h)),
+            Cam::Reveal => self.laid.as_ref().and_then(|l| reveal(&l.items, &shot, t, w, h)),
+            Cam::Wide | Cam::Drift => None,
+        };
         let mut cam = STILL;
         if motion > 0.0 {
             let p = ease_in_out_sine(clamp01(local / len.max(0.5)));
@@ -384,11 +443,31 @@ impl Composer {
             let calm = match plan.page {
                 Page::Quiet | Page::Bubbles | Page::Outro => 0.5,
                 Page::Column => 0.7,
+                Page::Heavy => 0.6,
                 _ => 1.0,
             };
             let k = motion * calm;
-            cam.zoom = 1.0 + 0.04 * p * k;
+            // A heavy line pushes in slowly and steadily the whole time it is up.
+            let push = match plan.page {
+                Page::Heavy => 0.09 * clamp01(local / len.max(0.5)) * motion,
+                _ if plan.cam == Cam::Wide => 0.06 * p * k,
+                _ => 0.04 * p * k,
+            };
+            cam.zoom = 1.0 + push;
             cam.rot = (p - 0.5) * 0.012 * side * k;
+            if plan.cam == Cam::Drift {
+                let along = clamp01(local / len.max(0.5)) - 0.5;
+                let up = if rand(shot.seed, 8) > 0.5 { 1.0 } else { -1.0 };
+                cam.zoom *= 1.12;
+                cam.offset[0] -= along * w * 0.08 * side * motion;
+                cam.offset[1] -= along * h * 0.035 * up * motion;
+            }
+            if let Some(at) = impact.filter(|&at| (0.0..0.45).contains(&(t - at))) {
+                let a = w.min(h) * 0.014 * (1.0 - (t - at) / 0.45).powi(2) * motion;
+                cam.offset[0] += (t * 91.0).sin() * a;
+                cam.offset[1] += (t * 73.0).cos() * a;
+                pace.fast_until = pace.fast_until.max(at + 0.45);
+            }
             if heard {
                 // Lyric videos hold still between cuts: the camera moves on the bar's first
                 // beat and on the song's hits, not on every beat.
@@ -439,7 +518,70 @@ impl Composer {
                 pace.fast_until = pace.fast_until.max(settle);
             }
         }
+        // A transition: the last moments of a page leading into one that comes on with one, or
+        // the first moments of that page.
+        let next = film.shots.get(index + 1);
+        let cover = if motion <= 0.0 {
+            None
+        } else if plan.trans != Trans::Cut && local < TRANS_IN {
+            pace.fast_until = pace.fast_until.max(shot.start + TRANS_IN);
+            Some((plan.trans, 0.5 + 0.5 * local / TRANS_IN, inks.pop, shot.seed))
+        } else if let Some(n) = next.filter(|n| n.page.trans != Trans::Cut) {
+            let left = n.start - t;
+            pace.next = pace.next.min(n.start - TRANS_OUT);
+            if (0.0..TRANS_OUT).contains(&left) {
+                pace.fast_until = pace.fast_until.max(n.start);
+                let theirs = inks_of(film, n);
+                Some((n.page.trans, 0.5 - 0.5 * left / TRANS_OUT, theirs.pop, n.seed))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((kind, q, _, seed)) = cover {
+            let dir = if seed % 2 == 0 { 1.0 } else { -1.0 };
+            match kind {
+                Trans::Whip => {
+                    let off = if q < 0.5 {
+                        -(q * 2.0).powi(2)
+                    } else {
+                        1.0 - ease_out_expo((q - 0.5) * 2.0)
+                    };
+                    cam.offset[0] += off * w * 0.9 * dir;
+                    cam.rot += off * 0.05 * dir;
+                }
+                Trans::Zoom => {
+                    cam.zoom *= if q < 0.5 {
+                        1.0 + 2.2 * (q * 2.0).powi(2)
+                    } else {
+                        0.5 + 0.5 * ease_out_cubic((q - 0.5) * 2.0)
+                    };
+                }
+                _ => {}
+            }
+        }
         transform(&mut self.instances[content..], cam, [w * 0.5, h * 0.5]);
+        if let Some((kind, q, color, seed)) = cover {
+            self.cover(kind, q, color, seed, &inks, film, next, w, h);
+        }
+        // A heavy line is framed like a film: bars close in top and bottom.
+        if heavy && motion > 0.0 {
+            let e = ease_out_cubic(clamp01(local / 0.5));
+            let bar = h * 0.1 * e;
+            let black = with_alpha(mix(inks.ground, [0.0; 3], 0.75), 1.0);
+            self.rect([0.0, 0.0, w, bar], black);
+            self.rect([0.0, h - bar, w, bar], black);
+            if e < 1.0 {
+                pace.fast_until = pace.fast_until.max(shot.start + 0.5);
+            }
+        }
+        // The heavy word hits with a flash of its colour.
+        if let Some(at) = impact.filter(|&at| !options.no_flashes && (0.0..0.14).contains(&(t - at))) {
+            let a = 0.32 * (1.0 - (t - at) / 0.14).powi(2);
+            self.rect([0.0, 0.0, w, h], with_alpha(inks.pop, a));
+            pace.fast_until = pace.fast_until.max(at + 0.14);
+        }
 
         // A flash on the cut.
         if plan.flash && !options.no_flashes && local < FLASH {
@@ -545,12 +687,33 @@ impl Composer {
             }
             Page::Chips => self.rows_page(film, shot, &sung, text, w, h, 0.8, true, &mut laid)?,
             Page::Stack => self.rows_plain(film, shot, &sung, text, w, h, 0.82, &mut laid)?,
+            Page::Heavy => self.heavy(film, shot, &sung, text, w, h, &mut laid)?,
+            Page::Spell => self.spell_page(film, shot, &sung, text, w, h, &mut laid)?,
+            Page::Portrait => self.portrait(film, shot, &sung, text, w, h, &mut laid)?,
         }
-        self.asides(film, shot, text, w, h, &mut laid)?;
+        // A heavy line stands alone: no voices behind it.
+        if plan.page != Page::Heavy {
+            self.asides(film, shot, text, w, h, &mut laid)?;
+        }
         // A picture that could not be drawn because the atlas is being rebuilt is tried
         // again with the rest of the page next frame.
         if self.place_icon(shot, text, w, h, &mut laid).is_none() && self.locked {
             return None;
+        }
+        self.jersey(film, shot, text, w, h, &mut laid);
+        // A page set at an angle turns as one about the middle of the stage.
+        if plan.tilt != 0 {
+            let a = plan.tilt as f32 * std::f32::consts::PI / 180.0;
+            let c = [w * 0.5, h * 0.5];
+            for item in &mut laid.items {
+                item.pos = turn(item.pos, c, a);
+                item.rot += a;
+                if let Some(p) = item.plate {
+                    let half = [(p[2] - p[0]) * 0.5, (p[3] - p[1]) * 0.5];
+                    let m = turn([(p[0] + p[2]) * 0.5, (p[1] + p[3]) * 0.5], c, a);
+                    item.plate = Some([m[0] - half[0], m[1] - half[1], m[0] + half[0], m[1] + half[1]]);
+                }
+            }
         }
         Some(laid)
     }
@@ -561,7 +724,15 @@ impl Composer {
         let icon = shot.icon?;
         let room = matches!(
             shot.page.page,
-            Page::Stack | Page::Chips | Page::Column | Page::Punch | Page::Quiet | Page::Bubbles | Page::Extrude | Page::Wall
+            Page::Stack
+                | Page::Chips
+                | Page::Column
+                | Page::Punch
+                | Page::Quiet
+                | Page::Bubbles
+                | Page::Extrude
+                | Page::Wall
+                | Page::Portrait
         );
         if !room {
             return Some(());
@@ -809,6 +980,8 @@ impl Composer {
                     Entrance::Slam
                 } else if energetic {
                     Entrance::Smear
+                } else if (shot.seed >> 11).is_multiple_of(3) {
+                    Entrance::Drop
                 } else {
                     Entrance::Rise
                 };
@@ -940,7 +1113,13 @@ impl Composer {
             let mut x = (w - big_w * s) * 0.5;
             for (&i, shape) in row.big.iter().zip(&big) {
                 let word = &words[i];
-                let enter = if word.emphasis || word.spelled > 0 { Entrance::Slam } else { Entrance::Snap };
+                let enter = if word.emphasis || word.spelled > 0 {
+                    Entrance::Slam
+                } else if (shot.seed >> 13).is_multiple_of(2) {
+                    Entrance::Drop
+                } else {
+                    Entrance::Snap
+                };
                 let tint = if word.emphasis { Tint::Pop } else { Tint::Ink };
                 let mut item = self.item(shape.clone(), [shape.ink[0], m.baseline], [x, baseline], s, tint, word, i, enter, face);
                 item.until = until;
@@ -1370,6 +1549,320 @@ impl Composer {
     }
 
     /// Asides and ad-libs: small, tilted, in the flair face, stacked in a free corner.
+    /// The line the song turns on. The stage goes dark and still; the words leading up to it
+    /// come up small, one at a time; the heavy word lands huge, torn into its colours for a
+    /// moment; what follows trails small beneath it.
+    #[allow(clippy::too_many_arguments)]
+    fn heavy(
+        &mut self,
+        film: &Film,
+        shot: &Shot,
+        order: &[usize],
+        text: &mut TextEngine,
+        w: f32,
+        h: f32,
+        laid: &mut Laid,
+    ) -> Option<()> {
+        let words = &shot.words;
+        if order.is_empty() {
+            return Some(());
+        }
+        let key = shot.page.key as usize;
+        let key = if order.contains(&key) {
+            key
+        } else {
+            *order.iter().max_by_key(|&&i| words[i].text.chars().count())?
+        };
+        let u = w.min(h);
+        let portrait = h > w * 1.1;
+        let face = film.typo.big;
+        let m = self.metrics(text, face);
+        let shape = self.shape(text, face, &words[key].text)?;
+        let s = (w * 0.84 / shape.width().max(1.0)).min(h * if portrait { 0.2 } else { 0.3 } / m.cap.max(1.0));
+        let cap = m.cap * s;
+        let baseline = h * 0.56 + cap * 0.5;
+        let x = (w - shape.width() * s) * 0.5;
+        let mut item = self.item(shape.clone(), [shape.ink[0], m.baseline], [x, baseline], s, Tint::Pop, &words[key], key, Entrance::Impact, face);
+        item.style = Style::Split;
+        item.room = w * 0.96 - x;
+        laid.items.push(item);
+        // The words either side, small and spaced out, in the plain face.
+        let small = film.typo.small;
+        let sm = self.metrics(text, small);
+        let small_cap = (u * 0.036).max(cap * 0.14);
+        let ss = small_cap / sm.cap.max(1.0);
+        let space = sm.space * 1.7;
+        let lead: Vec<usize> = order.iter().copied().filter(|&i| i < key).collect();
+        let tail: Vec<usize> = order.iter().copied().filter(|&i| i > key).collect();
+        for (ids, above) in [(&lead, true), (&tail, false)] {
+            if ids.is_empty() {
+                continue;
+            }
+            let shapes: Vec<Arc<Shape>> = ids
+                .iter()
+                .map(|&i| self.shape(text, small, &words[i].text.to_uppercase()))
+                .collect::<Option<_>>()?;
+            // In lines no wider than most of the stage.
+            let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
+            let mut run = 0.0;
+            for (j, sh) in shapes.iter().enumerate() {
+                let width = (sh.width() + space) * ss;
+                if run + width > w * 0.78 && lines.last().is_some_and(|l| !l.is_empty()) {
+                    lines.push(Vec::new());
+                    run = 0.0;
+                }
+                if let Some(line) = lines.last_mut() {
+                    line.push(j);
+                }
+                run += width;
+            }
+            let n = lines.len() as f32;
+            let pitch = small_cap * 1.9;
+            for (r, line) in lines.iter().enumerate() {
+                let total = line.iter().map(|&j| (shapes[j].width() + space) * ss).sum::<f32>() - space * ss;
+                let y = if above {
+                    baseline - cap - small_cap * 1.5 - (n - 1.0 - r as f32) * pitch
+                } else {
+                    baseline + small_cap * 2.7 + r as f32 * pitch
+                };
+                let mut x = (w - total) * 0.5;
+                for &j in line {
+                    let i = ids[j];
+                    let sh = &shapes[j];
+                    let tint = if above { Tint::Ink } else { Tint::Pop2 };
+                    let mut it = self.item(sh.clone(), [sh.ink[0], sm.baseline], [x, y], ss, tint, &words[i], i, Entrance::Fade, small);
+                    it.alpha = 0.92;
+                    laid.items.push(it);
+                    x += (sh.width() + space) * ss;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// A word spelled out: a tile for each letter, stamped down as it is sung, the rest of the
+    /// line small above. A word that names a colour comes on tiles of that colour.
+    #[allow(clippy::too_many_arguments)]
+    fn spell_page(
+        &mut self,
+        film: &Film,
+        shot: &Shot,
+        order: &[usize],
+        text: &mut TextEngine,
+        w: f32,
+        h: f32,
+        laid: &mut Laid,
+    ) -> Option<()> {
+        let words = &shot.words;
+        let mut groups: Vec<u8> = order.iter().map(|&i| words[i].spelled).filter(|&g| g > 0).collect();
+        groups.dedup();
+        if groups.is_empty() {
+            return self.punch(film, shot, order, text, w, h, laid);
+        }
+        let u = w.min(h);
+        let face = film.typo.big;
+        let m = self.metrics(text, face);
+        // Each spelled word in turn, held until the next one starts: a chant stamps it again.
+        let starts: Vec<f32> = groups
+            .iter()
+            .map(|&g| {
+                order
+                    .iter()
+                    .filter(|&&i| words[i].spelled == g)
+                    .map(|&i| words[i].at)
+                    .fold(f32::MAX, f32::min)
+            })
+            .collect();
+        let y = h * 0.57;
+        let mut top = y;
+        for (k, &g) in groups.iter().enumerate() {
+            let letters: Vec<usize> = order.iter().copied().filter(|&i| words[i].spelled == g).collect();
+            let n = letters.len().max(1);
+            let gap = u * 0.024;
+            let cell = ((w * 0.84 - gap * (n - 1) as f32) / n as f32).min(h * 0.3);
+            let total = cell * n as f32 + gap * (n - 1) as f32;
+            top = top.min(y - cell * 0.5);
+            let spelled: String = letters.iter().map(|&i| words[i].text.to_uppercase()).collect();
+            let (tile, letter) = match crate::kinetic::lexicon::tint(&spelled) {
+                Some(c) => (Tint::Rgb(c), Tint::Rgb(if luma(c) > 0.45 { [0.07; 3] } else { [0.97; 3] })),
+                None => (Tint::Pop, Tint::Ground),
+            };
+            let from = if k == 0 { shot.start } else { starts[k] };
+            let until = starts.get(k + 1).copied().unwrap_or(f32::MAX);
+            let boxes: Vec<[f32; 4]> = (0..n)
+                .map(|j| {
+                    let cx = w * 0.5 - total * 0.5 + cell * 0.5 + (cell + gap) * j as f32;
+                    [cx - cell * 0.5, y - cell * 0.5, cx + cell * 0.5, y + cell * 0.5]
+                })
+                .collect();
+            laid.decos.push(Deco::Slots {
+                boxes: boxes.clone(),
+                from,
+                until,
+            });
+            for (j, &i) in letters.iter().enumerate() {
+                let word = &words[i];
+                let shape = self.shape(text, face, &word.text.to_uppercase())?;
+                let b = boxes[j];
+                let c = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+                let s = (cell * 0.58 / m.cap.max(1.0)).min(cell * 0.7 / shape.width().max(1.0));
+                let mut it = self.item(shape.clone(), shape.center(), c, s, letter, word, i, Entrance::Slam, face);
+                it.until = until;
+                it.rot = (rand(shot.seed, 30 + j as u32) - 0.5) * 0.12;
+                it.plate = Some(b);
+                it.style = Style::Chip(tile, 0.0);
+                laid.items.push(it);
+            }
+            // GREY carries a 59, like the number on a jersey.
+            if matches!(spelled.as_str(), "GREY" | "GRAY") {
+                if let Some(&last) = letters.last() {
+                    let b = boxes[n - 1];
+                    self.tag59(film, text, [b[2] - cell * 0.04, b[1] + cell * 0.04], cell * 0.26, words[last].at + 0.12, until, laid);
+                }
+            }
+        }
+        // The rest of the line, small, over the tiles.
+        let caption: Vec<usize> = order.iter().copied().filter(|&i| words[i].spelled == 0).collect();
+        if !caption.is_empty() {
+            let small = film.typo.small;
+            let sm = self.metrics(text, small);
+            let shapes: Vec<Arc<Shape>> = caption
+                .iter()
+                .map(|&i| self.shape(text, small, &words[i].text.to_uppercase()))
+                .collect::<Option<_>>()?;
+            let mut ss = u * 0.042 / sm.cap.max(1.0);
+            let total = shapes.iter().map(|sh| (sh.width() + sm.space) * ss).sum::<f32>() - sm.space * ss;
+            if total > w * 0.88 {
+                ss *= w * 0.88 / total;
+            }
+            let total = shapes.iter().map(|sh| (sh.width() + sm.space) * ss).sum::<f32>() - sm.space * ss;
+            let mut x = (w - total) * 0.5;
+            let baseline = top - u * 0.06;
+            for (&i, sh) in caption.iter().zip(&shapes) {
+                laid.items.push(self.item(sh.clone(), [sh.ink[0], sm.baseline], [x, baseline], ss, Tint::Ink, &words[i], i, Entrance::Pop, small));
+                x += (sh.width() + sm.space) * ss;
+            }
+        }
+        Some(())
+    }
+
+    /// A 59 on a label of the accent, stuck on at `at` a little turned, `size` high.
+    #[allow(clippy::too_many_arguments)]
+    fn tag59(&mut self, film: &Film, text: &mut TextEngine, at: [f32; 2], size: f32, from: f32, until: f32, laid: &mut Laid) {
+        let label = film.typo.small;
+        let lm = self.metrics(text, label);
+        let Some(tag) = self.shape(text, label, "59") else { return };
+        let ts = size / lm.cap.max(1.0);
+        let pad = size * 0.32;
+        let half = [tag.width() * ts * 0.5 + pad, lm.cap * ts * 0.5 + pad];
+        laid.items.push(Item {
+            anchor: tag.center(),
+            pos: at,
+            s: ts,
+            rot: 0.12,
+            tint: Tint::Ground,
+            alpha: 1.0,
+            from,
+            until,
+            enter: Entrance::Sticker,
+            word: None,
+            style: Style::Chip(Tint::Pop, pad),
+            face: label,
+            room: 0.0,
+            plate: Some([at[0] - half[0], at[1] - half[1], at[0] + half[0], at[1] + half[1]]),
+            shape: tag,
+        });
+    }
+
+    /// A $uicideboy$ line that says grey gets its 59 too, stuck on the word's corner.
+    fn jersey(&mut self, film: &Film, shot: &Shot, text: &mut TextEngine, w: f32, h: f32, laid: &mut Laid) {
+        if shot.page.page == Page::Spell || !film.artist.to_lowercase().contains("uicideboy") {
+            return;
+        }
+        let grey = |t: &str| {
+            let core: String = t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+            core == "grey" || core == "gray"
+        };
+        let Some(host) = laid
+            .items
+            .iter()
+            .find(|i| i.word.is_some_and(|k| shot.words.get(k).is_some_and(|w| grey(&w.text))))
+            .cloned()
+        else {
+            return;
+        };
+        let b = landed_box(&host, shot);
+        let size = ((b[3] - b[1]) * 0.28).clamp(w.min(h) * 0.022, w.min(h) * 0.06);
+        let at = [(b[2] - size * 0.2).min(w * 0.95), (b[1] - size * 0.1).max(h * 0.05)];
+        self.tag59(film, text, at, size, host.from + 0.15, host.until, laid);
+    }
+
+    /// A picture of the artist with the line: a print beside the words, or the whole stage
+    /// behind them in the scheme's tones.
+    #[allow(clippy::too_many_arguments)]
+    fn portrait(
+        &mut self,
+        film: &Film,
+        shot: &Shot,
+        order: &[usize],
+        text: &mut TextEngine,
+        w: f32,
+        h: f32,
+        laid: &mut Laid,
+    ) -> Option<()> {
+        let layer = if (shot.page.picture as usize) <= film.pictures.len() { shot.page.picture } else { 0 };
+        let aspect = match layer {
+            0 => 1.0,
+            k => film.pictures.get(k as usize - 1).map_or(1.0, |p| p.aspect.clamp(0.3, 3.0)),
+        };
+        let tall = h > w * 1.1;
+        let full = rand(shot.seed, 91) < 0.35;
+        let start = laid.items.len();
+        if full {
+            laid.decos.push(Deco::Picture {
+                layer,
+                aspect,
+                center: [w * 0.5, h * 0.5],
+                size: [w, h],
+                rot: 0.0,
+                slide: 0.0,
+                full: true,
+                duo: true,
+            });
+            return self.rows_page(film, shot, order, text, w, h, 0.8, false, laid);
+        }
+        let side = if rand(shot.seed, 92) < 0.5 { -1.0 } else { 1.0 };
+        let duo = film.mood.dark() || rand(shot.seed, 93) < 0.3;
+        let (center, size, words) = if tall {
+            let ph = h * 0.4;
+            let pw = (ph * aspect.clamp(0.75, 1.25)).min(w * 0.8);
+            ([w * 0.5, h * 0.06 + ph * 0.5], [pw, ph], [w * 0.07, h * 0.53, w * 0.93, h * 0.93])
+        } else {
+            let ph = h * 0.7;
+            let pw = (ph * aspect.clamp(0.68, 1.0)).min(w * 0.42);
+            let cx = if side < 0.0 { w * 0.07 + pw * 0.5 } else { w * 0.93 - pw * 0.5 };
+            let words = if side < 0.0 {
+                [cx + pw * 0.5 + w * 0.05, h * 0.14, w * 0.95, h * 0.86]
+            } else {
+                [w * 0.05, h * 0.14, cx - pw * 0.5 - w * 0.05, h * 0.86]
+            };
+            ([cx, h * 0.5], [pw, ph], words)
+        };
+        laid.decos.push(Deco::Picture {
+            layer,
+            aspect,
+            center,
+            size,
+            rot: side * -0.035,
+            slide: side,
+            full: false,
+            duo,
+        });
+        self.rows_page(film, shot, order, text, w, h, 0.82, false, laid)?;
+        fit(&mut laid.items[start..], shot, words);
+        Some(())
+    }
+
     fn asides(&mut self, film: &Film, shot: &Shot, text: &mut TextEngine, w: f32, h: f32, laid: &mut Laid) -> Option<()> {
         let mut phrases: Vec<Vec<&Word>> = Vec::new();
         let asides = shot.words.iter().filter(|w| w.aside).chain(shot.adlibs.iter());
@@ -1548,6 +2041,80 @@ impl Composer {
     }
 
     /// Draws the decorations of a page.
+    /// What lies over a transition at `q`: 0 as the old page starts to go, 0.5 at the cut, 1
+    /// when the new page is clear. `color` is the new page's accent; the camera's part of it
+    /// is made before.
+    #[allow(clippy::too_many_arguments)]
+    fn cover(
+        &mut self,
+        kind: Trans,
+        q: f32,
+        color: [f32; 3],
+        seed: u32,
+        inks: &Inks,
+        film: &Film,
+        next: Option<&Shot>,
+        w: f32,
+        h: f32,
+    ) {
+        // 0 at either end, 1 at the cut.
+        let peak = 1.0 - (q - 0.5).abs() * 2.0;
+        match kind {
+            Trans::Cut => {}
+            Trans::Whip => {
+                // Streaks across, strongest at the cut.
+                let a = peak.powf(0.7) * 0.4;
+                let streak = mix(inks.ink, color, 0.5);
+                for i in 0..9u32 {
+                    let y = rand(seed, 200 + i) * h;
+                    let thick = h * (0.004 + 0.018 * rand(seed, 210 + i));
+                    let long = w * (0.3 + 0.8 * rand(seed, 220 + i));
+                    self.box_at([rand(seed, 230 + i) * w, y], [long, thick], 0.0, with_alpha(streak, a), thick * 0.5);
+                }
+            }
+            Trans::Zoom => {
+                // The old page rushes away into the new page's stage, which the new page then
+                // comes out of.
+                let ground = if q < 0.5 {
+                    next.map_or(inks.ground, |n| inks_of(film, n).ground)
+                } else {
+                    inks.ground
+                };
+                self.rect([0.0, 0.0, w, h], with_alpha(ground, peak.powi(2)));
+            }
+            Trans::Wipe => {
+                let x = -w + ease_in_out_cubic(q) * 3.0 * w;
+                let tilt = if seed.is_multiple_of(2) { 0.14 } else { -0.14 };
+                self.box_at([x - w * 0.82, h * 0.5], [w * 0.22, h * 1.6], tilt, with_alpha(inks.pop2, 1.0), 0.0);
+                self.box_at([x, h * 0.5], [w * 1.35, h * 1.6], tilt, with_alpha(color, 1.0), 0.0);
+            }
+            Trans::Iris => {
+                let open = if q < 0.5 {
+                    let x = 1.0 - q * 2.0;
+                    x * x * (3.0 - 2.0 * x)
+                } else {
+                    ease_out_cubic((q - 0.5) * 2.0)
+                };
+                let reach = (w * w + h * h).sqrt() * 0.55;
+                let mut iris = Instance::new(Paint::Iris, [w * 0.5, h * 0.5], [w, h]);
+                iris.color = with_alpha(color, 1.0);
+                iris.params = [reach * open, 1.0, 0.0, 0.0];
+                self.instances.push(iris);
+            }
+            Trans::Blinds => {
+                let n = 8;
+                let band = h / n as f32;
+                let shade = mix(color, [0.0; 3], 0.3);
+                for b in 0..n {
+                    let lag = b as f32 / n as f32 * 0.3;
+                    let f = clamp01(peak * 1.3 - lag);
+                    let top = if q < 0.5 { band * b as f32 } else { band * (b as f32 + 1.0) - band * f };
+                    self.rect([0.0, top, w, band * f + 1.0], with_alpha(if b % 2 == 0 { color } else { shade }, 1.0));
+                }
+            }
+        }
+    }
+
     fn draw_decos(&mut self, film: &Film, decos: &[Deco], t: f32, local: f32, inks: &Inks, motion: f32) {
         for deco in decos {
             match deco {
@@ -1627,6 +2194,64 @@ impl Composer {
                     q.fx = [0.0, 0.0, 0.0, 0.0];
                     self.instances.push(q);
                 }
+                Deco::Slots { boxes, from, until } => {
+                    if t < *from || t >= *until {
+                        continue;
+                    }
+                    let a = clamp01((t - from) / 0.2) * 0.2;
+                    for b in boxes {
+                        let size = [b[2] - b[0], b[3] - b[1]];
+                        let edge = (size[0] * 0.02).max(1.5);
+                        self.frame_at([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5], size, 0.0, with_alpha(inks.ink, a), edge, 0.0);
+                    }
+                }
+                Deco::Picture {
+                    layer,
+                    aspect,
+                    center,
+                    size,
+                    rot,
+                    slide,
+                    full,
+                    duo,
+                } => {
+                    let m = motion.min(1.0);
+                    let e = ease_out_cubic(clamp01(local / 0.5));
+                    let a = clamp01(local / 0.2);
+                    let at = [center[0] + slide * (1.0 - e) * size[0] * 0.5 * m, center[1]];
+                    let rot = rot * (1.0 + (1.0 - e) * 2.0 * m);
+                    // A slow push on the face inside the frame.
+                    let zoom = 1.0 + 0.1 * clamp01(local / 10.0) * m + if *full { 0.06 } else { 0.0 };
+                    let uv = super::draw::cover_uv(*aspect, size[0] / size[1].max(1.0), zoom, [0.0, -0.35]);
+                    let texels = (uv[2] - uv[0]) * crate::cover::PHOTO_SIDE as f32;
+                    let lod = (texels / size[0].max(1.0)).log2().max(0.0);
+                    if !*full {
+                        let border = size[0].min(size[1]) * 0.03;
+                        let outer = [size[0] + border * 2.0, size[1] + border * 2.0];
+                        self.box_at([at[0] + border * 1.2, at[1] + border * 1.6], outer, rot, with_alpha([0.0; 3], 0.35 * a), 0.0);
+                        self.box_at(at, outer, rot, with_alpha(inks.ink, a), 0.0);
+                    }
+                    let (lo, hi, amount) = if *full {
+                        // Toned down so the words read over it.
+                        if luma(inks.ground) < 0.4 {
+                            (mix(inks.ground, [0.0; 3], 0.5), mix(inks.ground, inks.pop, 0.32), 1.0)
+                        } else {
+                            (mix(inks.ground, inks.ink, 0.3), inks.ground, 1.0)
+                        }
+                    } else if *duo {
+                        (mix(inks.ground, [0.0; 3], 0.6), mix(inks.ink, inks.pop, 0.25), 1.0)
+                    } else {
+                        ([0.0; 3], [1.0; 3], 0.0)
+                    };
+                    let mut q = Instance::new(Paint::Image, at, *size);
+                    q.xform[0] = rot;
+                    q.uv = uv;
+                    q.color = with_alpha(lo, 1.0);
+                    q.color2 = with_alpha(hi, a);
+                    q.params = [amount, 0.0, 0.0, lod];
+                    q.fx = [*layer as f32, 0.0, 0.0, 0.0];
+                    self.instances.push(q);
+                }
             }
         }
         let _ = (film, t);
@@ -1641,11 +2266,16 @@ impl Composer {
         items: &[Item],
         text: &mut TextEngine,
         t: f32,
+        music: &Music,
+        mt: f32,
         inks: &Inks,
         motion: f32,
         pace: &mut Pace,
     ) {
         let dark = luma(inks.ground) < 0.4;
+        // Which way words streak in on this page, and whether they rise or drop into place.
+        let streak = [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [-1.0, 0.0], [0.0, 1.0]][(shot.seed >> 4) as usize % 5];
+        let drop = (shot.seed >> 9).is_multiple_of(3);
         let glow = film.typo.glow || dark;
         // On a dark stage the words that matter light the air round them.
         if dark {
@@ -1696,13 +2326,33 @@ impl Composer {
                 }
                 Entrance::Rise => {
                     let e = ease_out_cubic(age / 0.2);
-                    let lift = item.shape.height() * item.s * 0.35;
+                    let lift = item.shape.height() * item.s * if drop { -0.35 } else { 0.35 };
                     (clamp01(age / 0.08), 1.0, 0.0, lift * (1.0 - e), 0.0)
                 }
                 Entrance::Smear => {
                     let e = ease_out_expo(age / 0.24);
-                    let run = self.stage[0] * 0.08;
-                    (clamp01(age / 0.05), 1.0, -run * (1.0 - e), 0.0, 14.0 * (1.0 - e))
+                    let run = [self.stage[0] * 0.08, self.stage[1] * 0.1];
+                    (
+                        clamp01(age / 0.05),
+                        1.0,
+                        run[0] * streak[0] * (1.0 - e),
+                        run[1] * streak[1] * (1.0 - e),
+                        14.0 * (1.0 - e),
+                    )
+                }
+                Entrance::Impact => {
+                    if age < 0.3 {
+                        pace.fast_until = pace.fast_until.max(item.from + 0.3);
+                    }
+                    let e = ease_out_expo(age / 0.22);
+                    (clamp01(age / 0.03), 1.0 + 0.45 * (1.0 - e), 0.0, 0.0, 6.0 * (1.0 - e))
+                }
+                Entrance::Drop => {
+                    if age < 0.34 {
+                        pace.fast_until = pace.fast_until.max(item.from + 0.34);
+                    }
+                    let fall = item.shape.height() * item.s * 0.45;
+                    (clamp01(age / 0.1), 1.0, 0.0, -fall * (1.0 - ease_out_bounce(age / 0.34)), 0.0)
                 }
                 Entrance::Fade => {
                     let e = ease_out_cubic(age / 0.35);
@@ -1791,8 +2441,134 @@ impl Composer {
                     pace.fast_until = pace.fast_until.max(t + 0.05);
                 }
             }
-            let xf = Xf::new([origin[0] + shake[0], origin[1] + shake[1]], s, item.rot + twist, 0.0);
+            // A tile knocks a ring out round itself as it lands.
+            if let (Some(p), Style::Chip(tint, _), Entrance::Slam) = (item.plate, item.style, enter) {
+                if age < 0.3 {
+                    let k = age / 0.3;
+                    let side = (p[2] - p[0]).max(p[3] - p[1]);
+                    let c = [(p[0] + p[2]) * 0.5, (p[1] + p[3]) * 0.5];
+                    let stroke = (side * 0.03 * (1.0 - k)).max(1.0);
+                    self.ring(c, side * (0.6 + 0.4 * k), stroke, with_alpha(tint_rgb(tint, inks), (1.0 - k) * 0.8 * alpha));
+                    pace.fast_until = pace.fast_until.max(item.from + 0.3);
+                }
+            }
+            let mut rot = item.rot + twist;
+            let mut origin = [origin[0] + shake[0], origin[1] + shake[1]];
+            let mut s = s;
+            let mut alpha_k = 1.0;
+            // A picture is alive once it has landed: it moves the way the thing it shows does.
+            if item.face == Face::Emoji && motion > 0.0 && age > STICK * 0.7 {
+                if let Some(icon) = shot.icon {
+                    let since = age - STICK * 0.7;
+                    let size = item.shape.height() * item.s;
+                    let (d, r, k, a) = alive(lexicon::life(icon), since, size, music.pulse(mt), motion);
+                    origin = [origin[0] + d[0], origin[1] + d[1]];
+                    rot += r;
+                    s *= k;
+                    alpha_k = a;
+                    let mid = [
+                        origin[0] + (shape.center()[0] - anchor[0]) * s,
+                        origin[1] + (shape.center()[1] - anchor[1]) * s,
+                    ];
+                    self.shed(text, icon, mid, size, since, shot.seed, alpha, inks);
+                    pace.drift = pace.drift.max(30.0);
+                }
+            }
+            // A heavy word lands torn into two colours either side, which close in on it and
+            // then only part a little on the beat.
+            if item.style == Style::Split && motion > 0.0 {
+                let cap = item.shape.height() * item.s;
+                let land = (1.0 - clamp01(age / 0.7)).powi(2);
+                let beat = music.pulse(mt) * 0.35;
+                let d = cap * (0.08 * land + 0.025 * beat) * motion;
+                if land > 0.0 {
+                    pace.fast_until = pace.fast_until.max(item.from + 0.7);
+                }
+                if d > 0.5 {
+                    let warm = mix([1.0, 0.16, 0.24], inks.pop, 0.25);
+                    let cold = mix([0.16, 0.86, 1.0], inks.pop, 0.25);
+                    let a = alpha * (0.5 * land + 0.3 * beat).min(0.7);
+                    for (dx, color) in [(-d, warm), (d, cold)] {
+                        let xf = Xf::new([origin[0] + dx, origin[1] - dx * 0.25], s, rot, 0.0);
+                        self.put(&shape, anchor, &xf, Ink::new(color, a));
+                    }
+                }
+            }
+            let ink = if alpha_k < 1.0 { Ink::new(color, alpha * alpha_k) } else { ink };
+            let xf = Xf::new(origin, s, rot, 0.0);
             self.put(&shape, anchor, &xf, ink);
+        }
+    }
+
+    /// What a living picture throws off for a moment after it lands: bills, drops, sparks,
+    /// notes, petals or bubbles, a handful, then no more. Embers and smoke are soft lights.
+    #[allow(clippy::too_many_arguments)]
+    fn shed(&mut self, text: &mut TextEngine, icon: char, at: [f32; 2], size: f32, since: f32, seed: u32, alpha: f32, inks: &Inks) {
+        const BURST: f32 = 2.4;
+        if since > BURST + 1.2 {
+            return;
+        }
+        let life = lexicon::life(icon);
+        let piece = lexicon::shed(icon);
+        let shape = piece.and_then(|p| self.icon(text, p));
+        for i in 0..6u32 {
+            let born = 0.08 + i as f32 * (BURST / 6.0) + rand(seed, 300 + i) * 0.2;
+            let age = since - born;
+            let span = 1.1;
+            if !(0.0..span).contains(&age) {
+                continue;
+            }
+            let k = age / span;
+            let fade = alpha * (1.0 - k).min(k * 6.0).min(1.0);
+            let side = if rand(seed, 310 + i) > 0.5 { 1.0 } else { -1.0 };
+            let spread = rand(seed, 320 + i);
+            match (life, &shape) {
+                (Life::Flame, _) => {
+                    // Embers rising and fading.
+                    let p = [at[0] + side * spread * size * 0.4 + (age * 9.0 + i as f32).sin() * size * 0.06, at[1] - size * 0.3 - age * size * 1.3];
+                    self.blob(p, size * 0.07 * (1.0 - k * 0.5), with_alpha(mix(inks.pop, [1.0, 0.75, 0.3], 0.6), fade), 1.6);
+                }
+                (Life::Puff, _) => {
+                    // Smoke curling up and spreading.
+                    let p = [at[0] + side * size * 0.2 + (age * 2.0).sin() * size * 0.15, at[1] - size * 0.4 - age * size * 0.7];
+                    self.blob(p, size * (0.15 + 0.35 * k), with_alpha(mix(inks.ink, inks.ground, 0.4), fade * 0.35), 1.2);
+                }
+                (Life::Drive, _) => {
+                    // Speed lines behind it.
+                    let y = at[1] + (spread - 0.5) * size * 0.8;
+                    let len = size * (0.6 + spread);
+                    self.box_at([at[0] - size * 0.7 - age * size * 2.0, y], [len, (size * 0.03).max(1.5)], 0.0, with_alpha(inks.ink, fade * 0.6), 0.0);
+                }
+                (_, Some(sh)) => {
+                    let p = piece.unwrap_or('✨');
+                    let (pos, scale, turn) = match p {
+                        // Bills flutter up and out, then fall, rocking.
+                        '💸' => (
+                            [at[0] + side * (0.3 + spread) * size * age * 1.2, at[1] - size * 1.5 * age + size * 1.8 * age * age],
+                            0.42,
+                            (age * 5.0 + i as f32).sin() * 0.5,
+                        ),
+                        // Drops run down from under it, faster and faster.
+                        '💧' => ([at[0] + (spread - 0.5) * size * 0.5, at[1] + size * 0.45 + size * 2.4 * age * age], 0.3, 0.0),
+                        // Sparks wink in and out about it.
+                        '✨' => {
+                            let a = rand(seed, 330 + i) * std::f32::consts::TAU;
+                            let r = size * (0.55 + 0.3 * spread);
+                            ([at[0] + a.cos() * r, at[1] + a.sin() * r], 0.35 * (k * std::f32::consts::PI).sin(), 0.0)
+                        }
+                        // Petals drift down, turning.
+                        '🌸' => ([at[0] + side * spread * size * 0.8 + (age * 3.0).sin() * size * 0.15, at[1] + size * 0.3 + age * size * 0.8], 0.3, age * 2.0 * side),
+                        // Hearts, notes and bubbles float up, swaying.
+                        _ => ([at[0] + side * spread * size * 0.5 + (age * 4.0 + i as f32).sin() * size * 0.12, at[1] - size * 0.4 - age * size * 1.1], 0.32 + 0.1 * k, (age * 3.0).sin() * 0.2),
+                    };
+                    let s = size * scale / sh.width().max(sh.height()).max(1.0);
+                    if s > 0.0 {
+                        let xf = Xf::new(pos, s, turn, 0.0);
+                        self.put(sh, sh.center(), &xf, Ink::new(inks.pop, fade));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -1827,6 +2603,10 @@ fn tunnel_words(title: &str) -> String {
     }
     kept.join(" ").to_uppercase()
 }
+
+/// How long a transition takes after the cut, and before it.
+const TRANS_IN: f32 = 0.26;
+const TRANS_OUT: f32 = 0.16;
 
 /// How long the camera takes to settle on a new framing, in seconds.
 const FRAME_EASE: f32 = 0.6;
@@ -1900,7 +2680,7 @@ fn closest(page: Page) -> f32 {
         Page::Wall => 1.35,
         Page::Quiet | Page::Bubbles => 1.6,
         Page::Punch => 2.0,
-        Page::Ring | Page::Title | Page::Outro | Page::Break => 1.0,
+        Page::Ring | Page::Title | Page::Outro | Page::Break | Page::Heavy | Page::Spell | Page::Portrait => 1.0,
     }
 }
 
@@ -1985,6 +2765,147 @@ fn follow(items: &[Item], shot: &Shot, t: f32, w: f32, h: f32) -> Option<(Framin
     Some((from.lerp(to, k), since + ease * quick))
 }
 
+/// How a living picture moves `since` seconds after it landed: an offset, a turn, a scale and
+/// how much of it shows. `size` is its height on screen; `beat` the beat's pulse.
+fn alive(life: Life, since: f32, size: f32, beat: f32, motion: f32) -> ([f32; 2], f32, f32, f32) {
+    let k = clamp01(since / 0.3) * motion.min(1.0);
+    let a = since;
+    let mut d = [0.0, 0.0];
+    let mut r = 0.0;
+    let mut s = 1.0;
+    let mut show = 1.0;
+    match life {
+        Life::Bob => {
+            d[1] = (a * 2.6).sin() * size * 0.05;
+            r = (a * 1.9).sin() * 0.06;
+        }
+        Life::Beat => {
+            // A heartbeat: two quick pulses, then a rest, and the song's beat on top.
+            let p = a % 0.9;
+            let thump = (-(p / 0.07)).exp() + 0.6 * (-((p - 0.2).max(0.0) / 0.07)).exp() * f32::from(p > 0.2);
+            s = 1.0 + 0.1 * thump + 0.08 * beat;
+        }
+        Life::Flame => {
+            s = 1.0 + 0.05 * (a * 17.0).sin() * (a * 5.3).sin();
+            r = (a * 11.0).sin() * 0.05;
+            d[1] = (a * 13.0).sin() * size * 0.01;
+        }
+        Life::Flutter => {
+            r = (a * 3.4).sin() * 0.14;
+            d[0] = (a * 1.7).sin() * size * 0.06;
+            d[1] = (a * 3.4).cos().abs() * -size * 0.04;
+        }
+        Life::Buzz => {
+            if a % 1.2 < 0.45 {
+                d[0] = (a * 95.0).sin() * size * 0.03;
+                r = (a * 70.0).sin() * 0.05;
+            }
+        }
+        Life::Tick => {
+            r = if (a as u32).is_multiple_of(2) { 0.09 } else { -0.09 };
+        }
+        Life::Glint => {
+            s = 1.0 + 0.04 * (a * 3.0).sin();
+            r = (a * 1.3).sin() * 0.04;
+        }
+        Life::Drip => {
+            d[1] = (a * 2.0).sin() * size * 0.02;
+        }
+        Life::Puff => {
+            d[1] = (a * 1.5).sin() * size * 0.03;
+            r = (a * 1.1).sin() * 0.05;
+        }
+        Life::Haunt => {
+            d = [(a * 1.1).sin() * size * 0.05, (a * 1.8).sin() * size * 0.08];
+            show = 0.75 + 0.25 * (a * 2.5).sin().abs();
+        }
+        Life::Recoil => {
+            d[0] = -beat * size * 0.12;
+            r = -beat * 0.12;
+        }
+        Life::Drive => {
+            d = [(a * 23.0).sin() * size * 0.012, (a * 31.0).sin() * size * 0.014];
+        }
+        Life::Turn => {
+            r = a * 0.7;
+        }
+        Life::Swing => {
+            r = (a * 2.4).sin() * 0.22;
+            d[0] = (a * 2.4).sin() * size * 0.05;
+        }
+    }
+    ([d[0] * k, d[1] * k], r * k, 1.0 + (s - 1.0) * k, 1.0 + (show - 1.0) * k)
+}
+
+/// The camera in close on the first words of a page, pulling back to take in the whole page
+/// over the time its words take to come on.
+fn reveal(items: &[Item], shot: &Shot, t: f32, w: f32, h: f32) -> Option<(Framing, f32)> {
+    let sung = items.iter().filter(|i| i.word.is_some() && i.alpha > 0.0);
+    let (first, last) = sung.fold((f32::MAX, f32::MIN), |(a, b), i| (a.min(i.from), b.max(i.from)));
+    if first > last {
+        return None;
+    }
+    let near = frame_at(items, shot, first, w, h, 1.9)?;
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for item in items.iter().filter(|i| i.alpha > 0.0 && i.until > last) {
+        let r = landed_box(item, shot);
+        b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+    }
+    if b[0] > b[2] {
+        return None;
+    }
+    let far = Framing {
+        focus: [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5],
+        zoom: (w * 0.88 / (b[2] - b[0]).max(1.0)).min(h * 0.74 / (b[3] - b[1]).max(1.0)).clamp(0.6, 1.0),
+    };
+    let k = ease_in_out_sine(clamp01((t - first) / (last - first + 0.6).max(1.2)));
+    Some((near.lerp(far, k), f32::MIN))
+}
+
+/// The inks of a heavy line: the stage near black whatever the scheme, bone white words, and
+/// the scheme's strongest colour lifted until it reads on the dark.
+fn heavy_inks(scheme: &Scheme, inks: &Inks) -> Inks {
+    let colours = Swatch::ALL.map(|s| scheme.get(s));
+    let darkest = colours.iter().copied().min_by(|a, b| luma(*a).total_cmp(&luma(*b))).unwrap_or([0.0; 3]);
+    let ground = mix(darkest, [0.0; 3], 0.65);
+    let ink = [0.94, 0.92, 0.88];
+    let colourful = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+    let mut pop = colours
+        .iter()
+        .copied()
+        .max_by(|a, b| colourful(*a).total_cmp(&colourful(*b)))
+        .unwrap_or(inks.pop);
+    if colourful(pop) < 0.12 {
+        pop = ink;
+    }
+    // The heavy word is huge: it reads at less contrast than small words need, and a red
+    // lifted any further turns pink.
+    for _ in 0..8 {
+        if crate::kinetic::art::contrast(pop, ground) >= 3.0 {
+            break;
+        }
+        pop = mix(pop, [1.0; 3], 0.15);
+    }
+    Inks {
+        ground,
+        ink,
+        pop,
+        pop2: mix(ink, ground, 0.38),
+        deco: mix(pop, ground, 0.35),
+    }
+}
+
+/// The inks a shot comes on with.
+fn inks_of(film: &Film, shot: &Shot) -> Inks {
+    let scheme = film.scheme_at(shot.start + 0.01);
+    let i = inks(scheme, shot.page.ground);
+    if shot.page.page == Page::Heavy {
+        heavy_inks(scheme, &i)
+    } else {
+        i
+    }
+}
+
 /// Whether `swatch` can be a stage: some other colour of the scheme reads on it.
 fn readable_ground(scheme: &Scheme, swatch: Swatch) -> bool {
     let g = scheme.get(swatch);
@@ -2000,6 +2921,53 @@ fn tint_rgb(tint: Tint, inks: &Inks) -> [f32; 3] {
         Tint::Pop2 => inks.pop2,
         Tint::Ground => inks.ground,
         Tint::Deco => inks.deco,
+        Tint::Rgb(c) => c,
+    }
+}
+
+/// `p` turned by `a` radians about `c`.
+fn turn(p: [f32; 2], c: [f32; 2], a: f32) -> [f32; 2] {
+    let (sin, cos) = a.sin_cos();
+    let d = [p[0] - c[0], p[1] - c[1]];
+    [c[0] + d[0] * cos - d[1] * sin, c[1] + d[0] * sin + d[1] * cos]
+}
+
+/// Moves and scales `items` so that, as landed, they sit in the middle of `target`, never
+/// bigger than they were laid out: x0, y0, x1, y1.
+fn fit(items: &mut [Item], shot: &Shot, target: [f32; 4]) {
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for item in items.iter() {
+        let r = landed_box(item, shot);
+        b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+    }
+    if b[0] > b[2] {
+        return;
+    }
+    let f = ((target[2] - target[0]) / (b[2] - b[0]).max(1.0))
+        .min((target[3] - target[1]) / (b[3] - b[1]).max(1.0))
+        .min(1.0);
+    let from = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+    let to = [(target[0] + target[2]) * 0.5, (target[1] + target[3]) * 0.5];
+    let map = |p: [f32; 2]| [to[0] + (p[0] - from[0]) * f, to[1] + (p[1] - from[1]) * f];
+    for item in items {
+        item.pos = map(item.pos);
+        item.s *= f;
+        item.room = (item.room * f).min((target[2] - item.pos[0]).max(0.0));
+        if let Some(p) = item.plate {
+            let a = map([p[0], p[1]]);
+            let z = map([p[2], p[3]]);
+            item.plate = Some([a[0], a[1], z[0], z[1]]);
+        }
+        match item.style {
+            Style::Chip(t, pad) => item.style = Style::Chip(t, pad * f),
+            Style::Extrude { copies, step } => {
+                item.style = Style::Extrude {
+                    copies,
+                    step: [step[0] * f, step[1] * f],
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -2049,6 +3017,7 @@ mod tests {
             picture: 0,
             adlibs: Vec::new(),
             page: PagePlan::default(),
+            heavy: false,
         };
         let items = vec![item(100.0, 1.0), item(1180.0, 2.0)];
         // One small word: as close as a poster page goes, looking right at it.
