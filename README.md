@@ -26,6 +26,8 @@ Press **Lyrics** in the player bar, or Ctrl+L (⌘L on macOS). There are two vie
 - The words are solid letters in a 3D scene: a city street, a stage, a tunnel, the sky, a wall of posters and more, picked to fit the song and lit in the colours of its cover.
 - The camera follows what is being sung, and cuts and hits land on beats heard in the song itself.
   Parts without singing are cut like a music video.
+- Every kind of music has its own places, lettering, colours and things in the scene, and about 3,500 artists are known by name, with their cities, labels and records.
+  Indie pop and drum and bass look nothing alike.
 - Songs have to be processed once, which happens on your computer.
   Use the button on a song, album, playlist or your Liked Songs, or turn on *Process songs as they play* in Settings → Dynamic Lyrics.
 - *Intensity*, *Reduce motion* and *No flashes* are in the same place.
