@@ -196,7 +196,8 @@ impl App {
             window,
         };
         app.apply_accent();
-        app.lyrics.warm_up(&app.jobs);
+        // The start belongs to the window.
+        app.lyrics.warm_up(&app.jobs, Duration::from_millis(1500));
         #[cfg(feature = "demo")]
         if crate::demo::active() {
             app.signed_in = true;
@@ -333,6 +334,7 @@ impl App {
             self.player.anchor(),
             self.player.is_playing(),
         );
+        self.listener.follow_live(self.lyrics.view.is_some());
         if let Some(song) = &self.listen_song {
             let (generation, music) = self.listener.live(&song.key);
             if generation != self.live_generation {
@@ -399,7 +401,7 @@ impl App {
         timer: Option<&psst_lyrics::GpuTimer>,
     ) -> bool {
         self.lyrics
-            .record(&self.gpu, encoder, canvas, &self.player, timer)
+            .record(encoder, canvas, &self.player, timer)
     }
 
     pub fn exiting(&mut self, window: &Window) {

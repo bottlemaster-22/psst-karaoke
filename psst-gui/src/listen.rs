@@ -50,6 +50,8 @@ struct State {
     settle_until: Instant,
     /// Songs are taped for [`voice`](crate::voice) to time.
     keep_tape: bool,
+    /// Someone looks at the lyrics: the beat is worked out while the song plays.
+    follow: bool,
     stop: bool,
 }
 
@@ -104,6 +106,7 @@ impl Listener {
             since: now,
             settle_until: now,
             keep_tape: false,
+            follow: false,
             stop: false,
         }));
         let live = Arc::new(Mutex::new(LiveSlot {
@@ -179,6 +182,14 @@ impl Listener {
     /// Songs heard through since the last call.
     pub fn take_heard(&self) -> Vec<HeardSong> {
         self.heard.try_iter().collect()
+    }
+
+    /// Whether to work out the beat heard so far every second, for [`live`](Self::live).
+    pub fn follow_live(&self, follow: bool) {
+        let mut state = self.state.lock();
+        if state.follow != follow {
+            state.follow = follow;
+        }
     }
 
     /// Whether songs are taped for their words to be timed, from the next song on.
@@ -394,9 +405,9 @@ mod capture {
                     tape.push(at, &samples, CHANNELS, RATE);
                 }
             }
-            // The beat so far, once a second while playing.
+            // The beat so far, once a second while playing with the lyrics open.
             if let Some(h) = now_hearing.as_mut() {
-                if snapshot.playing && Instant::now() >= h.next_live {
+                if snapshot.playing && snapshot.follow && Instant::now() >= h.next_live {
                     h.next_live = Instant::now() + Duration::from_secs(1);
                     let now = snapshot.position_at(Instant::now()) as f32;
                     if let Some((music, period)) = h.ear.heard().live(now, h.period) {

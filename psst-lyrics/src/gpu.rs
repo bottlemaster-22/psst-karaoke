@@ -2,11 +2,9 @@
 //! dozen shapes, then records two passes: the backdrop at a fraction of the window size, and the
 //! window itself. Glyphs and textures are uploaded only when they change.
 
-use std::borrow::Cow;
-
 use bytemuck::{Pod, Zeroable};
 
-use crate::{cover::Cover, text::Atlas, upload::Uploads};
+use crate::{cover::Cover, shaders, text::Atlas, upload::Uploads};
 
 /// Line slots in the uniform array; the first [`UI_SLOTS`] hold labels.
 pub const MAX_LINES: usize = 512;
@@ -305,12 +303,7 @@ impl Renderer {
         );
 
         let common = include_str!("shaders/common.wgsl");
-        let module = |label: &str, source: &str| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(Cow::Owned(format!("{common}\n{source}"))),
-            })
-        };
+        let module = |label: &str, source: &str| shaders::module(&device, label, format!("{common}\n{source}"));
         let backdrop_module = module("lyrics backdrop", include_str!("shaders/backdrop.wgsl"));
         let composite_module = module("lyrics composite", include_str!("shaders/composite.wgsl"));
         let shape_module = module("lyrics shapes", include_str!("shaders/shape.wgsl"));

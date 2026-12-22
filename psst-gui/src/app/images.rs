@@ -4,6 +4,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
+use image::DynamicImage;
 
 use super::jobs::Jobs;
 use crate::{theme::Look, webapi::WebApi};
@@ -27,16 +28,22 @@ pub const THUMB: usize = 24;
 pub struct Images {
     slots: HashMap<String, Slot>,
     impressions: HashMap<String, Arc<Impression>>,
+    /// Bytes the pictures take up on the graphics card.
+    held: usize,
     frame: u64,
 }
 
-const KEEP: usize = 480;
+/// Bytes of pictures kept on the graphics card. A game wants the rest of it.
+const ROOM: usize = 96 << 20;
+/// The most pixels a picture has either way.
+pub const WIDEST: u32 = 2048;
 
 impl Images {
     pub fn new() -> Self {
         Self {
             slots: HashMap::new(),
             impressions: HashMap::new(),
+            held: 0,
             frame: 0,
         }
     }
@@ -80,10 +87,14 @@ impl Images {
                     app.images.impressions.insert(url.to_string(), impression);
                 }
                 let slot = match image {
-                    Some(image) => Slot::Ready {
-                        texture: app.ctx.load_texture(&key, image, TextureOptions::LINEAR),
-                        used: app.images.frame,
-                    },
+                    Some(image) => {
+                        let texture = app.ctx.load_texture(&key, image, TextureOptions::LINEAR);
+                        app.images.held += texture.byte_size();
+                        Slot::Ready {
+                            texture,
+                            used: app.images.frame,
+                        }
+                    }
                     None => Slot::Failed,
                 };
                 app.images.slots.insert(key, slot);
@@ -102,27 +113,31 @@ impl Images {
         self.impressions.get(url).cloned()
     }
 
-    /// Called once per interface frame: forgets the least recently used textures.
+    /// Called once per interface frame: forgets the pictures not shown for longest when they
+    /// take up too much room.
     pub fn end_frame(&mut self) {
         self.frame += 1;
-        if self.slots.len() <= KEEP {
+        if self.held <= ROOM {
             return;
         }
-        let mut ready: Vec<(u64, String)> = self
+        // Never one that was on screen a moment ago.
+        let mut idle: Vec<(u64, usize, String)> = self
             .slots
             .iter()
             .filter_map(|(key, slot)| match slot {
-                Slot::Ready { used, .. } => Some((*used, key.clone())),
+                Slot::Ready { used, texture } if self.frame - used > 120 => {
+                    Some((*used, texture.byte_size(), key.clone()))
+                }
                 _ => None,
             })
             .collect();
-        ready.sort();
-        let excess = self.slots.len() - KEEP;
-        for (used, key) in ready.into_iter().take(excess) {
-            // Never drop what was on screen a moment ago.
-            if self.frame.saturating_sub(used) > 120 {
-                self.slots.remove(&key);
+        idle.sort();
+        for (_, bytes, key) in idle {
+            if self.held <= ROOM {
+                break;
             }
+            self.slots.remove(&key);
+            self.held -= bytes;
         }
     }
 }
@@ -167,8 +182,8 @@ fn impression_of(image: &ColorImage) -> Impression {
 pub fn decode(bytes: &[u8], size: u32) -> Option<ColorImage> {
     let image = image::load_from_memory(bytes).ok()?;
     let (w, h) = (image.width(), image.height());
-    let image = if w > size || h > size {
-        let scale = size as f32 / w.min(h) as f32;
+    let scale = (size as f32 / w.min(h) as f32).min(WIDEST as f32 / w.max(h) as f32);
+    let image = if scale < 1.0 {
         let (nw, nh) = (
             ((w as f32 * scale).round() as u32).max(1),
             ((h as f32 * scale).round() as u32).max(1),
@@ -177,10 +192,9 @@ pub fn decode(bytes: &[u8], size: u32) -> Option<ColorImage> {
     } else {
         image
     };
-    let rgba = image.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    Some(ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        rgba.as_raw(),
-    ))
+    let resolution = [image.width() as usize, image.height() as usize];
+    Some(match image {
+        DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(resolution, rgb.as_raw()),
+        other => ColorImage::from_rgba_unmultiplied(resolution, other.to_rgba8().as_raw()),
+    })
 }

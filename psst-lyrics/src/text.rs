@@ -1,7 +1,10 @@
 //! Text shaping (cosmic-text) and the glyph atlas. Glyphs are rasterized once per size into
 //! distance-field tiles; after that, text costs the CPU nothing per frame.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use cosmic_text::{
     fontdb, Attrs, Buffer, CacheKey, Command, Family, FontSystem, Metrics, Shaping, SwashCache,
@@ -183,10 +186,12 @@ impl TextEngine {
     pub fn with_fonts(extra: &[&'static [u8]]) -> Self {
         let mut db = fontdb::Database::new();
         for font in FONTS.iter().chain(extra) {
-            db.load_font_data(font.to_vec());
+            db.load_font_source(fontdb::Source::Binary(Arc::new(*font)));
         }
         // Other scripts (CJK, Arabic, emoji...) come from the system.
-        db.load_system_fonts();
+        for face in system_fonts().faces() {
+            db.push_face_info(face.clone());
+        }
         let locale = sys_locale_or_default();
         Self {
             fonts: FontSystem::new_with_locale_and_db(locale, db),
@@ -417,6 +422,17 @@ impl TextEngine {
             color,
         })
     }
+}
+
+/// The faces installed on this computer. Looking through their files takes a while, so it is
+/// done once for all text engines.
+fn system_fonts() -> &'static fontdb::Database {
+    static FACES: OnceLock<fontdb::Database> = OnceLock::new();
+    FACES.get_or_init(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        db
+    })
 }
 
 fn sys_locale_or_default() -> String {

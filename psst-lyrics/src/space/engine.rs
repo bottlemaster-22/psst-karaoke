@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
 use super::mesh::{Mesh, Vertex};
-use crate::{cover::Photo, upload::Uploads};
+use crate::{cover::Photo, shaders, upload::Uploads};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -559,14 +559,8 @@ pub struct Frame<'a> {
 impl Engine {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let srgb_output = format.remove_srgb_suffix() != format;
-        let space = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lyrics stage"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/space.wgsl").into()),
-        });
-        let film = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lyrics film"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/post.wgsl").into()),
-        });
+        let space = shaders::module(&device, "lyrics stage", include_str!("../shaders/space.wgsl"));
+        let film = shaders::module(&device, "lyrics film", include_str!("../shaders/post.wgsl"));
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let uniform = |binding, dynamic, size| wgpu::BindGroupLayoutEntry {
             binding,
@@ -723,92 +717,95 @@ impl Engine {
             })
         };
         use wgpu::CompareFunction as Test;
-        let pipes = |samples: u32, mirror: bool| Pipes {
-            sky: make(Make {
-                vs: "vs_full",
-                fs: "fs_sky",
-                layout: &body_layout,
-                bodies: false,
-                samples,
-                blend: None,
-                writes: wgpu::ColorWrites::ALL,
-                depth: Some((false, Test::GreaterEqual)),
-                cull: None,
-            }),
-            solid: make(Make {
-                vs: "vs_body",
-                fs: "fs_solid",
-                layout: &body_layout,
-                bodies: true,
-                samples,
-                blend: None,
-                writes: wgpu::ColorWrites::ALL,
-                depth: Some((true, Test::Greater)),
-                cull: (!mirror).then_some(wgpu::Face::Back),
-            }),
-            floor: make(Make {
-                vs: "vs_floor",
-                fs: "fs_floor",
-                layout: &floor_layout,
-                bodies: false,
-                samples,
-                blend: None,
-                writes: wgpu::ColorWrites::ALL,
-                depth: Some((true, Test::Greater)),
-                cull: None,
-            }),
-            clear: make(Make {
-                vs: "vs_body",
-                fs: "fs_clear",
-                layout: &body_layout,
-                bodies: true,
-                samples,
-                blend: Some(if mirror { over_mirror } else { over }),
-                // The distance written by what lies behind stays.
-                writes: if mirror { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::COLOR },
-                depth: Some((false, Test::Greater)),
-                cull: None,
-            }),
-            dust: make(Make {
-                vs: "vs_dust",
-                fs: "fs_dust",
-                layout: &body_layout,
-                bodies: false,
-                samples,
-                blend: Some(over),
-                writes: wgpu::ColorWrites::COLOR,
-                depth: Some((false, Test::Greater)),
-                cull: None,
-            }),
-        };
-        let fine = pipes(4, false);
-        let coarse = pipes(1, true);
-        let shadow_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("stage shadows"),
-            layout: Some(&dark_layout),
-            vertex: wgpu::VertexState {
-                module: &space,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(Test::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.2,
-                    clamp: 0.0,
+        // The longest to compile first.
+        let sorts = |samples: u32, mirror: bool| {
+            [
+                Make {
+                    vs: "vs_body",
+                    fs: "fs_solid",
+                    layout: &body_layout,
+                    bodies: true,
+                    samples,
+                    blend: None,
+                    writes: wgpu::ColorWrites::ALL,
+                    depth: Some((true, Test::Greater)),
+                    cull: (!mirror).then_some(wgpu::Face::Back),
                 },
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
+                Make {
+                    vs: "vs_floor",
+                    fs: "fs_floor",
+                    layout: &floor_layout,
+                    bodies: false,
+                    samples,
+                    blend: None,
+                    writes: wgpu::ColorWrites::ALL,
+                    depth: Some((true, Test::Greater)),
+                    cull: None,
+                },
+                Make {
+                    vs: "vs_body",
+                    fs: "fs_clear",
+                    layout: &body_layout,
+                    bodies: true,
+                    samples,
+                    blend: Some(if mirror { over_mirror } else { over }),
+                    // The distance written by what lies behind stays.
+                    writes: if mirror { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::COLOR },
+                    depth: Some((false, Test::Greater)),
+                    cull: None,
+                },
+                Make {
+                    vs: "vs_full",
+                    fs: "fs_sky",
+                    layout: &body_layout,
+                    bodies: false,
+                    samples,
+                    blend: None,
+                    writes: wgpu::ColorWrites::ALL,
+                    depth: Some((false, Test::GreaterEqual)),
+                    cull: None,
+                },
+                Make {
+                    vs: "vs_dust",
+                    fs: "fs_dust",
+                    layout: &body_layout,
+                    bodies: false,
+                    samples,
+                    blend: Some(over),
+                    writes: wgpu::ColorWrites::COLOR,
+                    depth: Some((false, Test::Greater)),
+                    cull: None,
+                },
+            ]
+        };
+        let shadows = || {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("stage shadows"),
+                layout: Some(&dark_layout),
+                vertex: wgpu::VertexState {
+                    module: &space,
+                    entry_point: Some("vs_shadow"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(Test::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.2,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let add = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
@@ -843,6 +840,40 @@ impl Engine {
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        type Job<'a> = Box<dyn FnOnce() -> wgpu::RenderPipeline + Send + 'a>;
+        let mut jobs: Vec<Job> = Vec::new();
+        for m in sorts(4, false) {
+            jobs.push(Box::new(|| make(m)));
+        }
+        jobs.push(Box::new(shadows));
+        jobs.push(Box::new(|| pass("fs_final", format, None)));
+        jobs.push(Box::new(|| pass("fs_lens", HDR, None)));
+        jobs.push(Box::new(|| pass("fs_bright", HDR, None)));
+        jobs.push(Box::new(|| pass("fs_down", HDR, None)));
+        jobs.push(Box::new(|| pass("fs_up", HDR, Some(add))));
+        jobs.push(Box::new(|| pass("fs_soft", HDR, None)));
+        let mut made = shaders::together(jobs).into_iter();
+        let mut take = || made.next().expect("one pipeline a job");
+        let fine = Pipes {
+            solid: take(),
+            floor: take(),
+            clear: take(),
+            sky: take(),
+            dust: take(),
+        };
+        let shadow_pipe = take();
+        let [final_pipe, lens_pipe, bright_pipe, down_pipe, up_pipe, soft_pipe] = std::array::from_fn(|_| take());
+        // The mirror's are of the same shaders, which the driver has ready by now.
+        let mirrors = sorts(1, true).map(|m| Box::new(|| make(m)) as Job).into_iter().collect();
+        let mut made = shaders::together(mirrors).into_iter();
+        let mut take = || made.next().expect("one pipeline a job");
+        let coarse = Pipes {
+            solid: take(),
+            floor: take(),
+            clear: take(),
+            sky: take(),
+            dust: take(),
         };
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stage globals"),
@@ -916,12 +947,12 @@ impl Engine {
             fine,
             coarse,
             shadow_pipe,
-            soft_pipe: pass("fs_soft", HDR, None),
-            bright_pipe: pass("fs_bright", HDR, None),
-            down_pipe: pass("fs_down", HDR, None),
-            up_pipe: pass("fs_up", HDR, Some(add)),
-            lens_pipe: pass("fs_lens", HDR, None),
-            final_pipe: pass("fs_final", format, None),
+            soft_pipe,
+            bright_pipe,
+            down_pipe,
+            up_pipe,
+            lens_pipe,
+            final_pipe,
             targets: None,
             vertices: Vec::new(),
             indices: Vec::new(),

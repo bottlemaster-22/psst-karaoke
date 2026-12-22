@@ -36,12 +36,14 @@ pub struct Backstage {
 
 impl Backstage {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let mut engine = Engine::new(device, queue, format);
-        Self {
-            show: show::Show::new(&mut engine),
-            engine,
-            text: TextEngine::with_fonts(&FONT_FILES),
-        }
+        let started = Instant::now();
+        let (mut engine, text) = std::thread::scope(|scope| {
+            let text = scope.spawn(|| TextEngine::with_fonts(&FONT_FILES));
+            (Engine::new(device, queue, format), text.join().unwrap_or_else(|_| TextEngine::with_fonts(&FONT_FILES)))
+        });
+        let show = show::Show::new(&mut engine);
+        log::info!("Dynamic Lyrics: stage built in {:.0} ms", started.elapsed().as_secs_f32() * 1e3);
+        Self { show, engine, text }
     }
 }
 

@@ -33,19 +33,29 @@ pub struct Stage {
     height: u32,
 }
 
-impl Stage {
-    pub fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        scale: f32,
-        text: TextEngine,
-    ) -> Self {
-        let (width, height) = (width.max(1), height.max(1));
+/// What a stage needs before its first frame: the shaders and the faces. Making them takes a
+/// moment, so make them off the interface's thread.
+pub struct StageParts {
+    renderer: Renderer,
+    text: TextEngine,
+}
+
+impl StageParts {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         Self {
-            renderer: Renderer::new(device, queue, format, width, height),
+            renderer: Renderer::new(device, queue, format, 1, 1),
+            text: TextEngine::new(),
+        }
+    }
+}
+
+impl Stage {
+    pub fn new(parts: StageParts, width: u32, height: u32, scale: f32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let StageParts { mut renderer, text } = parts;
+        renderer.resize(width, height);
+        Self {
+            renderer,
             scene: Scene::new(width as f32, height as f32, scale),
             text,
             clock: Clock::new(),

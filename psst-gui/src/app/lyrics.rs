@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crossbeam_channel::Sender;
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, PointerButton, Rect, Sense,
     Shape, Stroke, StrokeKind, Ui, UiBuilder, ViewportCommand,
@@ -18,7 +19,7 @@ use psst_lyrics::{
         music::{Music, Source},
         Backstage, Film, Kinetic,
     },
-    Cover, LyricsPayload, Photo, Song, Stage, StageAction, TextEngine, TrackInfo,
+    Cover, LyricsPayload, Photo, Song, Stage, StageAction, StageParts, TrackInfo,
 };
 
 use super::{chrome, jobs::Jobs, playback::Player, player_bar, widgets, App};
@@ -51,9 +52,10 @@ pub struct Lyrics {
     pub view: Option<LyricsView>,
     stage: Option<Stage>,
     kinetic: Option<Kinetic>,
-    simple_text: Option<TextEngine>,
+    parts: Option<StageParts>,
     backstage: Option<Backstage>,
-    warming_simple: bool,
+    /// Set while `parts` are made; a word on it makes that start at once.
+    warming_simple: Option<Sender<()>>,
     warming_kinetic: bool,
     track: Option<Arc<Track>>,
     key: Option<String>,
@@ -93,9 +95,9 @@ impl Lyrics {
             view: None,
             stage: None,
             kinetic: None,
-            simple_text: None,
+            parts: None,
             backstage: None,
-            warming_simple: false,
+            warming_simple: None,
             warming_kinetic: false,
             track: None,
             key: None,
@@ -119,18 +121,30 @@ impl Lyrics {
         lyrics
     }
 
-    /// Builds the text engine for Simple lyrics off the interface thread, so opening them is
-    /// instant.
-    pub fn warm_up(&mut self, jobs: &Jobs) {
-        if self.simple_text.is_some() || self.stage.is_some() || self.warming_simple {
+    /// Gets the shaders and the faces of Simple lyrics ready off the interface thread, so that
+    /// opening them is instant. It is done `after` a while, or at once when asked for again
+    /// without one.
+    pub fn warm_up(&mut self, jobs: &Jobs, after: Duration) {
+        if self.parts.is_some() || self.stage.is_some() {
             return;
         }
-        self.warming_simple = true;
-        jobs.spawn(|| {
-            let text = TextEngine::new();
+        if let Some(hurry) = &self.warming_simple {
+            if after.is_zero() {
+                let _ = hurry.try_send(());
+            }
+            return;
+        }
+        let (hurry, hurried) = crossbeam_channel::bounded(1);
+        self.warming_simple = Some(hurry);
+        let (device, queue, format) = (self.gpu.device.clone(), self.gpu.queue.clone(), self.gpu.format);
+        jobs.spawn_thread("lyrics", move || {
+            let _ = hurried.recv_timeout(after);
+            let started = Instant::now();
+            let parts = StageParts::new(device, queue, format);
+            log::info!("Simple lyrics: stage built in {:.0} ms", started.elapsed().as_secs_f32() * 1e3);
             Box::new(move |app: &mut App| {
-                app.lyrics.warming_simple = false;
-                app.lyrics.simple_text = Some(text);
+                app.lyrics.warming_simple = None;
+                app.lyrics.parts = Some(parts);
             })
         });
     }
@@ -432,7 +446,7 @@ impl Lyrics {
         }
         self.active_at = Instant::now();
         self.synced = None;
-        self.warm_up(jobs);
+        self.warm_up(jobs, Duration::ZERO);
         if view == LyricsView::Dynamic || !matches!(self.film, FilmState::None) {
             self.warm_up_kinetic(jobs);
         }
@@ -497,7 +511,7 @@ impl Lyrics {
         match self.effective()? {
             LyricsView::Simple => match &self.stage {
                 Some(stage) => stage.next_frame(refresh_hz, cap_hz),
-                None => self.simple_text.as_ref().map(|_| Instant::now()),
+                None => self.parts.as_ref().map(|_| Instant::now()),
             },
             LyricsView::Dynamic => match &self.kinetic {
                 Some(kinetic) => kinetic.next_frame(refresh_hz, cap_hz),
@@ -509,7 +523,6 @@ impl Lyrics {
     /// Records what draws the lyrics into the window. False when there is nothing to draw yet.
     pub fn record(
         &mut self,
-        gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         canvas: &Canvas,
         player: &Player,
@@ -522,18 +535,10 @@ impl Lyrics {
         match effective {
             LyricsView::Simple => {
                 if self.stage.is_none() {
-                    let Some(text) = self.simple_text.take() else {
+                    let Some(parts) = self.parts.take() else {
                         return false;
                     };
-                    let mut stage = Stage::new(
-                        gpu.device.clone(),
-                        gpu.queue.clone(),
-                        gpu.format,
-                        w,
-                        h,
-                        scale,
-                        text,
-                    );
+                    let mut stage = Stage::new(parts, w, h, scale);
                     stage.set_text_style(self.text_scale, self.center);
                     stage.set_offset_ms(self.offset_ms);
                     stage.set_track(self.info());

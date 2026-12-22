@@ -16,7 +16,7 @@ use winit::{
 };
 
 use crate::{
-    app::App,
+    app::{images::WIDEST, App},
     data::{config::GpuPower, Config},
     perf::{Perf, Wake},
     theme,
@@ -45,14 +45,17 @@ pub struct Canvas<'a> {
 }
 
 pub fn run(config: Config) -> Result<(), String> {
+    let mut watch = Stopwatch::start();
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|err| format!("cannot start the event loop: {err}"))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
+    watch.lap("events");
     let mut shell = Shell {
         proxy,
         config: Some(config),
+        watch,
         running: None,
         failure: None,
     };
@@ -65,9 +68,44 @@ pub fn run(config: Config) -> Result<(), String> {
     }
 }
 
+/// What a start took, step by step, for the log.
+struct Stopwatch {
+    began: Instant,
+    last: Instant,
+    steps: Vec<String>,
+}
+
+impl Stopwatch {
+    fn start() -> Self {
+        let now = Instant::now();
+        Self {
+            began: now,
+            last: now,
+            steps: Vec::new(),
+        }
+    }
+
+    /// The step called `what` is done.
+    fn lap(&mut self, what: &str) {
+        let now = Instant::now();
+        self.steps
+            .push(format!("{what} {:.0}", (now - self.last).as_secs_f32() * 1e3));
+        self.last = now;
+    }
+
+    fn report(&self) -> String {
+        format!(
+            "{:.0} ms ({})",
+            (self.last - self.began).as_secs_f32() * 1e3,
+            self.steps.join(", ")
+        )
+    }
+}
+
 struct Shell {
     proxy: EventLoopProxy<UserEvent>,
     config: Option<Config>,
+    watch: Stopwatch,
     running: Option<Running>,
     failure: Option<String>,
 }
@@ -81,6 +119,8 @@ struct Running {
     ctx: egui::Context,
     egui_state: egui_winit::State,
     renderer: egui_wgpu::Renderer,
+    /// The widest picture the graphics card takes.
+    max_texture: usize,
     info: ViewportInfo,
     app: App,
     /// The last tessellated interface, drawn again while only the lyrics move.
@@ -122,7 +162,7 @@ impl ApplicationHandler<UserEvent> for Shell {
         let Some(config) = self.config.take() else {
             return;
         };
-        match Running::start(event_loop, self.proxy.clone(), config) {
+        match Running::start(event_loop, self.proxy.clone(), config, &mut self.watch) {
             Ok(mut running) => {
                 // Windows sends no redraws to a hidden window, so the first frame cannot wait
                 // for one: draw it now, then show the window whether or not it worked.
@@ -130,7 +170,9 @@ impl ApplicationHandler<UserEvent> for Shell {
                     running.app.exiting(&running.window);
                     event_loop.exit();
                 }
+                self.watch.lap("first frame");
                 running.show();
+                log::info!("window up in {}", self.watch.report());
                 self.running = Some(running);
             }
             Err(err) => {
@@ -293,6 +335,7 @@ impl Running {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<UserEvent>,
         config: Config,
+        watch: &mut Stopwatch,
     ) -> Result<Self, String> {
         let mut attributes = Window::default_attributes()
             .with_title("Psst")
@@ -351,6 +394,7 @@ impl Running {
                 .map_err(|err| format!("cannot open the window: {err}"))?,
         );
         crate::platform::round_corners(&window);
+        watch.lap("window");
 
         let (instance, surface, adapter) = open_gpu(&window, config.gpu_power)?;
         let adapter_info = adapter.get_info();
@@ -373,6 +417,7 @@ impl Running {
             .ok_or("the GPU cannot draw into this window")?;
         surface.configure(&device, &surface_config);
         let max_texture = device.limits().max_texture_dimension_2d as usize;
+        watch.lap("graphics");
         let gpu = Gpu {
             device,
             queue,
@@ -395,7 +440,7 @@ impl Running {
             &window,
             Some(window.scale_factor() as f32),
             Some(winit::window::Theme::Dark),
-            Some(max_texture),
+            Some(texture_side(window.scale_factor() as f32 * config.ui_scale, max_texture)),
         );
         let renderer = egui_wgpu::Renderer::new(
             &gpu.device,
@@ -409,7 +454,9 @@ impl Running {
         );
         let mut info = ViewportInfo::default();
         egui_winit::update_viewport_info(&mut info, &ctx, &window, true);
+        watch.lap("interface");
         let app = App::new(ctx.clone(), gpu.clone(), window.clone(), config);
+        watch.lap("app");
         let refresh_hz = refresh_rate(&window);
         window.request_redraw();
         Ok(Self {
@@ -421,6 +468,7 @@ impl Running {
             ctx,
             egui_state,
             renderer,
+            max_texture,
             info,
             app,
             jobs: Vec::new(),
@@ -483,7 +531,8 @@ impl Running {
                 .egui_input_mut()
                 .viewports
                 .insert(ViewportId::ROOT, self.info.clone());
-            let input = self.egui_state.take_egui_input(&self.window);
+            let mut input = self.egui_state.take_egui_input(&self.window);
+            input.max_texture_side = Some(texture_side(self.ctx.pixels_per_point(), self.max_texture));
             let app = &mut self.app;
             let output = self.ctx.run_ui(input, |ui| app.ui(ui));
             if let Some(perf) = &mut self.perf {
@@ -876,6 +925,14 @@ fn surface_config(
         config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
     }
     Some(config)
+}
+
+/// How wide a picture of the interface's may be, the one its letters are kept in among them.
+/// egui makes that one as wide as allowed and empties it only once it is nearly as high: with
+/// all that a card takes, a row of tall letters is megabytes, and it grows all day.
+fn texture_side(pixels_per_point: f32, most: usize) -> usize {
+    let side = WIDEST as usize;
+    if pixels_per_point > 2.0 { 2 * side } else { side }.min(most)
 }
 
 fn refresh_rate(window: &Window) -> f64 {
