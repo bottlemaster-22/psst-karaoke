@@ -120,7 +120,9 @@ pub fn page(app: &mut App, ui: &mut Ui, tab: LibraryTab) {
                 pin_grid(app, ui, &cards, &pinned);
             }
             Load::Failed(err) => {
-                let _ = widgets::failed(ui, &err);
+                if widgets::failed(ui, &err) {
+                    app.lib.load_albums(&app.jobs);
+                }
             }
             _ => widgets::loading(ui),
         },
@@ -153,7 +155,9 @@ pub fn page(app: &mut App, ui: &mut Ui, tab: LibraryTab) {
                 pin_grid(app, ui, &cards, &pinned);
             }
             Load::Failed(err) => {
-                let _ = widgets::failed(ui, &err);
+                if widgets::failed(ui, &err) {
+                    app.lib.load_artists(&app.jobs);
+                }
             }
             _ => widgets::loading(ui),
         },

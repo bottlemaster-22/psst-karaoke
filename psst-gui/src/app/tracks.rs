@@ -12,12 +12,15 @@ use crate::{
     theme,
 };
 
-/// Which rows of which list are selected.
+/// Which rows of which list are selected: one list at a time, on a page with several.
 #[derive(Default)]
 pub struct Selection {
     list: u64,
     rows: BTreeSet<usize>,
     anchor: Option<usize>,
+    /// The pass being drawn, and the last one its list was in.
+    pass: u64,
+    seen: u64,
 }
 
 impl Selection {
@@ -26,12 +29,69 @@ impl Selection {
         self.anchor = None;
     }
 
-    fn for_list(&mut self, list: u64) {
-        if self.list != list {
-            self.list = list;
+    /// `list` is being drawn in `pass`. A selection whose own list has left the page goes too.
+    fn draw(&mut self, list: u64, pass: u64) {
+        self.pass = pass;
+        if self.list == list {
+            self.seen = pass;
+        } else if self.seen + 1 < pass {
             self.clear();
         }
     }
+
+    fn has(&self, list: u64, row: usize) -> bool {
+        self.list == list && self.rows.contains(&row)
+    }
+
+    /// Moves to `list`, where nothing is chosen yet, unless it is there already.
+    fn enter(&mut self, list: u64) {
+        if self.list != list {
+            self.clear();
+            self.list = list;
+            self.seen = self.pass;
+        }
+    }
+
+    /// Whether a key for a selection means `list`: the one chosen in, or any while none is.
+    fn listens(&self, list: u64) -> bool {
+        self.list == list || self.rows.is_empty()
+    }
+
+    fn all(&mut self, list: u64, n: usize) {
+        self.enter(list);
+        self.rows = (0..n).collect();
+    }
+
+    fn click(&mut self, list: u64, i: usize, mods: egui::Modifiers) {
+        self.enter(list);
+        if mods.shift {
+            let anchor = self.anchor.unwrap_or(i);
+            if !mods.command {
+                self.rows.clear();
+            }
+            self.rows.extend(anchor.min(i)..=anchor.max(i));
+            return;
+        }
+        if !mods.command {
+            self.rows.clear();
+        }
+        if !self.rows.remove(&i) {
+            self.rows.insert(i);
+        }
+        self.anchor = Some(i);
+    }
+}
+
+/// What playing a row does when it does not start its list: on the queue page it moves
+/// within what plays.
+#[derive(Clone, Copy)]
+pub enum Jump {
+    /// To the player's own list, whose songs from this one on are shown.
+    List(usize),
+    /// To one of the songs that were added.
+    Added,
+    /// To the start of the song that plays.
+    Start,
 }
 
 #[derive(Clone, Copy)]
@@ -40,9 +100,11 @@ pub struct Columns {
     pub cover: bool,
     /// Track numbers from the album rather than positions in the list.
     pub track_numbers: bool,
-    /// For the queue: the list is the player's own queue from this index, so playing a row
-    /// jumps there instead of starting a new list.
-    pub jump: Option<usize>,
+    pub jump: Option<Jump>,
+    /// The line that names the columns. A page with several lists says it once.
+    pub head: bool,
+    /// How many songs come before the first one here, on a page that counts on.
+    pub after: usize,
 }
 
 impl Default for Columns {
@@ -52,31 +114,16 @@ impl Default for Columns {
             cover: true,
             track_numbers: false,
             jump: None,
+            head: true,
+            after: 0,
         }
     }
 }
 
-/// Draws `tracks` from the current cursor down, inside a scroll area.
-pub fn table(
-    app: &mut App,
-    ui: &mut Ui,
-    tracks: &Arc<Vec<Arc<Track>>>,
-    origin: &Origin,
-    columns: Columns,
-) {
-    let list_key = Arc::as_ptr(tracks) as u64;
-    app.select.for_list(list_key);
-    let columns = Columns {
-        cover: columns.cover && app.config.show_track_covers,
-        ..columns
-    };
-    let row_h = if app.config.compact_rows { 42.0 } else { 62.0 };
-    let width = ui.available_width();
-    // Inside a scroll area the clip rect is the part on screen.
-    let visible = ui.clip_rect();
-
-    // Column header.
-    let head = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover()).0;
+/// The line that names the columns.
+fn names(ui: &mut Ui, columns: Columns) {
+    let size = vec2(ui.available_width(), 32.0);
+    let head = ui.allocate_exact_size(size, Sense::hover()).0;
     let layout = Layout::new(head, columns);
     let faint = theme::TEXT_FAINT;
     let font = theme::medium(11.0);
@@ -116,6 +163,30 @@ pub fn table(
         Stroke::new(1.0, theme::HAIRLINE),
     );
     ui.add_space(6.0);
+}
+
+/// Draws `tracks` from the current cursor down, inside a scroll area.
+pub fn table(
+    app: &mut App,
+    ui: &mut Ui,
+    tracks: &Arc<Vec<Arc<Track>>>,
+    origin: &Origin,
+    columns: Columns,
+) {
+    let list_key = Arc::as_ptr(tracks) as u64;
+    app.select.draw(list_key, ui.ctx().cumulative_pass_nr());
+    let columns = Columns {
+        cover: columns.cover && app.config.show_track_covers,
+        ..columns
+    };
+    let row_h = if app.config.compact_rows { 42.0 } else { 62.0 };
+    let width = ui.available_width();
+    // Inside a scroll area the clip rect is the part on screen.
+    let visible = ui.clip_rect();
+
+    if columns.head {
+        names(ui, columns);
+    }
 
     // Room for every row; only the visible ones are drawn.
     let n = tracks.len();
@@ -133,7 +204,7 @@ pub fn table(
             vec2(width, row_h),
         );
         let response = ui.interact(rect, Id::unique(("row", list_key, i)), Sense::click());
-        let selected = app.select.rows.contains(&i);
+        let selected = app.select.has(list_key, i);
         let current = app.player.is_current(&track.id);
         let hovered = response.hovered() || response.context_menu_opened();
         let unavailable = track.is_unavailable() || track.is_local;
@@ -171,7 +242,7 @@ pub fn table(
             let number = if columns.track_numbers {
                 track.track_number
             } else {
-                i + 1
+                columns.after + i + 1
             };
             widgets::poster_text(
                 ui.painter(),
@@ -332,12 +403,10 @@ pub fn table(
             play_at = Some(i);
         } else if response.clicked() {
             let mods = ui.input(|input| input.modifiers);
-            select(&mut app.select, i, mods);
+            app.select.click(list_key, i, mods);
         }
-        if response.secondary_clicked() && !app.select.rows.contains(&i) {
-            app.select.rows.clear();
-            app.select.rows.insert(i);
-            app.select.anchor = Some(i);
+        if response.secondary_clicked() && !app.select.has(list_key, i) {
+            app.select.click(list_key, i, egui::Modifiers::NONE);
         }
         response.context_menu(|ui| {
             context_menu(app, ui, tracks, i, origin, columns.jump);
@@ -353,10 +422,10 @@ pub fn table(
                 i.key_pressed(egui::Key::Escape),
             )
         });
-        if all {
-            app.select.rows = (0..n).collect();
+        if all && app.select.listens(list_key) {
+            app.select.all(list_key, n);
         }
-        if enter {
+        if enter && app.select.list == list_key {
             if let Some(&i) = app.select.rows.iter().next() {
                 play_at = Some(i);
             }
@@ -376,37 +445,15 @@ fn play_row(
     tracks: &Arc<Vec<Arc<Track>>>,
     i: usize,
     origin: &Origin,
-    jump: Option<usize>,
+    jump: Option<Jump>,
 ) {
     match jump {
-        Some(start) => app.player.jump_to(start + i, &app.config),
+        Some(Jump::List(from)) => app.player.jump_to(from + i, &app.config),
+        Some(Jump::Added) => app.player.jump_to_added(i, &app.config),
+        Some(Jump::Start) => app.player.start_over(&app.config),
         None => app
             .player
             .play(tracks.as_ref().clone(), i, origin.clone(), &app.config),
-    }
-}
-
-fn select(selection: &mut Selection, i: usize, mods: egui::Modifiers) {
-    if mods.shift {
-        let anchor = selection.anchor.unwrap_or(i);
-        let (a, b) = if anchor <= i {
-            (anchor, i)
-        } else {
-            (i, anchor)
-        };
-        if !mods.command {
-            selection.rows.clear();
-        }
-        selection.rows.extend(a..=b);
-    } else if mods.command {
-        if !selection.rows.remove(&i) {
-            selection.rows.insert(i);
-        }
-        selection.anchor = Some(i);
-    } else {
-        selection.rows.clear();
-        selection.rows.insert(i);
-        selection.anchor = Some(i);
     }
 }
 
@@ -417,9 +464,10 @@ pub fn context_menu(
     tracks: &Arc<Vec<Arc<Track>>>,
     i: usize,
     origin: &Origin,
-    jump: Option<usize>,
+    jump: Option<Jump>,
 ) {
-    let chosen: Vec<Arc<Track>> = if app.select.rows.contains(&i) && app.select.rows.len() > 1 {
+    let selected = app.select.has(Arc::as_ptr(tracks) as u64, i);
+    let chosen: Vec<Arc<Track>> = if selected && app.select.rows.len() > 1 {
         app.select
             .rows
             .iter()
@@ -430,7 +478,7 @@ pub fn context_menu(
     };
     let many = chosen.len() > 1;
     let track = tracks[i].clone();
-    ui.set_min_width(220.0);
+    ui.set_width(MENU);
 
     if menu_item(ui, Icon::Play, if many { "Play selected" } else { "Play" }) {
         if many {
@@ -548,6 +596,9 @@ pub fn context_menu(
     }
 }
 
+/// How wide menus are: enough for the longest thing they offer.
+pub const MENU: f32 = 268.0;
+
 pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str) -> bool {
     menu_row(ui, Some(icon), label, false)
         .0
@@ -606,7 +657,7 @@ fn light(ui: &Ui, slot: egui::layers::ShapeIdx, rect: Rect) {
 fn add_to_playlist(app: &mut App, ui: &mut Ui, chosen: &[Arc<Track>]) {
     let (row, highlight) = menu_row(ui, Some(Icon::Plus), "Add to playlist", true);
     let open = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
-        ui.set_min_width(240.0);
+        ui.set_width(MENU);
         let playlists = app.lib.editable_playlists();
         if playlists.is_empty() {
             let text = if app.lib.playlists.is_loading() {
@@ -707,5 +758,54 @@ impl Layout {
                 time,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Modifiers;
+
+    /// One pass over a page that shows `lists`.
+    fn pass(selection: &mut Selection, nr: u64, lists: &[u64]) {
+        for &list in lists {
+            selection.draw(list, nr);
+        }
+    }
+
+    #[test]
+    fn a_selection_stays_beside_another_list() {
+        let mut selection = Selection::default();
+        pass(&mut selection, 10, &[1, 2]);
+        selection.click(1, 3, Modifiers::NONE);
+        selection.draw(2, 10);
+        pass(&mut selection, 11, &[1, 2]);
+        pass(&mut selection, 12, &[1, 2]);
+        assert!(selection.has(1, 3) && !selection.has(2, 3));
+        selection.click(1, 5, Modifiers::SHIFT);
+        assert!(selection.has(1, 4) && selection.listens(1) && !selection.listens(2));
+        // Over to the other list, which comes first to the eye now.
+        selection.click(2, 0, Modifiers::COMMAND);
+        pass(&mut selection, 13, &[1, 2]);
+        assert!(selection.has(2, 0) && !selection.has(1, 4));
+        selection.click(2, 0, Modifiers::COMMAND);
+        assert!(!selection.has(2, 0));
+    }
+
+    #[test]
+    fn a_selection_goes_with_its_list() {
+        let mut selection = Selection::default();
+        pass(&mut selection, 1, &[1]);
+        selection.click(1, 0, Modifiers::NONE);
+        pass(&mut selection, 2, &[2]);
+        pass(&mut selection, 3, &[2]);
+        assert!(selection.rows.is_empty());
+        // All of the first list there is, when none is chosen in.
+        for list in [2, 3] {
+            if selection.listens(list) {
+                selection.all(list, 4);
+            }
+        }
+        assert!(selection.has(2, 3) && !selection.has(3, 3));
     }
 }

@@ -90,9 +90,7 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
                     &origin,
                     Columns {
                         album: false,
-                        cover: true,
-                        track_numbers: false,
-                        jump: None,
+                        ..Columns::default()
                     },
                 );
             });

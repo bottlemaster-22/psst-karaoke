@@ -1096,39 +1096,24 @@ pub fn loading(ui: &mut Ui) {
     }
 }
 
+/// Says why there is nothing here, and offers to look again. True when asked to.
 pub fn failed(ui: &mut Ui, message: &str) -> bool {
-    let mut retry = false;
-    ui.add_space(40.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            egui::RichText::new("Couldn't load this")
-                .font(theme::semibold(15.0))
-                .color(theme::TEXT),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(message)
-                .font(theme::body(12.5))
-                .color(theme::TEXT_DIM),
-        );
-        ui.add_space(12.0);
-        retry = button(ui, "Try again", false, theme::EMBER).clicked();
-    });
-    retry
+    empty(ui, "Couldn't load this", message);
+    ui.add_space(18.0);
+    button(ui, "Try again", false, theme::EMBER).clicked()
 }
 
+/// A page with nothing on it says so in the type the others say their names in.
 pub fn empty(ui: &mut Ui, title: &str, detail: &str) {
-    ui.add_space(48.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            egui::RichText::new(title)
-                .font(theme::semibold(15.0))
-                .color(theme::TEXT),
-        );
-        ui.add_space(4.0);
+    let width = ui.available_width();
+    ui.add_space(26.0);
+    Poster::fit(ui, title, vec2(width.min(760.0), 110.0), 2, 30.0..=46.0).show(ui, theme::TEXT);
+    ui.add_space(14.0);
+    ui.scope(|ui| {
+        ui.set_max_width(width.min(560.0));
         ui.label(
             egui::RichText::new(detail)
-                .font(theme::body(12.5))
+                .font(theme::body(14.0))
                 .color(theme::TEXT_DIM),
         );
     });

@@ -39,6 +39,13 @@ pub fn page(app: &mut App, ui: &mut Ui) {
     quick_grid(app, ui);
     ui.add_space(38.0);
 
+    // With nothing playing, the greeting says so.
+    if let Some(why) = app.lib.trouble().filter(|_| app.player.now().is_some()) {
+        if widgets::failed(ui, why) {
+            app.lib.load_all(&app.jobs);
+        }
+        return;
+    }
     if let Some(top) = app.lib.top_tracks.ready().filter(|t| t.len() > 1).cloned() {
         chart(app, ui, &top);
         ui.add_space(34.0);
@@ -88,10 +95,10 @@ fn local_hour() -> u8 {
 #[derive(Clone, Copy)]
 enum Go {
     Lyrics,
-    /// To this place in the player's queue.
+    /// To this place in the player's list.
     Jump(usize),
-    Next,
-    Queue,
+    /// To one of the songs added.
+    Added(usize),
     /// Starts the songs you play most from here.
     Top(usize),
 }
@@ -147,7 +154,7 @@ fn sleeves(app: &App, now: Option<&Arc<Track>>) -> Vec<(Arc<Track>, Go)> {
     };
     out.push((now.clone(), Go::Lyrics));
     let added = app.player.added.iter().enumerate();
-    out.extend(added.map(|(i, t)| (t.clone(), if i == 0 { Go::Next } else { Go::Queue })));
+    out.extend(added.map(|(i, t)| (t.clone(), Go::Added(i))));
     let next = app.player.index + 1;
     let queue = app.player.queue.iter().enumerate().skip(next);
     out.extend(queue.take(BEHIND).map(|(i, t)| (t.clone(), Go::Jump(i))));
@@ -310,8 +317,7 @@ fn stand(
     match chosen {
         Some(Go::Lyrics) => app.open_lyrics(),
         Some(Go::Jump(i)) => app.player.jump_to(i, &app.config),
-        Some(Go::Next) => app.player.next(),
-        Some(Go::Queue) => app.navigate(Route::Queue),
+        Some(Go::Added(i)) => app.player.jump_to_added(i, &app.config),
         Some(Go::Top(i)) => {
             if let Some(top) = app.lib.top_tracks.ready().cloned() {
                 app.player
@@ -508,9 +514,11 @@ fn welcome(app: &mut App, ui: &mut Ui, rect: Rect) {
     let mut y = (rect.center().y - total * 0.5).max(rect.top()).round();
     hello.paint(ui.painter(), pos2(rect.left(), y), theme::TEXT);
     y += hello.height + gap;
-    let text = match liked {
-        0 => "Search for a song, or pick something below.".to_string(),
-        n => format!("{} liked songs, ready when you are.", widgets::count(n as i64)),
+    let trouble = app.lib.trouble().map(str::to_string);
+    let text = match (&trouble, liked) {
+        (Some(why), _) => why.clone(),
+        (None, 0) => "Search for a song, or pick something below.".to_string(),
+        (None, n) => format!("{} liked songs, ready when you are.", widgets::count(n as i64)),
     };
     widgets::text_clipped(
         ui,
@@ -528,15 +536,19 @@ fn welcome(app: &mut App, ui: &mut Ui, rect: Rect) {
             .layout(egui::Layout::left_to_right(Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 10.0;
-    if liked > 0
-        && widgets::button_with_icon(&mut row, Some(Icon::Play), "Play liked songs", true, app.accent)
-            .clicked()
-    {
+    let mut button = |icon, label, first| {
+        widgets::button_with_icon(&mut row, Some(icon), label, first, app.accent).clicked()
+    };
+    let again = trouble.is_some() && button(Icon::Refresh, "Try again", true);
+    let play = liked > 0 && button(Icon::Play, "Play liked songs", true);
+    let search = button(Icon::Search, "Search", trouble.is_none() && liked == 0);
+    if again {
+        app.lib.load_all(&app.jobs);
+    }
+    if play {
         super::play_liked(app);
     }
-    if widgets::button_with_icon(&mut row, Some(Icon::Search), "Search", liked == 0, app.accent)
-        .clicked()
-    {
+    if search {
         app.focus_search = true;
     }
 }
@@ -818,7 +830,7 @@ fn quick_grid(app: &mut App, ui: &mut Ui) {
         let Some(response) = response else { return };
         if !shown.liked {
             response.context_menu(|ui| {
-                ui.set_min_width(180.0);
+                ui.set_width(200.0);
                 if tracks::menu_item(ui, Icon::Pin, "Unpin from Home") {
                     unpin = Some(i - 1);
                     ui.close();

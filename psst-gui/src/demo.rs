@@ -504,6 +504,60 @@ pub fn fill(app: &mut App) {
     let route = std::env::var("PSST_DEMO_ROUTE").unwrap_or_default();
     let mut lyrics = None;
     let target = match route.as_str() {
+        // What a new listener sees, and what there is when something is missing.
+        "login" => {
+            app.signed_in = false;
+            Route::Home
+        }
+        "idle" | "idle-queue" | "new" => {
+            app.player = super::app::playback::Player::new(&app.config);
+            if route == "new" {
+                app.lib = Default::default();
+                app.config.pinned.clear();
+                app.lib.playlists = Load::Ready(Default::default());
+                app.lib.albums = Load::Ready(Default::default());
+                app.lib.artists = Load::Ready(Default::default());
+                app.lib.liked = Load::Ready(Default::default());
+            }
+            if route == "idle-queue" { Route::Queue } else { Route::Home }
+        }
+        // Spotify can't be reached.
+        "offline" | "offline-paused" | "offline-library" | "offline-album" => {
+            let why = || "Can't reach Spotify. Check your connection.".to_string();
+            app.lib = Default::default();
+            app.lib.playlists = Load::Failed(why());
+            app.lib.albums = Load::Failed(why());
+            app.lib.artists = Load::Failed(why());
+            app.lib.liked = Load::Failed(why());
+            app.lib.top_tracks = Load::Failed(why());
+            app.lib.shelves = super::app::library::SHELVES.iter().map(|_| Load::Failed(why())).collect();
+            if route != "offline-paused" {
+                app.player = super::app::playback::Player::new(&app.config);
+            }
+            match route.as_str() {
+                "offline-library" => Route::Library(super::app::LibraryTab::Albums),
+                "offline-album" => Route::Album(w.albums[1].link()),
+                _ => Route::Home,
+            }
+        }
+        "search-none" => {
+            let query = "qwertyuiop".to_string();
+            let nothing = SearchResults {
+                query: query.as_str().into(),
+                artists: Vector::new(),
+                albums: Vector::new(),
+                tracks: Vector::new(),
+                playlists: Vector::new(),
+            };
+            app.lib.searches.insert(query.clone(), Load::Ready(Arc::new(nothing)));
+            app.search_input = query.clone();
+            Route::Search(query)
+        }
+        "failed" => {
+            let failed = Load::Failed("Spotify didn't answer in time.".into());
+            app.lib.searches.insert("lost".into(), failed);
+            Route::Search("lost".into())
+        }
         "search" => {
             app.search_input = query.clone();
             Route::Search(query)

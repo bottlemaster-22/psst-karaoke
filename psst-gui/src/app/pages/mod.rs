@@ -514,7 +514,7 @@ fn pager_button(ui: &mut Ui, icon: Icon, enabled: bool) -> bool {
 fn card_menu(app: &mut App, response: &Response, card: &Card) {
     let route = card.route.clone();
     response.context_menu(|ui| {
-        ui.set_min_width(200.0);
+        ui.set_width(super::tracks::MENU);
         if super::tracks::menu_item(ui, Icon::Play, "Play") {
             collection::play_route(app, &route);
             ui.close();

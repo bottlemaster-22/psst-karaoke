@@ -227,6 +227,8 @@ pub struct Player {
     steered: Steered<Report>,
     /// The song from last time, shown paused until played.
     restored: Option<Duration>,
+    /// When the song before was asked for, until the engine says which that is.
+    back: Option<Instant>,
 
     pub volume: f64,
     turned: Steered<f64>,
@@ -274,6 +276,7 @@ impl Player {
             anchor: (Duration::ZERO, Instant::now()),
             steered: Steered::default(),
             restored: None,
+            back: None,
             volume: config.volume.clamp(0.0, 1.0),
             turned: Steered::default(),
             shuffle,
@@ -689,14 +692,7 @@ impl Player {
         self.scrobbled = false;
         // What was done in the last song says nothing about where this one is.
         self.steered.at = None;
-        if let Some(index) = self.queue.iter().position(|t| t.id.0 == id) {
-            self.index = index;
-            let track = self.queue[index].clone();
-            self.became_current(track);
-            return;
-        }
-        if let Some(i) = self.added.iter().position(|t| t.id.0 == id) {
-            let track = self.added.remove(i);
+        if let Some(track) = self.move_to(id) {
             self.became_current(track);
             return;
         }
@@ -711,6 +707,29 @@ impl Player {
                 }
             })
         });
+    }
+
+    /// Goes along to `id`, among the songs added and those of the list; `None` when it is in
+    /// neither. Songs added play before the list goes on, whichever of them it holds as well.
+    fn move_to(&mut self, id: ItemId) -> Option<Arc<Track>> {
+        let back = self.back.take();
+        let back = back.is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+        if !back {
+            if let Some(i) = self.added.iter().position(|t| t.id.0 == id) {
+                // The ones before it were skipped.
+                return self.added.drain(..=i).next_back();
+            }
+        }
+        // The nearest the way it went, for a list with a song in it twice.
+        let n = self.queue.len();
+        let steps = (1..=n).map(|k| (self.index + if back { n - k } else { k }) % n);
+        let index = { steps }.find(|&i| self.queue[i].id.0 == id)?;
+        if !back && index == self.index + 1 && !self.shuffle {
+            // The list went on, so none of those added is still to come.
+            self.added.clear();
+        }
+        self.index = index;
+        Some(self.queue[index].clone())
     }
 
     fn became_current(&mut self, track: Arc<Track>) {
@@ -927,6 +946,7 @@ impl Player {
             self.seek(Duration::ZERO);
         } else {
             self.loading = true;
+            self.back = Some(Instant::now());
             self.run(Command::Previous);
         }
     }
@@ -999,6 +1019,30 @@ impl Player {
             let queue = self.queue.clone();
             let origin = self.origin.clone();
             self.play(queue, i, origin, config);
+        }
+    }
+
+    /// Plays the `i`th of the songs added. They come before the rest of the list, in order, so
+    /// it takes a skip for each on the way, and the list goes on after them.
+    pub fn jump_to_added(&mut self, i: usize, config: &Config) {
+        if self.now.is_none() || self.restored.is_some() {
+            // Nothing plays that they could come after.
+            let added = std::mem::take(&mut self.added);
+            if !added.is_empty() {
+                self.play(added, i, Origin::None, config);
+            }
+            return;
+        }
+        for _ in 0..(i + 1).min(self.added.len()) {
+            self.next();
+        }
+    }
+
+    /// Plays the current song from its start.
+    pub fn start_over(&mut self, config: &Config) {
+        self.seek(Duration::ZERO);
+        if !self.playing {
+            self.resume(config);
         }
     }
 
@@ -1186,6 +1230,74 @@ mod tests {
         for at in [&mut player.steered.at, &mut player.turned.at].into_iter().flatten() {
             *at -= second;
         }
+    }
+
+    /// A list of songs named by their ids, with the first one playing.
+    fn listening(ids: &[u8]) -> Player {
+        let mut player = playing(0);
+        player.queue = ids.iter().map(|&n| song(n)).collect();
+        player
+    }
+
+    fn song(n: u8) -> Arc<Track> {
+        let mut track = Track::clone(playing(0).now().unwrap());
+        track.id = TrackId(id(n));
+        Arc::new(track)
+    }
+
+    fn id(n: u8) -> ItemId {
+        let id_type = psst_core::item_id::ItemIdType::Track;
+        ItemId { id: n.into(), id_type }
+    }
+
+    #[test]
+    fn songs_added_play_before_the_list_goes_on() {
+        let mut player = listening(&[1, 2, 3, 4]);
+        // One that is in the list as well, and two that are not.
+        player.added = vec![song(3), song(8), song(9)];
+        assert!(player.move_to(id(3)).is_some());
+        assert_eq!((player.index, player.added.len()), (0, 2), "the list waits");
+        // Past one of them.
+        assert!(player.move_to(id(9)).is_some());
+        assert_eq!((player.index, player.added.len()), (0, 0));
+        assert!(player.move_to(id(2)).is_some());
+        assert_eq!(player.index, 1);
+        assert!(player.move_to(id(77)).is_none(), "not one of ours");
+        assert_eq!(player.index, 1);
+    }
+
+    #[test]
+    fn the_list_going_on_says_nothing_added_is_left() {
+        let mut player = listening(&[1, 2, 3]);
+        // One that Spotify never took.
+        player.added = vec![song(9)];
+        player.move_to(id(2));
+        assert!(player.added.is_empty());
+    }
+
+    #[test]
+    fn going_back_leaves_what_was_added() {
+        let mut player = listening(&[1, 2, 3]);
+        player.index = 2;
+        player.added = vec![song(2), song(9)];
+        player.back = Some(Instant::now());
+        player.move_to(id(2));
+        assert_eq!((player.index, player.added.len()), (1, 2));
+    }
+
+    #[test]
+    fn a_song_twice_in_a_list_is_the_nearest_one() {
+        let mut player = listening(&[1, 5, 2, 5, 3, 5]);
+        player.index = 2;
+        player.move_to(id(5));
+        assert_eq!(player.index, 3);
+        player.index = 4;
+        player.move_to(id(5));
+        assert_eq!(player.index, 5);
+        player.index = 2;
+        player.back = Some(Instant::now());
+        player.move_to(id(5));
+        assert_eq!(player.index, 1);
     }
 
     #[test]

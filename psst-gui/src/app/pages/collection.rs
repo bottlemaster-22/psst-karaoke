@@ -271,7 +271,7 @@ pub fn album(app: &mut App, ui: &mut Ui, link: &AlbumLink) {
                     album: false,
                     cover: false,
                     track_numbers: true,
-                    jump: None,
+                    ..Columns::default()
                 },
             );
             if let Some(album) = &ready {

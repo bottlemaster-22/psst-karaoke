@@ -106,12 +106,7 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
                 ui,
                 &slice,
                 &origin,
-                Columns {
-                    album: true,
-                    cover: true,
-                    track_numbers: false,
-                    jump: None,
-                },
+                Columns::default(),
             );
             if list.len() > 5 {
                 ui.add_space(6.0);

@@ -8,7 +8,7 @@ use super::{page_title, section, TOP};
 use crate::{
     app::{
         playback::Origin,
-        tracks::{self, Columns},
+        tracks::{self, Columns, Jump},
         widgets, App,
     },
     data::Track,
@@ -20,8 +20,8 @@ pub fn page(app: &mut App, ui: &mut Ui) {
     let Some(now) = app.player.now_track() else {
         widgets::empty(
             ui,
-            "Nothing in the queue",
-            "Play something and what comes next shows up here.",
+            "Nothing up next",
+            "Play something, and what comes after it shows up here.",
         );
         return;
     };
@@ -29,9 +29,13 @@ pub fn page(app: &mut App, ui: &mut Ui) {
     if width < 900.0 {
         section(ui, "Now playing");
         let current = cached(ui, "queue-now", vec![now]);
-        tracks::table(app, ui, &current, &Origin::None, Columns::default());
+        let columns = Columns {
+            jump: Some(Jump::Start),
+            ..Columns::default()
+        };
+        tracks::table(app, ui, &current, &Origin::None, columns);
         ui.add_space(26.0);
-        upcoming(app, ui);
+        upcoming(app, ui, false);
         return;
     }
     // It keeps its place while the list beside it scrolls, and stays clear of the player.
@@ -47,7 +51,7 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         ui.add_space(side + 48.0);
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
-            upcoming(app, ui);
+            upcoming(app, ui, true);
             ui.set_min_height(side + 140.0);
         });
     });
@@ -82,13 +86,21 @@ fn playing(app: &mut App, ui: &mut Ui, cover: Rect, track: &Arc<Track>) {
     );
 }
 
-fn upcoming(app: &mut App, ui: &mut Ui) {
+/// What comes after the song that plays, counted through. `head` names the columns, where no
+/// list above has.
+fn upcoming(app: &mut App, ui: &mut Ui, head: bool) {
     let mut any = false;
-    if !app.player.added.is_empty() {
+    let ahead = app.player.added.len();
+    if ahead > 0 {
         any = true;
         section(ui, "Added by you");
         let added = cached(ui, "queue-added", app.player.added.clone());
-        tracks::table(app, ui, &added, &Origin::None, Columns::default());
+        let columns = Columns {
+            jump: Some(Jump::Added),
+            head,
+            ..Columns::default()
+        };
+        tracks::table(app, ui, &added, &Origin::None, columns);
         ui.add_space(26.0);
     }
 
@@ -118,7 +130,9 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         let list = cached(ui, "queue-rest", rest);
         let origin = app.player.origin.clone();
         let columns = Columns {
-            jump: Some(app.player.index + 1),
+            jump: Some(Jump::List(app.player.index + 1)),
+            head: head && ahead == 0,
+            after: ahead,
             ..Columns::default()
         };
         tracks::table(app, ui, &list, &origin, columns);

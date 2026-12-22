@@ -39,16 +39,45 @@ impl<T> Load<T> {
         matches!(self, Load::Loading)
     }
 
+    fn error(&self) -> Option<&str> {
+        match self {
+            Load::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Worth asking for: never asked, or failed.
     fn wanted(&self) -> bool {
         matches!(self, Load::Idle | Load::Failed(_))
     }
 
-    fn from(result: Result<T, Error>) -> Self {
-        match result {
-            Ok(value) => Load::Ready(value),
-            Err(err) => Load::Failed(describe(&err)),
+    /// Asked for, perhaps again: what is there stays until the answer comes.
+    fn ask(&mut self) {
+        if self.ready().is_none() {
+            *self = Load::Loading;
         }
+    }
+
+    /// Takes the answer. When asking again failed, what is there stays too, and the reason
+    /// comes back.
+    fn answer(&mut self, result: Result<T, Error>) -> Option<String> {
+        match result {
+            Ok(value) => *self = Load::Ready(value),
+            Err(err) if self.ready().is_some() => return Some(describe(&err)),
+            Err(err) => *self = Load::Failed(describe(&err)),
+        }
+        None
+    }
+}
+
+/// Puts an answer where it belongs, and says so when asking again failed.
+fn settle<T>(
+    app: &mut App,
+    result: Result<T, Error>,
+    place: impl FnOnce(&mut Library) -> &mut Load<T>,
+) {
+    if let Some(err) = place(&mut app.lib).answer(result) {
+        app.toast_error(format!("Couldn't refresh. {err}"));
     }
 }
 
@@ -121,6 +150,13 @@ pub struct Library {
 }
 
 impl Library {
+    /// Why nothing of yours is here, when Spotify gave none of it.
+    pub fn trouble(&self) -> Option<&str> {
+        self.playlists.error()?;
+        self.top_tracks.error()?;
+        self.liked.error()
+    }
+
     /// Ends every load still waiting, after a job that should have finished one broke.
     /// Loads that do finish later still land.
     pub fn unstick(&mut self) {
@@ -156,12 +192,12 @@ impl Library {
         self.load_liked(jobs);
         self.load_albums(jobs);
         self.load_artists(jobs);
-        self.load_home(jobs);
+        self.load_home(false, jobs);
     }
 
     pub fn load_route(&mut self, route: &Route, jobs: &Jobs) {
         match route {
-            Route::Home => self.load_home(jobs),
+            Route::Home => self.load_home(false, jobs),
             Route::Search(query) => self.search(query, jobs),
             Route::Library(_) => {
                 if self.playlists.wanted() {
@@ -189,11 +225,7 @@ impl Library {
     /// Asks again for what `route` shows.
     pub fn refresh(&mut self, route: &Route, jobs: &Jobs) {
         match route {
-            Route::Home => {
-                self.shelves.clear();
-                self.top_tracks = Load::Idle;
-                self.load_home(jobs);
-            }
+            Route::Home => self.load_home(true, jobs),
             Route::Library(_) => {
                 self.load_playlists(jobs);
                 self.load_albums(jobs);
@@ -213,29 +245,25 @@ impl Library {
     }
 
     fn load_profile(&mut self, jobs: &Jobs) {
-        self.profile = Load::Loading;
+        self.profile.ask();
         jobs.spawn(|| {
             let result = WebApi::global().get_user_profile().map(Arc::new);
-            Box::new(move |app: &mut App| app.lib.profile = Load::from(result))
+            Box::new(move |app: &mut App| settle(app, result, |lib| &mut lib.profile))
         });
     }
 
     pub fn load_playlists(&mut self, jobs: &Jobs) {
-        if !self.playlists.is_loading() {
-            self.playlists = Load::Loading;
-        }
+        self.playlists.ask();
         jobs.spawn(|| {
             let result = WebApi::global()
                 .get_playlists()
                 .map(|list| Arc::new(list.into_iter().collect::<Vec<_>>()));
-            Box::new(move |app: &mut App| app.lib.playlists = Load::from(result))
+            Box::new(move |app: &mut App| settle(app, result, |lib| &mut lib.playlists))
         });
     }
 
     pub fn load_liked(&mut self, jobs: &Jobs) {
-        if self.liked.ready().is_none() {
-            self.liked = Load::Loading;
-        }
+        self.liked.ask();
         jobs.spawn(|| {
             let result = WebApi::global()
                 .get_saved_tracks()
@@ -244,15 +272,13 @@ impl Library {
                 if let Ok(tracks) = &result {
                     app.lib.liked_ids = tracks.iter().map(|t| t.id).collect();
                 }
-                app.lib.liked = Load::from(result);
+                settle(app, result, |lib| &mut lib.liked);
             })
         });
     }
 
-    fn load_albums(&mut self, jobs: &Jobs) {
-        if self.albums.ready().is_none() {
-            self.albums = Load::Loading;
-        }
+    pub fn load_albums(&mut self, jobs: &Jobs) {
+        self.albums.ask();
         jobs.spawn(|| {
             let result = WebApi::global()
                 .get_saved_albums()
@@ -261,46 +287,44 @@ impl Library {
                 if let Ok(albums) = &result {
                     app.lib.saved_albums = albums.iter().map(|a| a.id.clone()).collect();
                 }
-                app.lib.albums = Load::from(result);
+                settle(app, result, |lib| &mut lib.albums);
             })
         });
     }
 
-    fn load_artists(&mut self, jobs: &Jobs) {
-        if self.artists.ready().is_none() {
-            self.artists = Load::Loading;
-        }
+    pub fn load_artists(&mut self, jobs: &Jobs) {
+        self.artists.ask();
         jobs.spawn(|| {
             let result = WebApi::global()
                 .get_user_top_artist()
                 .map(|list| Arc::new(list.into_iter().collect::<Vec<_>>()));
-            Box::new(move |app: &mut App| app.lib.artists = Load::from(result))
+            Box::new(move |app: &mut App| settle(app, result, |lib| &mut lib.artists))
         });
     }
 
-    fn load_home(&mut self, jobs: &Jobs) {
-        if self.top_tracks.wanted() {
-            self.top_tracks = Load::Loading;
+    fn load_home(&mut self, force: bool, jobs: &Jobs) {
+        if force || self.top_tracks.wanted() {
+            self.top_tracks.ask();
             jobs.spawn(|| {
                 let result = WebApi::global()
                     .get_user_top_tracks()
                     .map(|list| Arc::new(list.into_iter().collect::<Vec<_>>()));
-                Box::new(move |app: &mut App| app.lib.top_tracks = Load::from(result))
+                Box::new(move |app: &mut App| settle(app, result, |lib| &mut lib.top_tracks))
             });
         }
         if self.shelves.len() != SHELVES.len() {
             self.shelves = vec![Load::Idle; SHELVES.len()];
         }
         for (i, (_, uri)) in SHELVES.iter().enumerate() {
-            if !self.shelves[i].wanted() {
+            if !(force || self.shelves[i].wanted()) {
                 continue;
             }
-            self.shelves[i] = Load::Loading;
+            self.shelves[i].ask();
             jobs.spawn(move || {
                 let result = WebApi::global().get_section(uri).map(Arc::new);
                 Box::new(move |app: &mut App| {
-                    if let Some(slot) = app.lib.shelves.get_mut(i) {
-                        *slot = Load::from(result);
+                    if i < app.lib.shelves.len() {
+                        settle(app, result, |lib| &mut lib.shelves[i]);
                     }
                 })
             });
@@ -310,26 +334,24 @@ impl Library {
     pub fn load_playlist(&mut self, id: &Arc<str>, force: bool, jobs: &Jobs) {
         let page = self.playlist_pages.entry(id.clone()).or_default();
         if force || page.info.wanted() {
-            page.info = Load::Loading;
+            page.info.ask();
             let id = id.clone();
             jobs.spawn(move || {
                 let result = WebApi::global().get_playlist(&id).map(Arc::new);
                 Box::new(move |app: &mut App| {
-                    app.lib.playlist_pages.entry(id).or_default().info = Load::from(result);
+                    settle(app, result, |lib| &mut lib.playlist_pages.entry(id).or_default().info);
                 })
             });
         }
         if force || page.tracks.wanted() {
-            if page.tracks.ready().is_none() {
-                page.tracks = Load::Loading;
-            }
+            page.tracks.ask();
             let id = id.clone();
             jobs.spawn(move || {
                 let result = WebApi::global()
                     .get_playlist_tracks(&id)
                     .map(|list| Arc::new(list.into_iter().collect::<Vec<_>>()));
                 Box::new(move |app: &mut App| {
-                    app.lib.playlist_pages.entry(id).or_default().tracks = Load::from(result);
+                    settle(app, result, |lib| &mut lib.playlist_pages.entry(id).or_default().tracks);
                 })
             });
         }
@@ -340,12 +362,12 @@ impl Library {
         if !(force || slot.wanted()) {
             return;
         }
-        *slot = Load::Loading;
+        slot.ask();
         let id = id.clone();
         jobs.spawn(move || {
             let result = WebApi::global().get_album(&id).map(|cached| cached.data);
             Box::new(move |app: &mut App| {
-                app.lib.album_pages.insert(id, Load::from(result));
+                settle(app, result, |lib| lib.album_pages.entry(id).or_default());
             })
         });
     }
@@ -353,34 +375,34 @@ impl Library {
     pub fn load_artist(&mut self, id: &Arc<str>, force: bool, jobs: &Jobs) {
         let page = self.artist_pages.entry(id.clone()).or_default();
         if force || page.artist.wanted() {
-            page.artist = Load::Loading;
+            page.artist.ask();
             let id = id.clone();
             jobs.spawn(move || {
                 let result = WebApi::global().get_artist(&id).map(Arc::new);
                 Box::new(move |app: &mut App| {
-                    app.lib.artist_pages.entry(id).or_default().artist = Load::from(result);
+                    settle(app, result, |lib| &mut lib.artist_pages.entry(id).or_default().artist);
                 })
             });
         }
         if force || page.overview.wanted() {
-            page.overview = Load::Loading;
+            page.overview.ask();
             let id = id.clone();
             jobs.spawn(move || {
                 let result = WebApi::global()
                     .get_artist_overview(&id)
                     .map(|cached| Arc::new(cached.data));
                 Box::new(move |app: &mut App| {
-                    app.lib.artist_pages.entry(id).or_default().overview = Load::from(result);
+                    settle(app, result, |lib| &mut lib.artist_pages.entry(id).or_default().overview);
                 })
             });
         }
         if force || page.albums.wanted() {
-            page.albums = Load::Loading;
+            page.albums.ask();
             let id = id.clone();
             jobs.spawn(move || {
                 let result = WebApi::global().get_artist_albums(&id).map(Arc::new);
                 Box::new(move |app: &mut App| {
-                    app.lib.artist_pages.entry(id).or_default().albums = Load::from(result);
+                    settle(app, result, |lib| &mut lib.artist_pages.entry(id).or_default().albums);
                 })
             });
         }
@@ -443,7 +465,7 @@ impl Library {
                 )
                 .map(Arc::new);
             Box::new(move |app: &mut App| {
-                app.lib.searches.insert(query, Load::from(result));
+                settle(app, result, |lib| lib.searches.entry(query).or_default());
             })
         });
     }
