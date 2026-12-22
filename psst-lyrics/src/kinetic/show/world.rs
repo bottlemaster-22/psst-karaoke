@@ -22,6 +22,7 @@ use crate::{
     },
     space::{Act as Moves, Air, Body, Engine, Globals, How, List, MeshId, Post, Stuff},
     text::TextEngine,
+    tongue,
 };
 
 /// A page's colours, linear.
@@ -220,7 +221,7 @@ impl Builder<'_> {
     pub(super) fn papered(&mut self, words: &str, face: Face, m: Mat4, w: f32, h: f32, cap: f32, color: [f32; 3], glow: f32, most: usize) {
         let sizes = self.letters.sizes(self.text, face);
         let size = cap / sizes.cap;
-        let set: Vec<_> = words.split_whitespace().filter_map(|t| self.letters.word(self.text, face, t)).collect();
+        let set: Vec<_> = in_order(words).into_iter().filter_map(|t| self.letters.word(self.text, face, t)).collect();
         if set.is_empty() {
             return;
         }
@@ -258,7 +259,7 @@ impl Builder<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn sign(&mut self, words: &str, face: Face, make: Make, m: Mat4, width: f32, high: f32, color: [f32; 3], glow: f32, pulse: f32) -> (f32, f32) {
         let sizes = self.letters.sizes(self.text, face);
-        let set: Vec<_> = words.split_whitespace().filter_map(|t| self.letters.word(self.text, face, t)).collect();
+        let set: Vec<_> = in_order(words).into_iter().filter_map(|t| self.letters.word(self.text, face, t)).collect();
         let em: f32 = set.iter().map(|w| w.width()).sum::<f32>() + sizes.space * set.len().saturating_sub(1) as f32;
         if set.is_empty() || em <= 0.0 {
             return (0.0, 0.0);
@@ -287,6 +288,8 @@ impl Builder<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn blade(&mut self, words: &str, face: Face, m: Mat4, wide: f32, most: f32, color: [f32; 3], glow: f32) -> f32 {
         let sizes = self.letters.sizes(self.text, face);
+        // Letters that hold on to each other don't stand one under the other.
+        let words = if tongue::joined(words) { "" } else { words };
         let set: Vec<_> = words.chars().filter(|c| c.is_alphanumeric()).take(9).filter_map(|c| self.letters.word(self.text, face, &c.to_uppercase().to_string())).collect();
         if set.is_empty() {
             return 0.0;
@@ -970,8 +973,10 @@ fn city(b: &mut Builder) -> Rig {
                         let m = Mat4::from_translation(at + Vec3::Z * 0.2);
                         let name = b.short(blades);
                         let high = b.blade(&name, big, m, 0.95, 5.0, sign, 1.9);
-                        b.solid(kit.block, How::SET, at, Quat::IDENTITY, Vec3::new(1.35, high + 0.35, 0.3), [0.014; 3], [0.014; 3], Stuff::Gloss, 0.5);
-                        for s in [-1.0, 1.0] {
+                        if high > 0.0 {
+                            b.solid(kit.block, How::SET, at, Quat::IDENTITY, Vec3::new(1.35, high + 0.35, 0.3), [0.014; 3], [0.014; 3], Stuff::Gloss, 0.5);
+                        }
+                        for s in [-1.0, 1.0].into_iter().filter(|_| high > 0.0) {
                             b.lamp(kit.cube, at + Vec3::new(s * 0.68, 0.0, 0.12), Quat::IDENTITY, Vec3::new(0.04, high + 0.3, 0.04), sign, 3.0, pulse);
                         }
                         blades += 1;
@@ -1708,10 +1713,21 @@ pub(super) fn poster(b: &mut Builder, at: Vec3, turn: Quat, w: f32, h: f32, pape
     }
 }
 
+/// The words of a sign from left to right, which is last to first where they are read from the
+/// right.
+fn in_order(words: &str) -> Vec<&str> {
+    let mut set: Vec<&str> = words.split_whitespace().collect();
+    if tongue::leftward(words) {
+        set.reverse();
+    }
+    set
+}
+
 /// A line of words painted flat, `wide` across and `high` at most, its middle at `m`.
 pub(super) fn lettering(b: &mut Builder, words: &str, face: Face, m: Mat4, wide: f32, high: f32, color: [f32; 3]) {
     let sizes = b.letters.sizes(b.text, face);
-    let set: Vec<_> = words.split_whitespace().take(6).filter_map(|t| b.letters.word(b.text, face, &t.to_uppercase())).collect();
+    let short = words.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+    let set: Vec<_> = in_order(&short).into_iter().filter_map(|t| b.letters.word(b.text, face, &t.to_uppercase())).collect();
     let em: f32 = set.iter().map(|w| w.width()).sum::<f32>() + sizes.space * set.len().saturating_sub(1) as f32;
     if set.is_empty() || em <= 0.0 {
         return;

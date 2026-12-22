@@ -10,14 +10,14 @@ use super::{
     camera::frame,
     letters::{Make, Word as Cut},
     motion::{either, rand},
-    staging::{angle, crop, small_word, Block, Stager, Staging, Style, DEG},
+    staging::{angle, crop, leads, Block, Stager, Staging, Style, DEG},
     station::{Come, Finish, Go, Level, Look, Piece, Prop, Station},
     world::{luma, mix, mul, Rig, Tones},
 };
 use crate::{
     kinetic::{
         art,
-        film::{Film, Fx, Mood},
+        film::{Film, Fx, Mood, Tie},
         genre::Genre,
         palette,
     },
@@ -222,9 +222,9 @@ const TAKES: [(f32, f32, f32, f32, f32); 7] = [
 ];
 
 impl Stager<'_> {
-    /// Whether a piece is one of the line's small words.
-    fn small(&self, p: &Piece) -> bool {
-        self.shot.words.get(p.of).is_some_and(small_word)
+    /// Whether a piece is a small word that leads up to the next.
+    fn leading(&self, p: &Piece) -> bool {
+        self.shot.words.get(p.of).is_some_and(leads)
     }
 
     /// Whether a beat is heard within `near` of `t`.
@@ -243,8 +243,8 @@ impl Stager<'_> {
             let new = match (out.last(), k.checked_sub(1).map(|b| order[b])) {
                 (Some(p), Some(b)) => {
                     let since = words[i].at - words[b].at;
-                    let natural = !small_word(&words[b]) || self.shot.breaks.iter().any(|&b| b as usize == i);
-                    since >= if natural { gap } else { gap * 1.8 } && words[i].at - words[p[0]].at >= long
+                    let natural = !leads(&words[b]) || self.shot.breaks.iter().any(|&b| b as usize == i);
+                    words[i].tie != Tie::Tail && since >= if natural { gap } else { gap * 1.8 } && words[i].at - words[p[0]].at >= long
                 }
                 _ => true,
             };
@@ -269,7 +269,9 @@ impl Stager<'_> {
         if !st.levels.is_empty() {
             return;
         }
-        let mut words: Vec<(f32, [Vec3; 4], bool)> = st.words().map(|p| (p.sung, p.corners(), self.small(p))).collect();
+        let tail = |p: &Piece| self.shot.words.get(p.of).is_some_and(|w| w.tie == Tie::Tail);
+        // When, where, whether it leads up to the next, whether it belongs to the one before.
+        let mut words: Vec<(f32, [Vec3; 4], bool, bool)> = st.words().map(|p| (p.sung, p.corners(), self.leading(p), tail(p))).collect();
         words.sort_by(|a, b| a.0.total_cmp(&b.0));
         let Some(first) = words.first().map(|w| w.0) else { return };
         // Where one take ends and the next begins: never between small words and the one they
@@ -278,7 +280,7 @@ impl Stager<'_> {
         let mut since = first;
         for (k, (t, ..)) in words.iter().enumerate().skip(1) {
             let gone = t - since;
-            if words[k - 1].2 || words[k..].iter().all(|w| w.2) {
+            if words[k - 1].2 || words[k].3 || words[k..].iter().all(|w| w.2) {
                 continue;
             }
             if gone >= 0.95 || (gone >= 0.58 && self.on_beat(*t, 0.07)) {
@@ -299,7 +301,7 @@ impl Stager<'_> {
             let a = st.points.len();
             // With what was sung only just before the cut.
             let before = words[..from].iter().rev().take_while(|w| words[from].0 - w.0 < 0.34).count();
-            for (_, c, _) in &words[from - before..to] {
+            for (_, c, ..) in &words[from - before..to] {
                 st.points.extend(c);
             }
             let mut take = (self.r(530 + n as u32) * TAKES.len() as f32) as usize % TAKES.len();
@@ -371,7 +373,7 @@ impl Stager<'_> {
             return;
         }
         let bounds = |c: &[Vec3]| c.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
-        let mut words: Vec<(f32, [Vec3; 4], bool)> = st.words().map(|p| (p.sung, p.corners(), self.small(p))).collect();
+        let mut words: Vec<(f32, [Vec3; 4], bool)> = st.words().map(|p| (p.sung, p.corners(), self.leading(p))).collect();
         words.sort_by(|a, b| a.0.total_cmp(&b.0));
         let looks = std::mem::take(&mut st.looks);
         for (i, look) in looks.iter().enumerate() {
@@ -769,7 +771,7 @@ impl Stager<'_> {
                 // Words that come close together are one step,
                 // and small ones are one with what they lead up to.
                 while shown < order.len()
-                    && (self.shot.words[phrase[order[shown]]].at < at + 0.12 || shown > 0 && small_word(&self.shot.words[phrase[order[shown - 1]]]))
+                    && (self.shot.words[phrase[order[shown]]].at < at + 0.12 || shown > 0 && (leads(&self.shot.words[phrase[order[shown - 1]]]) || self.shot.words[phrase[order[shown]]].tie == Tie::Tail))
                 {
                     shown += 1;
                 }

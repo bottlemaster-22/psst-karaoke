@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    ops::Range,
     sync::{Arc, OnceLock},
 };
 
@@ -11,9 +12,13 @@ use cosmic_text::{
     SwashContent, Weight, Wrap,
 };
 
-use crate::{atlas::ShelfPacker, sdf};
+use crate::{
+    atlas::ShelfPacker,
+    sdf,
+    tongue::{self, Tongue},
+};
 
-/// The bundled family. Scripts it lacks fall back to the system's fonts.
+/// The bundled family. Scripts it lacks are set in the system's fonts.
 pub const FAMILY: &str = "Inter Display";
 /// The big narrow face of titles, set in capitals.
 pub const POSTER: &str = "Sofia Sans Extra Condensed";
@@ -71,6 +76,143 @@ pub struct TextBlock {
     pub lines: Vec<VisualLine>,
     pub width: f32,
     pub height: f32,
+    /// It is read from the right, and starts there.
+    pub leftward: bool,
+}
+
+/// What the bundled faces have no letters for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Script {
+    Japanese,
+    Chinese,
+    Traditional,
+    Korean,
+    Arabic,
+    Hebrew,
+    Thai,
+    Indic,
+    Emoji,
+    Signs,
+    /// Any other. All the fonts there are get asked for it.
+    Rare,
+}
+
+impl Script {
+    /// Which `c` is of, or `None` for one the bundled faces have. Han characters are `han`: the
+    /// Japanese, the Chinese and the Koreans draw some of them differently.
+    fn of(c: char, han: Script) -> Option<Self> {
+        Some(match c {
+            // The pictograms are in private places.
+            '\0'..='\u{24f}' | '\u{e000}'..='\u{f8ff}' => return None,
+            '\u{0590}'..='\u{05ff}' | '\u{fb1d}'..='\u{fb4f}' => Self::Hebrew,
+            '\u{0600}'..='\u{06ff}' | '\u{0750}'..='\u{077f}' | '\u{08a0}'..='\u{08ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}' => Self::Arabic,
+            '\u{0900}'..='\u{0dff}' => Self::Indic,
+            '\u{0e00}'..='\u{0e7f}' => Self::Thai,
+            '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7ff}' => Self::Korean,
+            _ if is_han(c) || matches!(c, '\u{3000}'..='\u{30ff}' | '\u{3190}'..='\u{33ff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ffef}') => han,
+            _ if c.is_whitespace() || bundled(c) => return None,
+            '\u{1f000}'..='\u{1faff}' => Self::Emoji,
+            '\u{2000}'..='\u{2bff}' => Self::Signs,
+            _ => Self::Rare,
+        })
+    }
+
+    /// Where Windows keeps faces for it: file names in its folder of fonts.
+    fn files(self) -> &'static [&'static str] {
+        match self {
+            Self::Japanese => &["YuGothB.ttc", "YuGothM.ttc", "YuGothR.ttc", "meiryob.ttc", "meiryo.ttc"],
+            Self::Chinese => &["msyhbd.ttc", "msyh.ttc"],
+            Self::Traditional => &["msjhbd.ttc", "msjh.ttc"],
+            Self::Korean => &["malgunbd.ttf", "malgun.ttf"],
+            Self::Arabic | Self::Hebrew => &["segoeuib.ttf", "seguisb.ttf", "segoeui.ttf"],
+            Self::Thai => &["LeelaUIb.ttf", "LeelawUI.ttf"],
+            Self::Indic => &["NirmalaB.ttf", "Nirmala.ttf", "Nirmala.ttc"],
+            Self::Emoji => &["seguiemj.ttf"],
+            Self::Signs => &["seguisym.ttf"],
+            Self::Rare => &[],
+        }
+    }
+
+    /// The names of faces for it on Windows, macOS and Linux, best first.
+    fn faces(self) -> &'static [&'static str] {
+        match self {
+            Self::Japanese => &[
+                "Yu Gothic UI",
+                "Yu Gothic",
+                "Meiryo UI",
+                "Meiryo",
+                "Hiragino Sans",
+                "Hiragino Kaku Gothic ProN",
+                "Noto Sans CJK JP",
+                "Noto Sans JP",
+                "Source Han Sans JP",
+                "IPAPGothic",
+                "IPAexGothic",
+                "VL PGothic",
+                "TakaoPGothic",
+                "MS PGothic",
+            ],
+            Self::Chinese => &[
+                "Microsoft YaHei UI",
+                "Microsoft YaHei",
+                "PingFang SC",
+                "Hiragino Sans GB",
+                "Noto Sans CJK SC",
+                "Noto Sans SC",
+                "Source Han Sans SC",
+                "Source Han Sans CN",
+                "WenQuanYi Micro Hei",
+                "WenQuanYi Zen Hei",
+                "SimHei",
+            ],
+            Self::Traditional => &[
+                "Microsoft JhengHei UI",
+                "Microsoft JhengHei",
+                "PingFang TC",
+                "Noto Sans CJK TC",
+                "Noto Sans TC",
+                "Source Han Sans TC",
+                "Microsoft YaHei UI",
+                "WenQuanYi Zen Hei",
+            ],
+            Self::Korean => &["Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "Source Han Sans KR", "NanumGothic", "UnDotum", "WenQuanYi Zen Hei"],
+            Self::Arabic => &["Segoe UI", "Geeza Pro", "Noto Sans Arabic", "Noto Kufi Arabic", "DejaVu Sans"],
+            Self::Hebrew => &["Segoe UI", "Arial Hebrew", "Noto Sans Hebrew", "DejaVu Sans"],
+            Self::Thai => &["Leelawadee UI", "Thonburi", "Noto Sans Thai", "Loma", "Garuda", "FreeSans"],
+            Self::Indic => &["Nirmala UI", "Kohinoor Devanagari", "Noto Sans Devanagari", "Lohit Devanagari", "FreeSans"],
+            Self::Emoji => &["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Twemoji Mozilla"],
+            Self::Signs => &["Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols2", "Noto Sans Symbols", "DejaVu Sans", "Yu Gothic UI"],
+            Self::Rare => &[],
+        }
+    }
+
+    /// What `text` is written in, stretch by stretch: `None` where the bundled faces do.
+    fn runs(text: &str, han: Script) -> Vec<(Range<usize>, Option<Self>)> {
+        let mut runs: Vec<(Range<usize>, Option<Self>)> = Vec::new();
+        for (at, c) in text.char_indices() {
+            let end = at + c.len_utf8();
+            // Accents, joiners and tones of skin go with what they are put on.
+            let mark = matches!(c, '\u{300}'..='\u{36f}' | '\u{200b}'..='\u{200f}' | '\u{20d0}'..='\u{20ff}' | '\u{3099}' | '\u{309a}' | '\u{fe00}'..='\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
+            match runs.last_mut() {
+                Some((range, _)) if mark => range.end = end,
+                Some((range, script)) if *script == Self::of(c, han) => range.end = end,
+                _ => runs.push((at..end, Self::of(c, han))),
+            }
+        }
+        runs
+    }
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c, '\u{2e80}'..='\u{2fdf}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Whether the bundled family has a letter for `c`.
+fn bundled(c: char) -> bool {
+    static FACE: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
+    FACE.get_or_init(|| ttf_parser::Face::parse(DISPLAY_FACE, 0).ok())
+        .as_ref()
+        .is_some_and(|f| f.glyph_index(c).is_some())
 }
 
 /// How wide the widest part of a shaped text is that no row can end in: a word, or one character
@@ -169,6 +311,12 @@ pub struct TextEngine {
     fonts: FontSystem,
     swash: SwashCache,
     pub atlas: Atlas,
+    /// The language of what is set.
+    tongue: Tongue,
+    /// The scripts whose faces have been fetched from the system, and the face each is set in at
+    /// each weight.
+    fetched: Vec<Script>,
+    faces: HashMap<(Script, u16), Option<(&'static str, Weight)>>,
 }
 
 impl Default for TextEngine {
@@ -182,22 +330,116 @@ impl TextEngine {
         Self::with_fonts(&[])
     }
 
-    /// The bundled family plus `extra` font files, and the system's fonts for other scripts.
+    /// The bundled family plus `extra` font files. The system's fonts come in when a text has
+    /// letters these lack: every family that is asked for looks into the file of every face
+    /// there is, and there are hundreds.
     pub fn with_fonts(extra: &[&'static [u8]]) -> Self {
         let mut db = fontdb::Database::new();
         for font in FONTS.iter().chain(extra) {
             db.load_font_source(fontdb::Source::Binary(Arc::new(*font)));
-        }
-        // Other scripts (CJK, Arabic, emoji...) come from the system.
-        for face in system_fonts().faces() {
-            db.push_face_info(face.clone());
         }
         let locale = sys_locale_or_default();
         Self {
             fonts: FontSystem::new_with_locale_and_db(locale, db),
             swash: SwashCache::new(),
             atlas: Atlas::new(1024),
+            tongue: Tongue::English,
+            fetched: Vec::new(),
+            faces: HashMap::new(),
         }
+    }
+
+    /// The language of what is set from here on: it tells whose Han characters are meant.
+    pub fn speak(&mut self, tongue: Tongue) {
+        self.tongue = tongue;
+    }
+
+    /// Whose Han characters `text` has.
+    fn han(&self, text: &str) -> Script {
+        let of = |tongue| match tongue {
+            Tongue::Japanese => Some(Script::Japanese),
+            Tongue::Korean => Some(Script::Korean),
+            Tongue::Chinese => Some(Script::Chinese),
+            Tongue::Traditional => Some(Script::Traditional),
+            _ => None,
+        };
+        if text.chars().any(|c| matches!(c, '\u{3040}'..='\u{30ff}')) || !text.chars().any(is_han) {
+            return Script::Japanese;
+        }
+        of(self.tongue).unwrap_or(if tongue::simplified(text) { Script::Chinese } else { Script::Japanese })
+    }
+
+    /// Fetches the system's faces for `script`, once.
+    fn fetch(&mut self, script: Script) {
+        if self.fetched.contains(&script) {
+            return;
+        }
+        self.fetched.push(script);
+        self.faces.clear();
+        let db = self.fonts.db_mut();
+        if script == Script::Rare {
+            for face in system_fonts().faces() {
+                db.push_face_info(face.clone());
+            }
+            return;
+        }
+        if cfg!(windows) {
+            let windows = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+            let folder = std::path::Path::new(&windows).join("Fonts");
+            let before = db.len();
+            for file in script.files() {
+                let _ = db.load_font_file(folder.join(file));
+            }
+            if db.len() > before {
+                return;
+            }
+        }
+        let named = |f: &fontdb::FaceInfo, name: &str| f.families.iter().any(|(n, _)| n == name);
+        if let Some(name) = script.faces().iter().find(|name| system_fonts().faces().any(|f| named(f, name))) {
+            for face in system_fonts().faces().filter(|f| named(f, name)) {
+                db.push_face_info(face.clone());
+            }
+        }
+    }
+
+    /// The face `script` is set in where the bundled ones are `weight`: its name, and the weight
+    /// of the cut that comes closest.
+    fn face(&mut self, script: Script, weight: Weight) -> Option<(&'static str, Weight)> {
+        self.fetch(script);
+        // What one of these lacks another may have.
+        if matches!(script, Script::Japanese | Script::Chinese | Script::Traditional) {
+            for other in [Script::Japanese, Script::Chinese, Script::Traditional] {
+                self.fetch(other);
+            }
+        }
+        let db = self.fonts.db();
+        *self.faces.entry((script, weight.0)).or_insert_with(|| {
+            script.faces().iter().find_map(|&name| {
+                db.faces()
+                    .filter(|f| f.style == fontdb::Style::Normal && f.families.iter().any(|(n, _)| n == name))
+                    .min_by_key(|f| (f.weight.0.abs_diff(weight.0), u16::MAX - f.weight.0))
+                    .map(|f| (name, f.weight))
+            })
+        })
+    }
+
+    /// Puts `text` into `buffer`: in the face `attrs` names, and in the system's where that has no
+    /// letters for it.
+    fn set(&mut self, buffer: &mut Buffer, text: &str, attrs: &Attrs) {
+        let runs = if text.is_ascii() { Vec::new() } else { Script::runs(text, self.han(text)) };
+        if runs.iter().all(|(_, script)| script.is_none()) {
+            buffer.set_text(text, attrs, Shaping::Advanced, None);
+            return;
+        }
+        let spans: Vec<(&str, Attrs)> = runs
+            .into_iter()
+            .map(|(range, script)| {
+                let own = attrs.clone();
+                let face = script.and_then(|s| self.face(s, attrs.weight));
+                (&text[range], face.map_or(own.clone(), |(name, weight)| own.family(Family::Name(name)).weight(weight)))
+            })
+            .collect();
+        buffer.set_rich_text(spans, attrs, Shaping::Advanced, None);
     }
 
     /// Shapes and wraps `text` to `width`, rasterizing any glyphs the atlas lacks.
@@ -211,7 +453,7 @@ impl TextEngine {
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, style.line_height));
         buffer.set_size(width, None);
         buffer.set_wrap(Wrap::WordOrGlyph);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        self.set(&mut buffer, text, &attrs);
         buffer.shape_until_scroll(&mut self.fonts, false);
         self.block(&buffer, style)
     }
@@ -223,10 +465,13 @@ impl TextEngine {
             .family(Family::Name(FAMILY))
             .weight(style.weight)
             .letter_spacing(-0.018);
+        if let Some(block) = self.layout_phrases(text, style, &attrs, width, center) {
+            return block;
+        }
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, style.line_height));
         buffer.set_size(Some(width), None);
         buffer.set_wrap(Wrap::WordOrGlyph);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        self.set(&mut buffer, text, &attrs);
         if center {
             for line in buffer.lines.iter_mut() {
                 line.set_align(Some(cosmic_text::Align::Center));
@@ -252,14 +497,107 @@ impl TextEngine {
             buffer.shape_until_scroll(&mut self.fonts, false);
         }
         let mut block = self.block(&buffer, style);
-        if center {
-            let dx = (width - narrow) * 0.5;
+        if center || block.leftward {
+            let dx = (width - narrow) * if center { 0.5 } else { 1.0 };
             for glyph in &mut block.glyphs {
                 glyph.rect[0] += dx;
                 glyph.advance = glyph.advance.map(|x| x + dx);
             }
         }
         block
+    }
+
+    /// A verse in a script that by rule may be cut after any character, in rows that end where a
+    /// phrase does. `None` for other scripts, for one that needs one row only, and for one with a
+    /// phrase too long for a row.
+    fn layout_phrases(&mut self, text: &str, style: TextStyle, attrs: &Attrs, width: f32, center: bool) -> Option<TextBlock> {
+        let starts = self.tongue.rows(text)?;
+        let line = |engine: &mut Self, text: &str| {
+            let mut buffer = Buffer::new(&mut engine.fonts, Metrics::new(style.size, style.line_height));
+            buffer.set_size(None, None);
+            buffer.set_wrap(Wrap::None);
+            engine.set(&mut buffer, text, attrs);
+            buffer.shape_until_scroll(&mut engine.fonts, false);
+            buffer
+        };
+        // How far each phrase goes, without and with the space after it.
+        let mut far = vec![[0.0f32; 2]; starts.len()];
+        for run in line(self, text).layout_runs() {
+            for glyph in run.glyphs {
+                let phrase = &mut far[starts.partition_point(|&s| s <= glyph.start).saturating_sub(1)];
+                phrase[1] += glyph.w;
+                if !text.get(glyph.start..glyph.end).unwrap_or("").trim().is_empty() {
+                    phrase[0] = phrase[1];
+                }
+            }
+        }
+        // As few rows as there can be.
+        let (mut count, mut x) = (1, 0.0);
+        for [ink, all] in &far {
+            if *ink > width {
+                return None;
+            }
+            if x > 0.0 && x + ink > width {
+                count += 1;
+                x = 0.0;
+            }
+            x += all;
+        }
+        if count < 2 {
+            return None;
+        }
+        // Of all the ways to cut it into that many the one with the rows most alike, and cut at
+        // spaces where it has some: the cost of each, and the phrase its last row starts with.
+        let n = starts.len();
+        let spaced: Vec<bool> = starts.iter().map(|&s| s > 0 && text[..s].ends_with(char::is_whitespace)).collect();
+        let odd = if spaced.contains(&true) { 0.3 } else { 0.0 };
+        let mut best = vec![vec![(f32::MAX, 0); n + 1]; count + 1];
+        best[0][0].0 = 0.0;
+        for row in 1..=count {
+            for from in 0..n {
+                let before = best[row - 1][from].0;
+                if before == f32::MAX {
+                    continue;
+                }
+                let cut = if from == 0 || spaced[from] { 0.0 } else { odd };
+                let mut x = 0.0;
+                for to in from..n {
+                    let wide = x + far[to][0];
+                    if wide > width {
+                        break;
+                    }
+                    x += far[to][1];
+                    let cost = before + cut + (1.0 - wide / width).powi(2);
+                    if cost < best[row][to + 1].0 {
+                        best[row][to + 1] = (cost, from);
+                    }
+                }
+            }
+        }
+        let (mut rows, mut end) = (vec![text.len()], n);
+        for row in (1..=count).rev() {
+            end = best[row][end].1;
+            rows.push(starts[end]);
+        }
+        rows.reverse();
+        let mut whole = TextBlock::default();
+        for (k, row) in rows.windows(2).enumerate() {
+            let buffer = line(self, text[row[0]..row[1]].trim_end());
+            let block = self.block(&buffer, style);
+            let dx = if center { (width - block.width) * 0.5 } else { 0.0 };
+            let top = k as f32 * style.line_height;
+            whole.glyphs.extend(block.glyphs.into_iter().map(|g| Glyph {
+                rect: [g.rect[0] + dx, g.rect[1] + top, g.rect[2], g.rect[3]],
+                advance: g.advance.map(|x| x + dx),
+                byte: g.byte + row[0],
+                visual_line: k as u32,
+                ..g
+            }));
+            whole.lines.push(VisualLine { top, height: style.line_height });
+            whole.width = whole.width.max(block.width);
+            whole.height = top + style.line_height;
+        }
+        Some(whole)
     }
 
     /// The glyphs of a shaped buffer.
@@ -271,6 +609,7 @@ impl TextEngine {
         let size = self.atlas.size() as f32;
         let mut block = TextBlock::default();
         for (index, run) in buffer.layout_runs().enumerate() {
+            block.leftward |= index == 0 && run.rtl;
             block.lines.push(VisualLine {
                 top: run.line_top,
                 height: run.line_height,
@@ -322,8 +661,17 @@ impl TextEngine {
         if italic {
             attrs = attrs.style(cosmic_text::Style::Italic);
         }
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        let own = matches!(family, FAMILY | POSTER);
+        if own {
+            self.set(&mut buffer, text, &attrs);
+        } else {
+            buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        }
         buffer.shape_until_scroll(&mut self.fonts, false);
+        if !own && buffer.layout_runs().any(|run| run.glyphs.iter().any(|g| g.glyph_id == 0)) {
+            // It has letters none of the faces with us knows.
+            return self.shape(text, FAMILY, italic, Weight::BOLD);
+        }
         let mut letters = Vec::with_capacity(text.len());
         let mut advance = 0.0f32;
         for run in buffer.layout_runs().take(1) {
@@ -476,6 +824,90 @@ mod tests {
             .take_while(|g| g.visual_line == 0)
             .count();
         assert!(first_line_glyphs > 0 && first_line_glyphs < block.glyphs.len());
+    }
+
+    #[test]
+    fn scripts_are_told_apart() {
+        let of = |text| {
+            let runs = Script::runs(text, Script::Japanese);
+            runs.into_iter().map(|(range, script)| (&text[range], script)).collect::<Vec<_>>()
+        };
+        assert_eq!(of("Neon – ночь é"), [("Neon – ночь é", None)]);
+        assert_eq!(of("夜の「Neon」!"), [("夜の「", Some(Script::Japanese)), ("Neon", None), ("」", Some(Script::Japanese)), ("!", None)]);
+        assert_eq!(of("ليل 1"), [("ليل", Some(Script::Arabic)), (" 1", None)]);
+        assert_eq!(of("네온"), [("네온", Some(Script::Korean))]);
+        assert_eq!(of("👍🏽"), [("👍🏽", Some(Script::Emoji))]);
+        let mut engine = TextEngine::new();
+        assert_eq!(engine.han("夜"), Script::Japanese);
+        assert_eq!(engine.han("这么近"), Script::Chinese);
+        engine.speak(Tongue::Korean);
+        assert_eq!(engine.han("夜"), Script::Korean);
+        assert_eq!(engine.han("夜の"), Script::Japanese);
+    }
+
+    #[test]
+    fn system_fonts_wait_until_they_are_needed() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle {
+            size: 32.0,
+            line_height: 40.0,
+            weight: Weight::BOLD,
+        };
+        let own = engine.fonts.db().len();
+        engine.layout("Dancing – до утра, où ça", style, None);
+        assert_eq!(engine.fonts.db().len(), own);
+        assert!(engine.fetched.is_empty());
+        engine.layout("夜", style, None);
+        assert!(engine.fetched.contains(&Script::Japanese) && !engine.fetched.contains(&Script::Arabic));
+    }
+
+    #[test]
+    fn rows_end_where_phrases_do() {
+        let mut engine = TextEngine::new();
+        engine.speak(Tongue::Japanese);
+        let style = TextStyle {
+            size: 40.0,
+            line_height: 48.0,
+            weight: Weight::BOLD,
+        };
+        let text = "夜の街でネオンがずっと揺れているのを見ていた";
+        let starts = Tongue::Japanese.rows(text).unwrap();
+        for width in [260.0, 340.0, 500.0] {
+            let block = engine.layout_verse(text, style, width, false);
+            assert!(block.lines.len() > 1 && block.width <= width + 1.0, "{} rows in {width}", block.lines.len());
+            for k in 0..block.lines.len() as u32 {
+                let first = block.glyphs.iter().filter(|g| g.visual_line == k).map(|g| g.byte).min().unwrap();
+                assert!(starts.contains(&first), "a row starts inside a phrase: {}", &text[first..]);
+            }
+            assert!(block.glyphs.iter().map(|g| g.byte).eq(text.char_indices().map(|(i, _)| i)));
+        }
+        // Korean has spaces, and rows end at them.
+        let text = "네온 불빛이 흔들리는 밤에 너와 나";
+        let block = engine.layout_verse(text, style, 260.0, true);
+        assert!(block.lines.len() > 1);
+        for k in 1..block.lines.len() as u32 {
+            let first = block.glyphs.iter().filter(|g| g.visual_line == k).map(|g| g.byte).min().unwrap();
+            assert!(text[..first].ends_with(' '));
+        }
+    }
+
+    #[test]
+    fn leftward_verses_start_at_the_right() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle {
+            size: 40.0,
+            line_height: 48.0,
+            weight: Weight::BOLD,
+        };
+        for width in [300.0, 460.0, 900.0] {
+            let block = engine.layout_verse("הלב שלי דופק חזק מדי", style, width, false);
+            assert!(block.leftward);
+            for k in 0..block.lines.len() as u32 {
+                let right = block.glyphs.iter().filter(|g| g.visual_line == k).map(|g| g.advance[1]).fold(0.0, f32::max);
+                assert!((right - width).abs() < 12.0, "row {k} ends at {right} of {width}");
+            }
+        }
+        assert!(!engine.layout_verse("My heart is beating", style, 300.0, false).leftward);
     }
 
     #[test]

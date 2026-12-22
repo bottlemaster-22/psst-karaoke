@@ -1914,9 +1914,9 @@ fn about(app: &mut App, ui: &mut Ui) {
     ui.label(
         egui::RichText::new(
             "A fast Spotify player. Built on psst by Jan Pochyla and contributors, under the MIT \
-             license. Fonts: Inter, Anton, Archivo Black, Barlow Condensed, DM Serif Display, \
-             Pacifico, Permanent Marker, Poppins, Rubik Mono One, Sacramento, Space Mono, \
-             UnifrakturMaguntia and Young Serif, under the SIL Open Font License or Apache 2.0.",
+             license. Fonts: Inter, Sofia Sans, and those of Dynamic Lyrics from Google Fonts, under \
+             the SIL Open Font License or Apache 2.0. Lines of Japanese, Chinese and Thai are \
+             broken by the models of BudouX, under Apache 2.0.",
         )
         .font(theme::body(13.0))
         .color(theme::TEXT_DIM),

@@ -11,6 +11,7 @@ use crate::kinetic::{
     genre::Genre,
     lexicon,
 };
+use crate::tongue;
 
 /// The places a film can play in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -484,8 +485,8 @@ fn choose_apart(film: &Film, shot: &Shot, lead: &[&Word], recent: &[Staging], rn
     use Staging::*;
     let n = lead.len();
     let len = (shot.end - shot.start).max(0.3);
-    let letters: usize = lead.iter().map(|w| w.text.chars().count() + 1).sum();
-    let strong = lead.iter().filter(|w| !lexicon::is_stopword(&w.text)).count();
+    let letters: usize = lead.iter().map(|w| tongue::length(&w.text) + 1).sum();
+    let strong = lead.iter().filter(|w| !w.small).count();
     // Said over and over, or short enough to be.
     let bare: Vec<String> = lead.iter().map(|w| lexicon::bare(&w.text)).collect();
     let chant = (1..bare.len()).any(|i| bare[i] == bare[i - 1] || (i >= 3 && bare[i] == bare[i - 2] && bare[i - 1] == bare[i - 3]));
@@ -563,8 +564,8 @@ fn choose(film: &Film, shot: &Shot, lead: &[&Word], world: World, recent: &[Stag
     let pace = n as f32 / len;
     let loud = shot.energy;
     let soft = matches!(film.look, Look::Dream | Look::Editorial | Look::Film);
-    let letters: usize = lead.iter().map(|w| w.text.chars().count()).sum();
-    let strong = lead.iter().filter(|w| !lexicon::is_stopword(&w.text)).count();
+    let letters: usize = lead.iter().map(|w| tongue::length(&w.text)).sum();
+    let strong = lead.iter().filter(|w| !w.small).count();
     let mut fit: Vec<(Staging, f32)> = vec![(Poster, 1.0)];
     let mut add = |s: Staging, w: f32| fit.push((s, w));
     if n >= 3 {

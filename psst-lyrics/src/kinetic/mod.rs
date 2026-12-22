@@ -6,7 +6,7 @@ pub mod director;
 pub mod film;
 pub mod genre;
 pub mod hearing;
-mod lexicon;
+pub(crate) mod lexicon;
 pub mod music;
 pub mod palette;
 mod show;

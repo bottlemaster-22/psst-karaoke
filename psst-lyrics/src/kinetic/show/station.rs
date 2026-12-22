@@ -398,6 +398,38 @@ impl Prop {
 }
 
 impl Station {
+    /// The line set the other way round, for scripts that run from right to left: where things
+    /// stand is mirrored, the things are not.
+    pub fn mirror(&mut self) {
+        let flip = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        for p in &mut self.pieces {
+            p.place = flip * p.place * flip;
+            p.trail.1.x = -p.trail.1.x;
+            p.away.x = -p.away.x;
+            p.drift.x = -p.drift.x;
+        }
+        for p in &mut self.props {
+            p.place = flip * p.place * flip;
+            p.from.x = -p.from.x;
+        }
+        for p in self.points.iter_mut().chain(self.knocks.iter_mut().map(|k| &mut k.place)).chain([&mut self.slide]) {
+            p.x = -p.x;
+        }
+        for l in &mut self.looks {
+            l.turn[0] = -l.turn[0];
+            l.roll = -l.roll;
+        }
+        for a in &mut self.angle {
+            a.yaw = -a.yaw;
+            a.roll = -a.roll;
+        }
+        for l in &mut self.levels {
+            l.place = flip * l.place * flip;
+            l.turn = -l.turn;
+        }
+        self.safe = [-self.safe[2], self.safe[1], -self.safe[0], self.safe[3]];
+    }
+
     /// The camera at song time `t`, on this line alone.
     pub fn pose(&self, t: f32, aspect: f32) -> Pose {
         if !self.levels.is_empty() {

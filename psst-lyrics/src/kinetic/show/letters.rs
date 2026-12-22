@@ -8,6 +8,7 @@ use glam::Vec2;
 
 use crate::{
     kinetic::film::Face,
+    tongue,
     space::{
         mesh::{self, Body},
         Engine, MeshId,
@@ -57,6 +58,10 @@ pub struct Word {
     pub letters: Vec<Letter>,
     /// The box round all its letters: left, bottom, right, top.
     pub ink: [f32; 4],
+    /// Its letters hold on to each other and move as one.
+    pub joined: bool,
+    /// Its last letter is the leftmost.
+    pub leftward: bool,
 }
 
 impl Word {
@@ -84,7 +89,8 @@ pub struct Sizes {
 #[derive(Default)]
 pub struct Letters {
     glyphs: Vec<Glyph>,
-    by_key: HashMap<(CacheKey, bool), Option<u32>>,
+    /// By letter, whether it is delicate, and how much larger than in its font, in thousandths.
+    by_key: HashMap<(CacheKey, bool, u32), Option<u32>>,
     words: HashMap<(Face, String), Option<Arc<Word>>>,
     sizes: HashMap<Face, Sizes>,
 }
@@ -120,20 +126,60 @@ impl Letters {
         // Wide and slanted letters need more between words than their font gives them, more so
         // with their sides showing.
         let space = (width("H H") - width("HH")).max(0.48 * width("o")).clamp(0.2, 0.5);
-        let cap = self.cut(text, face, "H").map_or(0.7, |w| w.ink[3].max(0.2));
+        let cap = match self.square(text, face) {
+            Some((_, high)) => high,
+            None => self.latin(text, face),
+        };
         let sizes = Sizes { cap, space };
         self.sizes.insert(face, sizes);
         sizes
     }
 
+    /// How high the capitals of `face` stand.
+    fn latin(&mut self, text: &mut TextEngine, face: Face) -> f32 {
+        self.set(text, face, "H", 1.0, 0.0).map_or(0.7, |w| w.ink[3].max(0.2))
+    }
+
+    /// For a face whose letters fill squares, where those stand from the line and how high
+    /// they are.
+    fn square(&mut self, text: &mut TextEngine, face: Face) -> Option<(f32, f32)> {
+        if !face.square() {
+            return None;
+        }
+        let of = if matches!(face, Face::BlackHan | Face::SongMyung) { "한" } else { "国" };
+        let ink = self.set(text, face, of, 1.0, 0.0)?.ink;
+        Some((ink[1], (ink[3] - ink[1]).max(0.2)))
+    }
+
+    /// `shown` in `face`, or in one like it that has the letters, as large as `face` would
+    /// have them.
     fn cut(&mut self, text: &mut TextEngine, face: Face, shown: &str) -> Option<Word> {
+        let own = face.speaking(shown);
+        let square = self.square(text, own).filter(|_| shown.chars().any(tongue::broad));
+        let (foot, high) = square.unwrap_or_else(|| (0.0, self.latin(text, own)));
+        let scale = if own == face && (square.is_some() || !own.square()) {
+            1.0
+        } else {
+            // Capitals among characters are a little lower than those are.
+            self.sizes(text, face).cap * if square.is_none() && face.square() { 0.9 } else { 1.0 } / high
+        };
+        self.set(text, own, shown, scale, -foot * scale)
+    }
+
+    /// `shown` in `face`, `scale` times as large and `up` from the line.
+    fn set(&mut self, text: &mut TextEngine, face: Face, shown: &str, scale: f32, up: f32) -> Option<Word> {
         let (shaped, _) = text.shape(shown, face.family(), face.italic(), Weight(face.weight()));
+        let scale = (scale * 1000.0).round() / 1000.0;
         let mut word = Word {
             letters: Vec::with_capacity(shaped.len()),
             ink: [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+            joined: tongue::joined(shown),
+            leftward: tongue::leftward(shown),
         };
-        for l in shaped {
-            let Some(glyph) = self.glyph(text, face, l.key) else { continue };
+        for mut l in shaped {
+            l.x *= scale;
+            l.y = l.y * scale + up;
+            let Some(glyph) = self.glyph(text, face, l.key, scale) else { continue };
             let ink = self.glyphs[glyph as usize].ink;
             let b = [ink[0] + l.x, ink[1] + l.y, ink[2] + l.x, ink[3] + l.y];
             word.ink = [
@@ -152,14 +198,15 @@ impl Letters {
         (!word.letters.is_empty()).then_some(word)
     }
 
-    fn glyph(&mut self, text: &mut TextEngine, face: Face, key: CacheKey) -> Option<u32> {
+    fn glyph(&mut self, text: &mut TextEngine, face: Face, key: CacheKey, scale: f32) -> Option<u32> {
         let delicate = face.delicate();
-        if let Some(found) = self.by_key.get(&(key, delicate)) {
+        let own = (key, delicate, (scale * 1000.0).round() as u32);
+        if let Some(found) = self.by_key.get(&own) {
             return *found;
         }
         let rings = text
             .outline(key)
-            .map(|commands| mesh::flatten(&commands, 1.0 / OUTLINE_SIZE, 0.0016))
+            .map(|commands| mesh::flatten(&commands, scale / OUTLINE_SIZE, 0.0016))
             .filter(|r| !r.is_empty());
         let id = rings.map(|rings| {
             let mut ink = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -175,7 +222,7 @@ impl Letters {
             });
             self.glyphs.len() as u32 - 1
         });
-        self.by_key.insert((key, delicate), id);
+        self.by_key.insert(own, id);
         id
     }
 
@@ -282,8 +329,8 @@ impl Letters {
 /// The word as shown: sentence punctuation trimmed from its ends, capitals for faces set in
 /// capitals. Symbols that belong to the word stay: $uicideboy$, #1, 100%, A$AP.
 pub fn shown(face: Face, raw: &str) -> String {
-    let loose = |c: char| c.is_whitespace() || ",.;:\"“”„«»()[]{}…–—-_/\\¿¡‘".contains(c);
-    let trimmed = raw.trim_matches(loose).trim_start_matches(['!', '?']);
+    let loose = |c: char| c.is_whitespace() || ",.;:\"“”„«»()[]{}…–—-_/\\¿¡‘、。，．：；・･「」『』（）【】〈〉《》〜～،؛।".contains(c);
+    let trimmed = raw.trim_matches(loose).trim_start_matches(['!', '?', '！', '？']);
     let text = if trimmed.is_empty() { raw.trim() } else { trimmed };
     if face.caps() {
         text.to_uppercase()

@@ -196,6 +196,10 @@ fn run() -> Result<(), String> {
     film_shot.width = shot.width;
     film_shot.height = shot.height;
     film_shot.track = shot.track;
+    shot.lrc.clone_from(&film_shot.lrc);
+    shot.title.clone_from(&film_shot.title);
+    shot.artist.clone_from(&film_shot.artist);
+    shot.cover.clone_from(&film_shot.cover);
     if audit {
         println!("{}", psst_lyrics::film_audit(&film_shot)?);
         return Ok(());

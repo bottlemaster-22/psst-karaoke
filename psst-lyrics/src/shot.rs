@@ -30,6 +30,11 @@ pub struct Shot {
     pub center: bool,
     /// A song folder as Psst keeps it, in place of a demo track; no words are printed.
     pub song: Option<PathBuf>,
+    /// A song of your own in its place: words in LRC form, and what it is called.
+    pub lrc: Option<PathBuf>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub cover: Option<PathBuf>,
     /// A steady beat at this tempo, as if heard, when the song folder has none.
     pub bpm: Option<f32>,
     /// Song times to show in one sheet, in order, instead of the frame at `at`.
@@ -56,6 +61,10 @@ impl Default for Shot {
             idle: false,
             center: false,
             song: None,
+            lrc: None,
+            title: None,
+            artist: None,
+            cover: None,
             bpm: None,
             times: Vec::new(),
             columns: 2,
@@ -126,8 +135,22 @@ fn setup(shot: &Shot) -> Result<Offscreen, String> {
         Some(dir) => kept_song(dir)?,
         None => {
             let track = &demo::tracks()[shot.track % 2];
-            let art = cover::from_image(demo::cover(shot.track));
-            (track.info.clone(), track.lyrics(), art, None)
+            let art = match &shot.cover {
+                Some(path) => cover::from_image(open_image(path)?),
+                None => cover::from_image(demo::cover(shot.track)),
+            };
+            let (mut info, mut lyrics) = (track.info.clone(), track.lyrics());
+            if let Some(path) = &shot.lrc {
+                let words = std::fs::read_to_string(path).map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+                lyrics.lines = parse_lrc(&words);
+                info.duration_ms = lyrics.lines.last().map_or(0, |l| l.start_ms) + 10_000;
+            }
+            for (own, of) in [(&mut info.title, &shot.title), (&mut info.artist, &shot.artist)] {
+                if let Some(name) = of {
+                    own.clone_from(name);
+                }
+            }
+            (info, lyrics, art, None)
         }
     };
     let duration = info.duration_ms as f32 / 1000.0;

@@ -178,7 +178,7 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
     let mut out: Vec<Spot> = Vec::new();
     for (j, st) in b.stations.iter().enumerate() {
         // What the line itself names.
-        let said = film.shots[st.shot].words.iter().find_map(|w| Thing::meant(&lexicon::bare(&w.text)));
+        let said = film.shots[st.shot].words.iter().find_map(|w| Thing::meant(&lexicon::bare(film.tongue.key(&w.text))));
         let said = said.filter(|t| fits(*t, world));
         let want = match said {
             Some(_) => 2,

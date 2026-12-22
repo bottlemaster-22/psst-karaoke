@@ -4426,6 +4426,7 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia",
+ "ttf-parser",
  "wgpu",
  "windows-sys 0.59.0",
  "winit",

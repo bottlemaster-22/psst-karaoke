@@ -21,6 +21,7 @@ use crate::{
     model::{Focus, Line, Song},
     spring::Spring,
     text::{TextBlock, TextEngine, TextStyle, POSTER},
+    tongue::Tongue,
 };
 
 const SLOT_TITLE: usize = 0;
@@ -377,6 +378,8 @@ struct LineView {
     height: f32,
     /// When each word starts and where its middle is, from the line's corner.
     spots: Vec<(f32, [f32; 2])>,
+    /// It is read from the right: it stands there, and grows from there.
+    leftward: bool,
     y: Spring,
     opacity: Spring,
     blur: Spring,
@@ -392,6 +395,7 @@ impl LineView {
         Self {
             height,
             spots: Vec::new(),
+            leftward: false,
             y: Spring::new(0.0, 1.35, 0.74),
             opacity: Spring::new(0.0, 2.2, 1.0),
             blur: Spring::new(0.0, 2.2, 1.0),
@@ -418,6 +422,8 @@ pub struct Scene {
     track: Option<TrackInfo>,
     duration: f64,
     song: Song,
+    /// The language it is in.
+    tongue: Tongue,
     lyrics: LyricsState,
     lines: Vec<LineView>,
     interludes: Vec<InterludeView>,
@@ -519,6 +525,7 @@ impl Scene {
             track: None,
             duration: 0.0,
             song: Song::default(),
+            tongue: Tongue::English,
             lyrics: LyricsState::Nothing,
             lines: Vec::new(),
             interludes: Vec::new(),
@@ -682,6 +689,11 @@ impl Scene {
             return;
         }
         self.song = Song::build(payload.status, &payload.lines, self.duration);
+        let tongue = Tongue::of(self.song.lines.iter().map(|l| l.text.as_str()));
+        if tongue != self.tongue {
+            self.tongue = tongue;
+            self.dirty |= DIRTY_TRACK;
+        }
         let status = if self.song.lines.is_empty() {
             LyricsStatus::Missing
         } else if self.song.synced {
@@ -1178,6 +1190,7 @@ impl Scene {
     }
 
     fn rebuild(&mut self, text: &mut TextEngine) {
+        text.speak(self.tongue);
         for _ in 0..4 {
             if self.lyrics_dirty {
                 self.layout_lyrics(text);
@@ -1213,6 +1226,7 @@ impl Scene {
             let (lead, behind) = voices(&line.text);
             let small = if lead.text.is_empty() { 0.82 } else { BACKING };
             let mut height = 0.0;
+            let mut leftward = false;
             let mut spots = Vec::with_capacity(line.words.len());
             for (voice, size, weight, flags) in [
                 (lead, 1.0, Weight::BOLD, 0),
@@ -1227,6 +1241,7 @@ impl Scene {
                     weight,
                 };
                 let block = text.layout_verse(&voice.text, style, l.column_w, self.center);
+                leftward |= block.leftward && !self.center;
                 push_line_glyphs(
                     &mut self.lyric_glyphs,
                     &mut spots,
@@ -1245,6 +1260,7 @@ impl Scene {
             }
             self.lines[index].height = height;
             self.lines[index].spots = spots;
+            self.lines[index].leftward = leftward;
         }
         if !keep || self.interludes.len() != self.song.interludes.len() {
             self.interludes = self
@@ -1683,9 +1699,10 @@ impl Scene {
                 & view.active.settle(0.002);
             moving |= !settled || wall < view.release_at;
 
+            let across = if view.leftward { l.column_w * (1.0 - view.scale.value) } else { 0.0 };
             self.line_states[UI_SLOTS + index] = LineState {
                 a: [
-                    l.column_x,
+                    l.column_x + across,
                     view.y.value,
                     view.scale.value,
                     view.opacity.value,
@@ -2074,21 +2091,26 @@ impl Scene {
                 * smooth(0.0, 0.45, (t - gap.start) as f32)
                 * smooth(0.02, 0.4, left);
             let (pitch, thick) = (l.dot * 0.6, l.dot * 0.3);
+            // It stands with the line that follows, and fills up the way that is read.
+            let leftward = self.lines.get(gap.before).is_some_and(|l| l.leftward);
             let start = l.column_x
                 + if self.center {
                     (l.column_w - pitch * BARS as f32) * 0.5
+                } else if leftward {
+                    l.column_w - pitch * BARS as f32 + thick * 0.7
                 } else {
                     thick * 0.3
                 };
             let middle = view.y.value + l.dot * 0.6;
             for k in 0..BARS {
                 let i = k as f32;
+                let at = if leftward { (BARS - 1 - k) as f32 } else { i };
                 let swell = 0.5 + 0.5 * ((t * 2.3) as f32 - i * 0.62).sin();
                 let ripple = 0.5 + 0.5 * ((t * 3.7) as f32 + i * 1.37).sin();
                 let song = 0.35 + 0.65 * self.loud.value;
                 let tall = l.dot * (0.26 + song * (0.42 * swell + 0.2 * ripple) + 0.34 * self.beat * ripple);
-                let from = wall.seen(start + i * pitch, middle - tall * 0.5);
-                let to = wall.seen(start + i * pitch + thick, middle + tall * 0.5);
+                let from = wall.seen(start + at * pitch, middle - tall * 0.5);
+                let to = wall.seen(start + at * pitch + thick, middle + tall * 0.5);
                 let lit = (through * BARS as f32 - i).clamp(0.0, 1.0);
                 // The one that is filling has the light's own colour.
                 let hot = lit * (1.0 - smooth(0.0, 2.6, through * BARS as f32 - i - 1.0));

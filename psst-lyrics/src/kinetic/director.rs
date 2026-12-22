@@ -19,6 +19,7 @@ use super::{
 use crate::{
     cover::Cover,
     ipc::{LyricsPayload, LyricsStatus},
+    tongue::{self, Tongue},
 };
 
 pub struct FilmInput<'a> {
@@ -126,11 +127,14 @@ fn normalize(text: &str) -> String {
 }
 
 pub(crate) fn syllables(word: &str) -> f32 {
+    if let Some(beats) = tongue::beats(word) {
+        return beats;
+    }
     let lower = lexicon::bare(word);
     let mut count = 0;
     let mut previous = false;
     for c in lower.chars() {
-        let vowel = matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
+        let vowel = matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'à'..='æ' | 'è'..='ï' | 'ò'..='ö' | 'ø'..='ý' | 'ÿ' | 'ā' | 'ă' | 'ą' | 'ē' | 'ė' | 'ę' | 'ě' | 'ī' | 'ı' | 'ō' | 'ő' | 'œ' | 'ū' | 'ů' | 'ű' | 'ơ' | 'ư' | '\u{1ea0}'..='\u{1ef9}');
         if vowel && !previous {
             count += 1;
         }
@@ -156,6 +160,12 @@ struct Line {
     next: f32,
     text: String,
     words: Vec<String>,
+    /// Per word: what to ask the word lists about, which are English.
+    keys: Vec<String>,
+    /// Per word: it joins others and goes small beside them.
+    small: Vec<bool>,
+    /// Per word: how it follows the one before.
+    ties: Vec<Tie>,
     aside: Vec<bool>,
     /// Per word: which word spelled out it is a letter of, counting from 1; 0 for none.
     spelled: Vec<u8>,
@@ -230,8 +240,13 @@ pub fn direct(input: &FilmInput) -> Film {
     let duration = input.duration.max(1.0);
 
     let synced = input.lyrics.status == LyricsStatus::Synced;
+    let tongue = if input.lyrics.lines.is_empty() {
+        Tongue::named_in(input.title)
+    } else {
+        Tongue::of(input.lyrics.lines.iter().map(|l| l.text.as_str()))
+    };
     let mut lines = if synced {
-        read_lines(input.lyrics, duration)
+        read_lines(input.lyrics, duration, tongue)
     } else {
         Vec::new()
     };
@@ -290,7 +305,7 @@ pub fn direct(input: &FilmInput) -> Film {
     time_lines(&mut adlib_lines, &music);
 
     let meanings: Vec<Meaning> = lines.iter().map(meaning).collect();
-    let title_words: Vec<String> = input.title.split_whitespace().map(clean_word).collect();
+    let title_words: Vec<String> = tongue.split(input.title).into_iter().map(|(w, _)| clean_word(w)).collect();
 
     // Repetition: lines that come back, and the choruses they make.
     let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -306,7 +321,7 @@ pub fn direct(input: &FilmInput) -> Film {
 
     let mut sections = find_sections(&lines, &hook, &heard, intro_end, duration);
     rate_sections(&mut sections, &lines, &heard, &music);
-    mark_heavy(&mut lines, &sections);
+    mark_heavy(&mut lines, &sections, tongue);
     let who = identify(input, &lines, &feel);
     let dark = feel.heard && feel.minor && feel.energy < 0.42;
     let mood = mood_of(&lines, &meanings);
@@ -332,7 +347,7 @@ pub fn direct(input: &FilmInput) -> Film {
 
     let cover_stats = input.cover.map(cover_stats);
     let vivid = vividness(input.genres, who.genre, &feel, &meanings, cover_stats, mood);
-    let chosen = choose_look(input, who.genre, &lines, &meanings, &feel, cover_stats, &mut rng);
+    let chosen = choose_look(input, who.genre, tongue, &lines, &meanings, &feel, cover_stats, &mut rng);
     let look = input.look.unwrap_or(chosen);
     let palette = make_palette(input.cover, look, &mut rng);
     let faces = faces_for(look, &mut rng);
@@ -362,6 +377,7 @@ pub fn direct(input: &FilmInput) -> Film {
         recent: Vec::new(),
         next_picture: 0,
         title_words,
+        tongue,
         held_last: false,
     };
     director.plan(input, &lines, &meanings, &sections, &music, intro_end, duration);
@@ -391,6 +407,7 @@ pub fn direct(input: &FilmInput) -> Film {
         genre: who.genre,
         refs: who.refs,
         gear: who.gear,
+        tongue,
     };
     tidy(&mut film);
     attach_adlibs(&mut film, &adlib_lines);
@@ -474,7 +491,7 @@ fn thin_icons(shots: &mut [Shot]) {
 }
 
 /// The lines worth showing, with when each starts and how long it has.
-fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
+fn read_lines(lyrics: &LyricsPayload, duration: f32, tongue: Tongue) -> Vec<Line> {
     let raw: Vec<_> = lyrics
         .lines
         .iter()
@@ -495,6 +512,7 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             .unwrap_or(duration)
             .max(start + 0.3);
         let mut words = Vec::new();
+        let mut ties = Vec::new();
         let mut aside = Vec::new();
         let mut spelled: Vec<u8> = Vec::new();
         let mut heard: Vec<Option<f32>> = Vec::new();
@@ -517,16 +535,21 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
                         let group = spelled.iter().copied().max().unwrap_or(0).saturating_add(1);
                         for (k, letter) in letters.into_iter().enumerate() {
                             words.push(letter);
+                            ties.push(Tie::Free);
                             aside.push(inside);
                             spelled.push(group);
                             heard.push(if k == 0 { at } else { None });
                         }
                     }
+                    // Without spaces it is several words, of which the first was heard.
                     None => {
-                        words.push(token.to_string());
-                        aside.push(inside);
-                        spelled.push(0);
-                        heard.push(at);
+                        for (k, (word, tie)) in tongue.split(token).into_iter().enumerate() {
+                            words.push(word.to_string());
+                            ties.push(tie);
+                            aside.push(inside);
+                            spelled.push(0);
+                            heard.push(at.filter(|_| k == 0));
+                        }
                     }
                 }
             }
@@ -535,8 +558,8 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             continue;
         }
         letter_runs(&words, &mut spelled);
-        trailing_calls(&words, &mut aside);
-        let adlib = aside.iter().all(|&a| a) || words.iter().all(|w| lexicon::is_adlib(w));
+        trailing_calls(&words, &mut aside, tongue);
+        let adlib = aside.iter().all(|&a| a) || words.iter().all(|w| tongue.call(w));
         let syllables: f32 = words
             .iter()
             .map(|w| syllables(w) + if lexicon::drawn_out(w) { 2.0 } else { 0.0 })
@@ -546,7 +569,10 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32) -> Vec<Line> {
             next,
             text: line.text.trim().to_string(),
             key: normalize(&line.text),
+            keys: words.iter().map(|w| tongue.key(w).to_string()).collect(),
+            small: words.iter().map(|w| tongue.small(w)).collect(),
             words,
+            ties,
             aside,
             spelled,
             adlib,
@@ -596,13 +622,13 @@ fn letter_runs(words: &[String], spelled: &mut [u8]) {
 
 /// Calls thrown in around a line, set off by a comma, are ad-libs: "..., yeah" at its end,
 /// "Uh, ..." at its start. Only when the line still has words of its own.
-fn trailing_calls(words: &[String], aside: &mut [bool]) {
+fn trailing_calls(words: &[String], aside: &mut [bool], tongue: Tongue) {
     let n = words.len();
-    let tail = words.iter().rev().take_while(|w| lexicon::is_adlib(w)).count();
+    let tail = words.iter().rev().take_while(|w| tongue.call(w)).count();
     if tail > 0 && n - tail >= 2 && words[n - tail - 1].ends_with(',') {
         aside[n - tail..].fill(true);
     }
-    let head = words.iter().take_while(|w| lexicon::is_adlib(w)).count();
+    let head = words.iter().take_while(|w| tongue.call(w)).count();
     if head > 0 && n - head >= 2 && words[head - 1].ends_with(',') {
         aside[..head].fill(true);
     }
@@ -647,11 +673,13 @@ fn attach_adlibs(film: &mut Film, calls: &[Line]) {
                 hold: hold.max(0.05),
                 emphasis: false,
                 fx: Fx::None,
-                tint: lexicon::tint(w),
+                tint: lexicon::tint(&line.keys[k]),
                 aside: true,
                 rhyme: 0,
                 icon: false,
                 spelled: line.spelled[k],
+                small: line.small[k],
+                tie: line.ties[k],
             });
             at += hold;
         }
@@ -790,10 +818,10 @@ fn place_between_heard(times: &mut [f32], heard: &[Option<f32>], weights: &[f32]
 
 fn meaning(line: &Line) -> Meaning {
     let mut ideas: Vec<Option<(Idea, Option<char>)>> =
-        line.words.iter().map(|w| lexicon::idea(w)).collect();
+        line.keys.iter().map(|w| lexicon::idea(w)).collect();
     // Only a word that is the thing itself brings a pictogram.
-    let mut pictures: Vec<Option<char>> = line.words.iter().map(|w| lexicon::icon_for(w)).collect();
-    for (i, idea, icon) in lexicon::phrase_ideas(&line.words) {
+    let mut pictures: Vec<Option<char>> = line.keys.iter().map(|w| lexicon::icon_for(w)).collect();
+    for (i, idea, icon) in lexicon::phrase_ideas(&line.keys) {
         ideas[i] = Some((idea, icon));
         pictures[i] = icon.or_else(|| {
             lexicon::pictorial(idea)
@@ -807,7 +835,7 @@ fn meaning(line: &Line) -> Meaning {
     }
     // "Low key" is no key, and "oh my god" no cross.
     for i in 0..line.words.len() {
-        if lexicon::idiom_at(&line.words, i) {
+        if lexicon::idiom_at(&line.keys, i) {
             ideas[i] = None;
             pictures[i] = None;
         }
@@ -848,7 +876,7 @@ fn meaning(line: &Line) -> Meaning {
 /// Marks the lines that hit hardest: a word of pain, loss or death that the line turns on,
 /// more so said in the first person, landing late in the line, or closing a passage. A few
 /// a song and well apart, so they stay a shock; a line that comes back hits again.
-fn mark_heavy(lines: &mut [Line], sections: &[Section]) {
+fn mark_heavy(lines: &mut [Line], sections: &[Section], tongue: Tongue) {
     let n = lines.len();
     if n == 0 {
         return;
@@ -863,27 +891,15 @@ fn mark_heavy(lines: &mut [Line], sections: &[Section]) {
         if line.adlib || line.words.len() < 2 || line.spelled.iter().any(|&s| s > 0) {
             continue;
         }
-        let sung: Vec<&String> = line
-            .words
-            .iter()
-            .zip(&line.aside)
-            .filter(|(_, &aside)| !aside)
-            .map(|(w, _)| w)
-            .collect();
-        let weights: Vec<f32> = sung.iter().map(|w| lexicon::gravity(w)).collect();
+        let sung: Vec<usize> = (0..line.words.len()).filter(|&k| !line.aside[k]).collect();
+        let weights: Vec<f32> = sung.iter().map(|&k| lexicon::gravity(&line.keys[k])).collect();
         let strongest = weights.iter().copied().fold(0.0, f32::max);
-        let phrase = lexicon::grave_phrase(&line.words);
+        let phrase = lexicon::grave_phrase(&line.keys);
         if strongest < 1.0 && phrase == 0.0 {
             continue;
         }
         let mut score = weights.iter().sum::<f32>().min(2.5) + phrase;
-        let first_person = sung.iter().any(|w| {
-            matches!(
-                lexicon::bare(w).as_str(),
-                "i" | "i'm" | "im" | "my" | "me" | "myself" | "mine" | "i've" | "i'd" | "i'll"
-            )
-        });
-        if first_person {
+        if sung.iter().any(|&k| tongue.me(&line.words[k])) {
             score += 0.4;
         }
         if let Some(at) = weights.iter().rposition(|&g| g >= 1.0) {
@@ -940,7 +956,7 @@ fn mood_of(lines: &[Line], meanings: &[Meaning]) -> Mood {
     let (mut grim, mut bleak, mut hype, mut lust) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for (line, m) in lines.iter().zip(meanings) {
         let (mut g, mut b, mut h, mut x) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for (word, idea) in line.words.iter().zip(&m.ideas) {
+        for (word, idea) in line.keys.iter().zip(&m.ideas) {
             match idea.map(|(i, _)| i) {
                 Some(
                     Idea::Death
@@ -1384,9 +1400,11 @@ fn genre_scores(genres: &[String]) -> HashMap<Look, f32> {
     scores
 }
 
+#[allow(clippy::too_many_arguments)]
 fn choose_look(
     input: &FilmInput,
     genre: Option<Genre>,
+    tongue: Tongue,
     lines: &[Line],
     meanings: &[Meaning],
     feel: &Feel,
@@ -1414,8 +1432,8 @@ fn choose_look(
         }
     }
     let title = format!("{} {}", input.title, input.album);
-    for word in title.split_whitespace() {
-        if let Some((idea, _)) = lexicon::idea(word) {
+    for (word, _) in tongue.split(&title) {
+        if let Some((idea, _)) = lexicon::idea(tongue.key(word)) {
             let t = lexicon::treatment(idea);
             for (look, w) in t.looks {
                 *leanings.entry(*look).or_default() += w * 3.0;
@@ -1857,6 +1875,7 @@ struct Director {
     recent: Vec<Layout>,
     next_picture: usize,
     title_words: Vec<String>,
+    tongue: Tongue,
     /// The last line laid out ended on a held, stretched word.
     held_last: bool,
 }
@@ -2544,7 +2563,7 @@ impl Director {
     fn design(&mut self, line: &Line, meaning: &Meaning, chorus: bool, energy: f32, in_page: bool) -> Design {
         let look = self.look;
         let n = line.words.len();
-        let chars: usize = line.words.iter().map(|w| w.chars().count()).sum();
+        let chars: usize = line.words.iter().map(|w| tongue::length(w)).sum();
         let per_word = line.sung / n.max(1) as f32;
         let slow = per_word >= 0.32;
         let pictured = self.has_cover || self.pictures > 0;
@@ -2703,7 +2722,7 @@ impl Director {
             .filter(|(_, w)| *w >= 0.9)
             .and_then(|(idea, _)| lexicon::treatment(idea).voice)
             .map(|v| voice_face(v, look, &faces));
-        let chars: usize = line.words.iter().map(|w| w.chars().count()).sum();
+        let chars: usize = line.words.iter().map(|w| tongue::length(w)).sum();
         if let Some(face) = voiced {
             let fits = if face.ornate() { chars <= 26 } else { chars <= 48 };
             if fits && self.rng.chance(0.7) && !matches!(layout, Typewriter | Bubbles | Grid) {
@@ -2783,8 +2802,8 @@ impl Director {
             .enumerate()
             .map(|(i, raw)| {
                 let w = clean_word(raw);
-                let mut score = w.chars().count() as f32 * 0.5;
-                if lexicon::is_stopword(raw) {
+                let mut score = tongue::length(&w) as f32 * 0.5;
+                if line.small[i] {
                     score -= 8.0;
                 }
                 if let Some((idea, _)) = meaning.ideas[i] {
@@ -2840,7 +2859,7 @@ impl Director {
                 Fx::Stretch
             } else if let Some((idea, _)) = meaning.ideas[i] {
                 let t = lexicon::treatment(idea);
-                if t.weight >= 0.55 && !lexicon::is_stopword(raw) {
+                if t.weight >= 0.55 && !line.small[i] {
                     t.fx
                 } else {
                     Fx::None
@@ -2865,33 +2884,33 @@ impl Director {
                 // Each letter of a word spelled out lands on its own.
                 emphasis: emphasis.contains(&i) || line.spelled[i] > 0,
                 fx: if line.spelled[i] > 0 { Fx::None } else { fx[i] },
-                tint: lexicon::tint(raw),
+                tint: lexicon::tint(&line.keys[i]),
                 aside: line.aside[i],
                 rhyme: 0,
                 icon: meaning.icon.is_some() && meaning.icon_at == Some(i),
                 spelled: line.spelled[i],
+                small: line.small[i],
+                tie: line.ties[i],
+            })
+            .collect()
+    }
+
+    /// The words of a name, each with its moment and how long it is on from `when`.
+    fn plain(&self, text: &str, when: impl Fn(usize) -> (f32, f32)) -> Vec<Word> {
+        let words = self.tongue.split(text).into_iter().enumerate();
+        words
+            .map(|(k, (w, tie))| {
+                let (at, hold) = when(k);
+                Word::plain(w, tie, self.tongue.small(w), at, hold)
             })
             .collect()
     }
 
     fn title(&mut self, input: &FilmInput, start: f32, end: f32) {
-        let words: Vec<Word> = input
-            .title
-            .split_whitespace()
-            .enumerate()
-            .map(|(i, w)| Word {
-                text: w.to_string(),
-                at: start + 0.35 + i as f32 * 0.18,
-                hold: 0.5,
-                emphasis: i == 0,
-                fx: Fx::None,
-                tint: None,
-                aside: false,
-                rhyme: 0,
-                icon: false,
-                spelled: 0,
-            })
-            .collect();
+        let mut words: Vec<Word> = self.plain(input.title, |i| (start + 0.35 + i as f32 * 0.18, 0.5));
+        if let Some(first) = words.first_mut() {
+            first.emphasis = true;
+        }
         let seed = self.rng.next_u64() as u32;
         self.shots.push(Shot {
             start,
@@ -2989,22 +3008,7 @@ impl Director {
     }
 
     fn outro(&mut self, input: &FilmInput, start: f32, end: f32) {
-        let words: Vec<Word> = input
-            .title
-            .split_whitespace()
-            .map(|w| Word {
-                text: w.to_string(),
-                at: start + 0.4,
-                hold: 1.0,
-                emphasis: false,
-                fx: Fx::None,
-                tint: None,
-                aside: false,
-                rhyme: 0,
-                icon: false,
-                spelled: 0,
-            })
-            .collect();
+        let words: Vec<Word> = self.plain(input.title, |_| (start + 0.4, 1.0));
         let seed = self.rng.next_u64() as u32;
         self.shots.push(Shot {
             start,
@@ -3057,25 +3061,9 @@ impl Director {
             }
             let span = self.rng.range(4.5, 6.5).min(duration - t);
             let text = names[i % names.len()];
-            let words: Vec<Word> = text
-                .split_whitespace()
-                .enumerate()
-                .map(|(k, w)| Word {
-                    text: w.to_string(),
-                    at: t + 0.3 + k as f32 * 0.4,
-                    hold: 0.4,
-                    emphasis: k == 0,
-                    fx: Fx::None,
-                    tint: None,
-                    aside: false,
-                    rhyme: 0,
-                    icon: false,
-                    spelled: 0,
-                })
-                .collect();
-            if words.is_empty() {
-                break;
-            }
+            let mut words: Vec<Word> = self.plain(text, |k| (t + 0.3 + k as f32 * 0.4, 0.4));
+            let Some(first) = words.first_mut() else { break };
+            first.emphasis = true;
             let layout = kinds[self.rng.below(kinds.len())];
             let face = match layout {
                 Layout::Labels | Layout::Arc => self.faces.label,

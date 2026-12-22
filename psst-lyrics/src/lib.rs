@@ -27,6 +27,7 @@ mod spring;
 mod stage;
 mod text;
 mod timer;
+pub mod tongue;
 mod upload;
 
 pub use app::{run, Mode, Options};

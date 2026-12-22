@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub use super::music::Music;
 use super::genre::{Genre, Thing};
+use crate::tongue::Tongue;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
 pub const FILM_VERSION: u32 = 15;
@@ -57,6 +58,9 @@ pub struct Film {
     /// Things of the artist's own, for the sets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gear: Vec<Thing>,
+    /// The language it is sung in.
+    #[serde(default)]
+    pub tongue: Tongue,
 }
 
 /// The feeling of a song's words, which its colours keep to.
@@ -348,6 +352,27 @@ pub enum Face {
     Vt323,
     /// Pictograms.
     Emoji,
+    /// The narrow face of the app's own titles, which has Cyrillic and Greek.
+    Sofia,
+    // Japanese: a heavy one, a serif, a rough one, one made of dots.
+    Dela,
+    Kaisei,
+    Reggae,
+    DotGothic,
+    // Korean, heavy and serif.
+    BlackHan,
+    SongMyung,
+    // Arabic.
+    Lalezar,
+    Rakkas,
+    /// Hebrew.
+    Secular,
+    /// Thai.
+    Kanit,
+    /// Devanagari.
+    Rozha,
+    /// The system's own bold face for characters none of these has: Chinese.
+    Han,
 }
 
 impl Face {
@@ -365,7 +390,7 @@ impl Face {
             Face::SpaceMono => "Space Mono",
             Face::Fraktur => "UnifrakturMaguntia",
             Face::YoungSerif => "Young Serif",
-            Face::Inter => crate::text::FAMILY,
+            Face::Inter | Face::Han => crate::text::FAMILY,
             Face::Abril => "Abril Fatface",
             Face::Bangers => "Bangers",
             Face::Caveat => "Caveat",
@@ -381,7 +406,117 @@ impl Face {
             Face::Unbounded => "Unbounded",
             Face::Vt323 => "VT323",
             Face::Emoji => "Noto Emoji",
+            Face::Sofia => crate::text::POSTER,
+            Face::Dela => "Dela Gothic One",
+            Face::Kaisei => "Kaisei Tokumin",
+            Face::Reggae => "Reggae One",
+            Face::DotGothic => "DotGothic16",
+            Face::BlackHan => "Black Han Sans",
+            Face::SongMyung => "Song Myung",
+            Face::Lalezar => "Lalezar",
+            Face::Rakkas => "Rakkas",
+            Face::Secular => "Secular One",
+            Face::Kanit => "Kanit",
+            Face::Rozha => "Rozha One",
         }
+    }
+
+    /// The font file it is in.
+    fn file(self) -> &'static [u8] {
+        let n = match self {
+            Face::Inter | Face::Han => return crate::text::DISPLAY_FACE,
+            Face::Sofia => return crate::text::POSTER_FACE,
+            Face::Anton => 0,
+            Face::ArchivoBlack => 1,
+            Face::BarlowCondensed => 2,
+            Face::DmSerif => 3,
+            Face::DmSerifItalic => 4,
+            Face::Pacifico => 5,
+            Face::PermanentMarker => 6,
+            Face::Poppins => 7,
+            Face::RubikMono => 8,
+            Face::Sacramento => 9,
+            Face::SpaceMono => 10,
+            Face::Fraktur => 11,
+            Face::YoungSerif => 12,
+            Face::Abril => 13,
+            Face::Bangers => 14,
+            Face::Caveat => 15,
+            Face::Cinzel => 16,
+            Face::Monoton => 17,
+            Face::Pirata => 18,
+            Face::Playfair => 19,
+            Face::RubikGlitch => 20,
+            Face::RubikWet => 21,
+            Face::Shrikhand => 22,
+            Face::SpecialElite => 23,
+            Face::Syne => 24,
+            Face::Unbounded => 25,
+            Face::Vt323 => 26,
+            Face::Emoji => 27,
+            Face::Dela => 28,
+            Face::Kaisei => 29,
+            Face::Reggae => 30,
+            Face::DotGothic => 31,
+            Face::BlackHan => 32,
+            Face::SongMyung => 33,
+            Face::Lalezar => 34,
+            Face::Rakkas => 35,
+            Face::Secular => 36,
+            Face::Kanit => 37,
+            Face::Rozha => 38,
+        };
+        FONT_FILES[n]
+    }
+
+    /// How many of the letters in `text` it has, 0..1.
+    pub fn covers(self, text: &str) -> f32 {
+        let Ok(font) = ttf_parser::Face::parse(self.file(), 0) else { return 0.0 };
+        let (mut all, mut has) = (0, 0);
+        for c in text.chars().filter(|c| c.is_alphanumeric()) {
+            all += 1;
+            has += font.glyph_index(c).is_some() as usize;
+        }
+        if all == 0 {
+            1.0
+        } else {
+            has as f32 / all as f32
+        }
+    }
+
+    /// It, or where it lacks letters of `text` the most alike of the faces that have them:
+    /// heavy for heavy, a serif for a serif. None of them has simplified Chinese, for one:
+    /// that is left to the system's own fonts, which [`Face::Inter`] falls back on.
+    pub fn speaking(self, text: &str) -> Face {
+        use Face::*;
+        // A rare letter missing is no reason to change the type of a whole song.
+        const ENOUGH: f32 = 0.985;
+        if text.is_ascii() || matches!(self, Emoji | Han) || self.covers(text) >= ENOUGH {
+            return self;
+        }
+        const HEAVY: &[Face] = &[Sofia, Anton, Dela, BlackHan, Lalezar, RubikMono, Kanit, Poppins];
+        const ROUND: &[Face] = &[Poppins, Unbounded, Dela, BlackHan, Lalezar, RubikMono, Kanit];
+        const SERIF: &[Face] = &[Playfair, Kaisei, SongMyung, Rakkas, Secular, Kanit, Rozha];
+        const HAND: &[Face] = &[Caveat, Pacifico, Reggae, SongMyung, Rakkas, Secular, Kanit, Rozha];
+        const ROUGH: &[Face] = &[RubikWet, Reggae, BlackHan, Rakkas, Kanit, Rozha];
+        const TYPED: &[Face] = &[SpaceMono, DotGothic, Playfair, SongMyung, Rakkas, Secular, Kanit, Rozha];
+        let list = match self {
+            Anton | BarlowCondensed | Bangers | Sofia => HEAVY,
+            ArchivoBlack | Poppins | Syne | Unbounded | RubikMono | Dela | BlackHan | Lalezar | Kanit => ROUND,
+            Playfair | DmSerif | DmSerifItalic | YoungSerif | Abril | SpecialElite | Cinzel | Kaisei | SongMyung | Rakkas | Secular | Rozha => SERIF,
+            Pacifico | PermanentMarker | Caveat | Sacramento => HAND,
+            Shrikhand | Monoton => &[Pacifico, Reggae, BlackHan, Lalezar, RubikMono, Kanit, Rozha],
+            Pirata | Fraktur | RubikGlitch | RubikWet | Reggae => ROUGH,
+            SpaceMono | Vt323 | DotGothic => TYPED,
+            Inter | Emoji | Han => &[Kaisei, SongMyung, Rakkas, Secular, Kanit, Poppins],
+        };
+        let other = if text.chars().any(crate::tongue::broad) { Han } else { Inter };
+        list.iter().copied().find(|f| f.covers(text) >= ENOUGH).unwrap_or(other)
+    }
+
+    /// Its letters fill a square each and stand a little below the line: Japanese and Korean.
+    pub fn square(self) -> bool {
+        matches!(self, Face::Dela | Face::Kaisei | Face::Reggae | Face::DotGothic | Face::BlackHan | Face::SongMyung | Face::Han)
     }
 
     pub fn weight(self) -> u16 {
@@ -390,6 +525,8 @@ impl Face {
             Face::SpaceMono | Face::Inter | Face::Caveat => 700,
             Face::Cinzel | Face::Playfair | Face::Unbounded => 900,
             Face::Emoji => 500,
+            Face::Sofia | Face::Kanit => 900,
+            Face::Kaisei => 800,
             _ => 400,
         }
     }
@@ -412,6 +549,7 @@ impl Face {
                 | Face::Monoton
                 | Face::Cinzel
                 | Face::RubikGlitch
+                | Face::Sofia
         )
     }
 
@@ -450,7 +588,7 @@ impl Face {
 }
 
 /// The font files behind every [`Face`].
-pub static FONT_FILES: [&[u8]; 28] = [
+pub static FONT_FILES: [&[u8]; 39] = [
     include_bytes!("../../assets/fonts/dynamic/Anton-Regular.ttf"),
     include_bytes!("../../assets/fonts/dynamic/ArchivoBlack-Regular.ttf"),
     include_bytes!("../../assets/fonts/dynamic/BarlowCondensed-ExtraBold.ttf"),
@@ -479,6 +617,17 @@ pub static FONT_FILES: [&[u8]; 28] = [
     include_bytes!("../../assets/fonts/dynamic/Unbounded-Black.ttf"),
     include_bytes!("../../assets/fonts/dynamic/VT323-Regular.ttf"),
     include_bytes!("../../assets/fonts/dynamic/NotoEmoji-Medium.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/DelaGothicOne-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/KaiseiTokumin-ExtraBold.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/ReggaeOne-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/DotGothic16-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/BlackHanSans-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/SongMyung-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/Lalezar-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/Rakkas-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/SecularOne-Regular.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/Kanit-Black.ttf"),
+    include_bytes!("../../assets/fonts/dynamic/RozhaOne-Regular.ttf"),
 ];
 
 /// A picture the film can show besides the cover.
@@ -734,6 +883,49 @@ pub struct Word {
     /// its line it belongs to, counting from 1. 0 for a word sung whole.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub spelled: u8,
+    /// It joins others rather than saying something itself, and goes small beside them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub small: bool,
+    #[serde(default, skip_serializing_if = "Tie::is_free")]
+    pub tie: Tie,
+}
+
+/// How a word follows the one before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Tie {
+    /// After a space.
+    #[default]
+    Free,
+    /// Without one: the script has none.
+    Joined,
+    /// As part of it, as a particle does.
+    Tail,
+}
+
+impl Word {
+    /// A word that is not sung, such as one of the song's name.
+    pub fn plain(text: &str, tie: Tie, small: bool, at: f32, hold: f32) -> Self {
+        Self {
+            text: text.to_string(),
+            at,
+            hold,
+            emphasis: false,
+            fx: Fx::None,
+            tint: None,
+            aside: false,
+            rhyme: 0,
+            icon: false,
+            spelled: 0,
+            small,
+            tie,
+        }
+    }
+}
+
+impl Tie {
+    fn is_free(&self) -> bool {
+        *self == Tie::Free
+    }
 }
 
 /// What a word does on its own, from what it means or how it is sung.

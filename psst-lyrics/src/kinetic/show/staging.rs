@@ -21,11 +21,12 @@ use super::{
 };
 use crate::{
     kinetic::{
-        film::{Face, Film, Fx, Shot, Word},
+        film::{Face, Film, Fx, Shot, Tie, Word},
         lexicon,
     },
     space::{Body, How, Stuff},
     text::TextEngine,
+    tongue,
 };
 
 /// The ways a line can be set.
@@ -224,13 +225,24 @@ fn swells(fx: Fx) -> f32 {
 
 /// A word that goes small beside the words that matter.
 pub(super) fn small_word(w: &Word) -> bool {
-    !w.emphasis
-        && w.spelled == 0
-        && lexicon::is_stopword(&w.text)
-        && w.text.chars().filter(|c| c.is_alphanumeric()).count() <= 5
+    !w.emphasis && w.spelled == 0 && w.small && w.text.chars().filter(|c| c.is_alphanumeric()).count() <= 5
+}
+
+/// A small word that leads up to the next: "the", but not a particle, which ends what it is in.
+pub(super) fn leads(w: &Word) -> bool {
+    small_word(w) && w.tie != Tie::Tail
 }
 
 impl Stager<'_> {
+    /// Whether the line runs from right to left: it is set as if it didn't, and turned round
+    /// when it is done.
+    fn leftward(&self) -> bool {
+        if self.shot.words.is_empty() {
+            return tongue::leftward(&self.film.title);
+        }
+        tongue::leftward(&self.shot.words.iter().map(|w| w.text.as_str()).collect::<String>())
+    }
+
     pub(super) fn r(&self, k: u32) -> f32 {
         rand(self.seed, k)
     }
@@ -348,6 +360,8 @@ impl Stager<'_> {
             weight: f32,
             small: bool,
             line: usize,
+            /// What is left free before it, unless it begins a row.
+            before: f32,
         }
         let (big, small) = (self.style.big, self.style.small);
         let cap = self.letters.sizes(self.text, big).cap;
@@ -357,6 +371,8 @@ impl Stager<'_> {
         // Wide letters need more between words than narrow ones.
         let gap = (self.letters.sizes(self.text, big).space / cap).clamp(0.27, 0.55);
         let words = &self.shot.words;
+        // Next to nothing where the script has no spaces.
+        let before = |i: usize| if words[i].tie == Tie::Free { gap } else { gap.min(0.16) };
         // Which sung line a word belongs to, so rows break where the singer does.
         let line_of = |i: usize| self.shot.breaks.iter().filter(|&&b| b as usize <= i).count();
         let mut cells: Vec<Cell> = Vec::new();
@@ -372,6 +388,7 @@ impl Stager<'_> {
             }
             let n = set.len();
             let line = line_of(set[0].0);
+            let before = before(set[0].0);
             let mut x = 0.0;
             let side_by_side: Vec<_> = set
                 .iter()
@@ -397,6 +414,7 @@ impl Stager<'_> {
                     weight: 0.8,
                     small: true,
                     line,
+                    before,
                 });
                 return;
             }
@@ -433,11 +451,24 @@ impl Stager<'_> {
                 weight: 0.8,
                 small: true,
                 line,
+                before,
             });
         };
         for &i in order {
             let w = &words[i];
-            if small_word(w) && i != self.key && !lone {
+            // A particle stands at the foot of the word it belongs to.
+            let tail = w.tie == Tie::Tail && !cells.is_empty();
+            if small_word(w) && i != self.key && (!lone || tail) {
+                if tail && pending.is_empty() {
+                    if let (Some(cell), Some(word)) = (cells.last_mut().filter(|c| !c.small), self.letters.word(self.text, small, &w.text)) {
+                        let size = 0.46 / low;
+                        let from = cell.width + 0.08;
+                        let wide = word.width() * size;
+                        cell.words.push((i, word.clone(), size, Vec2::new(from + wide * 0.5, word.mid().y * size)));
+                        cell.width = from + wide;
+                        continue;
+                    }
+                }
                 if pending.last().is_some_and(|&p| line_of(p) != line_of(i)) || pending.len() == 2 {
                     flush(&mut pending, &mut cells, self.text, self.letters);
                 }
@@ -463,6 +494,7 @@ impl Stager<'_> {
                 },
                 small: false,
                 line: line_of(i),
+                before: before(i),
             });
         }
         flush(&mut pending, &mut cells, self.text, self.letters);
@@ -471,13 +503,13 @@ impl Stager<'_> {
             return Block::default();
         }
         // Rows of about the same weight, breaking where sung lines do when it costs little.
-        let weigh = |a: usize, b: usize| -> f32 { cells[a..b].iter().map(|c| c.width * c.weight + gap).sum() };
+        let weigh = |a: usize, b: usize| -> f32 { cells[a..b].iter().map(|c| c.width * c.weight + c.before).sum() };
         let alone = |a: usize, b: usize| b - a == 1 && cells[a].small;
         let natural = |a: usize, b: usize| -> f32 {
             if alone(a, b) {
                 return cells[a].flat.1;
             }
-            cells[a..b].iter().map(|c| c.width).sum::<f32>() + gap * (b - a - 1) as f32
+            cells[a..b].iter().map(|c| c.width).sum::<f32>() + cells[a + 1..b].iter().map(|c| c.before).sum::<f32>()
         };
         let high = |a: usize, b: usize| (width / natural(a, b)).min(width * if alone(a, b) { 0.16 } else { 0.46 });
         let row_gap = 0.2;
@@ -535,7 +567,10 @@ impl Stager<'_> {
             let wide = natural(a, b) * h;
             block.w = block.w.max(wide);
             let mut x = -wide * 0.5;
-            for cell in &cells[a..b] {
+            for (k, cell) in cells[a..b].iter().enumerate() {
+                if k > 0 {
+                    x += cell.before * h;
+                }
                 for (i, word, size, at) in if alone(a, b) { &cell.flat.0 } else { &cell.words } {
                     block.spots.push(Spot {
                         i: *i,
@@ -546,7 +581,7 @@ impl Stager<'_> {
                         small: cell.small,
                     });
                 }
-                x += (cell.width + gap) * h;
+                x += cell.width * h;
             }
             if r + 1 < rows.len() {
                 y -= heights[r] * row_gap;
@@ -569,7 +604,8 @@ impl Stager<'_> {
         let space = sizes.space.max(0.24);
         let shot = self.shot;
         let wide = |(i, w): &(usize, Arc<Cut>)| w.width() * swells(shot.words[*i].fx);
-        let long = |a: usize, b: usize| words[a..b].iter().map(&wide).sum::<f32>() + space * (b - a - 1) as f32;
+        let before = |k: usize| if shot.words[words[k].0].tie == Tie::Free { space } else { 0.07 };
+        let long = |a: usize, b: usize| words[a..b].iter().map(&wide).sum::<f32>() + (a + 1..b).map(before).sum::<f32>();
         let n = words.len();
         // For so many rows, the breaks that make the longest one shortest.
         let mut best: Option<(f32, Vec<usize>)> = None;
@@ -619,9 +655,12 @@ impl Stager<'_> {
             block.w = block.w.max(whole);
             let base = step * (rows - 1 - r) as f32;
             let mut x = -whole * 0.5;
-            for own in &words[a..b] {
+            for (k, own) in words.iter().enumerate().take(b).skip(a) {
                 let (i, word) = own;
                 let w = wide(own) * size;
+                if k > a {
+                    x += before(k) * size;
+                }
                 block.spots.push(Spot {
                     i: *i,
                     word: word.clone(),
@@ -630,7 +669,7 @@ impl Stager<'_> {
                     row: r,
                     small: !self.shot.words[*i].emphasis && *i != self.key,
                 });
-                x += w + space * size;
+                x += w;
             }
         }
         block
@@ -645,8 +684,7 @@ impl Stager<'_> {
             let new = match out.last() {
                 None => true,
                 Some(p) => {
-                    let last = p[p.len() - 1];
-                    !small_word(&words[last]) || self.shot.breaks.iter().any(|&b| b as usize == i)
+                    words[i].tie != Tie::Tail && !leads(&words[p[p.len() - 1]]) || self.shot.breaks.iter().any(|&b| b as usize == i)
                 }
             };
             if new {
@@ -662,7 +700,7 @@ impl Stager<'_> {
                 p.extend(tail);
             }
         }
-        let len = |p: &Vec<usize>| -> usize { p.iter().map(|&i| words[i].text.chars().count() + 1).sum() };
+        let len = |p: &Vec<usize>| -> usize { p.iter().map(|&i| tongue::length(&words[i].text) + 1).sum() };
         while out.len() > most.max(1) {
             let j = (0..out.len() - 1).min_by_key(|&j| len(&out[j]) + len(&out[j + 1])).unwrap_or(0);
             let b = out.remove(j + 1);
@@ -827,6 +865,9 @@ impl Stager<'_> {
         if st.points.is_empty() {
             st.points = vec![Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)];
         }
+        if self.leftward() {
+            st.mirror();
+        }
         if st.looks.is_empty() {
             let all = 0..st.points.len();
             self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
@@ -839,6 +880,28 @@ impl Stager<'_> {
             self.tidy(&mut st, again);
         }
         st
+    }
+
+    /// The particles that belong to the word that matters.
+    fn tails(&self) -> Vec<usize> {
+        let words = &self.shot.words;
+        (self.key + 1..words.len()).take_while(|&i| words[i].tie == Tie::Tail && small_word(&words[i])).collect()
+    }
+
+    /// Those, small, from `foot` on: the lower right corner of a word `high` high.
+    fn lay_tails(&mut self, st: &mut Station, tails: &[usize], foot: Vec3, high: f32) {
+        let face = self.style.small;
+        let size = high * 0.4 / self.letters.sizes(self.text, face).cap;
+        let mut x = foot.x + high * 0.07;
+        for &i in tails {
+            let Some(word) = self.letters.word(self.text, face, &self.shot.words[i].text) else { continue };
+            let wide = word.width() * size;
+            let at = Vec3::new(x + wide * 0.5, foot.y + word.mid().y * size, foot.z);
+            let p = self.piece(i, word, size, Mat4::from_translation(at), true);
+            st.points.extend(p.corners());
+            st.pieces.push(p);
+            x += wide + high * 0.05;
+        }
     }
 
     /// Where the word that matters of a phrase will stand, from when the small words before it
@@ -1481,7 +1544,8 @@ impl Stager<'_> {
         let width = if self.tall() { 7.0 } else { 9.0 };
         let size = (width / word.width()).min(4.2 / word.height().max(0.1));
         let rest_up: Vec<usize> = order.iter().copied().filter(|&i| i < self.key).collect();
-        let rest_down: Vec<usize> = order.iter().copied().filter(|&i| i > self.key).collect();
+        let tails = self.tails();
+        let rest_down: Vec<usize> = order.iter().copied().filter(|&i| i > self.key && !tails.contains(&i)).collect();
         let mut y = 0.2;
         let mut looks: Vec<(f32, usize)> = Vec::new();
         if !rest_down.is_empty() {
@@ -1492,12 +1556,14 @@ impl Stager<'_> {
             looks.push((self.when(&rest_down), st.points.len()));
         }
         let half = word.height() * size * 0.5;
+        let right = word.width() * size * 0.5;
         let step = Vec3::new(0.0, 0.22, -0.85) + Vec3::X * side * 0.12;
         let at = Vec3::new(0.0, y + half, 0.0);
         let mut p = self.piece(self.key, word, size, Mat4::from_translation(at), false);
         p.trail = (7, step);
         p.deep = p.deep.min(0.5);
         st.points.extend(p.corners());
+        self.lay_tails(&mut st, &tails, Vec3::new(right, y, p.deep * 0.2), half * 2.0);
         y += half * 2.0 + 0.4;
         st.pieces.push(p);
         let hit = self.shot.words[self.key].at;
@@ -1551,7 +1617,8 @@ impl Stager<'_> {
         let (w, h) = (word.width() * size, word.height() * size);
         let hit = self.shot.words[self.key].at;
         let before: Vec<usize> = order.iter().copied().filter(|&i| i != self.key && self.shot.words[i].at < hit).collect();
-        let after: Vec<usize> = order.iter().copied().filter(|&i| i != self.key && self.shot.words[i].at >= hit).collect();
+        let tails = self.tails();
+        let after: Vec<usize> = order.iter().copied().filter(|&i| i != self.key && self.shot.words[i].at >= hit && !tails.contains(&i)).collect();
         let room = (w * 0.94).clamp(6.0, 13.0);
         let rows = if self.tall() { 3 } else { 2 };
         // What follows it stands at its foot.
@@ -1567,6 +1634,7 @@ impl Stager<'_> {
         p.deep = deep;
         let key_points = p.corners();
         st.pieces.push(p);
+        self.lay_tails(&mut st, &tails, Vec3::new(w * 0.5, foot, 0.2), h);
         if !before.is_empty() {
             // Small, over where it will stand.
             let first = self.when(&before);
@@ -2113,22 +2181,14 @@ impl Stager<'_> {
     /// Words that are not sung, such as the song's name: a block of them, on from `on`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plaque(&mut self, st: &mut Station, words: &[&str], m: Mat4, width: f32, aspect: f32, on: f32, stagger: f32, key: bool) -> f32 {
+        let tongue = self.film.tongue;
+        let turned = self.leftward();
         let shot = Shot {
             words: words
                 .iter()
+                .flat_map(|w| tongue.split(w))
                 .enumerate()
-                .map(|(i, w)| Word {
-                    text: w.to_string(),
-                    at: on + stagger * i as f32,
-                    hold: 1.0,
-                    emphasis: false,
-                    fx: Fx::None,
-                    tint: None,
-                    aside: false,
-                    rhyme: 0,
-                    icon: false,
-                    spelled: 0,
-                })
+                .map(|(i, (w, tie))| Word::plain(w, tie, tongue.small(w), on + stagger * i as f32, 1.0))
                 .collect(),
             breaks: Vec::new(),
             ..self.shot.clone()
@@ -2148,10 +2208,16 @@ impl Stager<'_> {
             steady: self.steady,
             calm: self.calm,
             world: self.world,
-            key: if key { words.iter().enumerate().max_by_key(|(_, w)| w.chars().count()).map_or(0, |(i, _)| i) } else { usize::MAX },
+            key: if key { shot.words.iter().enumerate().max_by_key(|(_, w)| tongue::length(&w.text)).map_or(0, |(i, _)| i) } else { usize::MAX },
         };
-        let order: Vec<usize> = (0..words.len()).collect();
-        let b = inner.block(&order, width, aspect, 4);
+        let order: Vec<usize> = (0..shot.words.len()).collect();
+        let mut b = inner.block(&order, width, aspect, 4);
+        // A name in Latin letters beside a title in Arabic ones.
+        if inner.leftward() != turned {
+            for s in &mut b.spots {
+                s.at.x = -s.at.x;
+            }
+        }
         inner.lay(st, &b, m, |_| Mat4::IDENTITY);
         b.h
     }

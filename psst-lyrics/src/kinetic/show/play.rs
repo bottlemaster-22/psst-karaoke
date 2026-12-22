@@ -291,10 +291,16 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     let foot = -h * 0.5;
     for (j, l) in p.word.letters.iter().enumerate() {
         let Some(mesh) = letters.mesh(engine, l.glyph, p.make()) else { continue };
+        let set = (l.mid - mid) * p.size;
+        // Letters that hold on to each other move as one, about the middle of the word.
+        let joined = p.word.joined;
+        let (j, at) = match (joined, p.word.leftward) {
+            (true, _) => (0, glam::Vec2::ZERO),
+            (_, true) => (n - 1 - j, set),
+            _ => (j, set),
+        };
         let k = j as u32;
         let r = |i: u32| either(p.seed, k * 11 + i);
-        let at = (l.mid - mid) * p.size;
-        let half = l.half * p.size;
         let mut o = HOME;
         o.gone = gone;
         // How it turns: about its middle, or about its foot.
@@ -452,13 +458,16 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
         if o.gone >= 1.0 {
             continue;
         }
-        let (c, bent) = bent(p, at);
+        let (c, bent) = bent(p, set);
         let pivot = if on_foot { Vec3::new(0.0, foot - at.y, -deep * 0.5) } else { Vec3::new(0.0, 0.0, -deep * 0.5) };
         let origin = l.mid - l.at;
-        let letter = Mat4::from_translation(-pivot)
-            * Mat4::from_translation(Vec3::new(-origin.x * p.size, -origin.y * p.size, 0.0))
-            * Mat4::from_scale(Vec3::new(p.size, p.size, deep));
-        let moved = Mat4::from_rotation_translation(bent, c + o.shift) * Mat4::from_translation(pivot) * Mat4::from_scale_rotation_translation(o.scale, o.turn, Vec3::ZERO);
+        let letter = Mat4::from_translation(Vec3::new(-origin.x * p.size, -origin.y * p.size, 0.0)) * Mat4::from_scale(Vec3::new(p.size, p.size, deep));
+        let about = Mat4::from_translation(pivot) * Mat4::from_scale_rotation_translation(o.scale, o.turn, Vec3::ZERO) * Mat4::from_translation(-pivot);
+        let moved = if joined {
+            Mat4::from_translation(o.shift) * about * Mat4::from_rotation_translation(bent, c)
+        } else {
+            Mat4::from_rotation_translation(bent, c + o.shift) * about
+        };
         let m = Mat4::from_translation(slid) * thrown * p.place * whole * moved * letter;
         let mut body = finish.body(m);
         body.fx = [o.gone, if finish.glow > 0.0 && p.strong { 0.35 * vivid(finish.face) } else { 0.0 }, 0.0, rand(p.seed, k + 60) * 9.0];
@@ -469,7 +478,6 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
             body.side[3] = 1.0;
         }
         list.push(mesh, how, body);
-        let _ = half;
         // Copies of it going off behind, each a moment after the one in front.
         for c in 1..=trail {
             let b = a - SLAM * f32::from(p.come == Come::Slam) - 0.055 * c as f32;

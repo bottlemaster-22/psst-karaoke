@@ -224,6 +224,8 @@ struct Token {
 fn tokenize(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut word_start: Option<usize> = None;
+    let japanese = text.chars().any(|c| matches!(c, '\u{3040}'..='\u{30ff}'));
+    let char_token = |text: &str, range: Range<usize>| char_token(text, range, japanese);
     let push_word = |tokens: &mut Vec<Token>, range: Range<usize>| {
         let word = &text[range.clone()];
         if word.chars().any(is_syllabic_char) {
@@ -268,7 +270,7 @@ fn tokenize(text: &str) -> Vec<Token> {
     tokens
 }
 
-fn char_token(text: &str, range: Range<usize>) -> Token {
+fn char_token(text: &str, range: Range<usize>, japanese: bool) -> Token {
     let unit = &text[range.clone()];
     let weight = if unit.chars().any(char::is_alphanumeric) {
         // Small kana are sung with the one before them.
@@ -277,6 +279,9 @@ fn char_token(text: &str, range: Range<usize>) -> Token {
             .all(|c| "ぁぃぅぇぉゃゅょっァィゥェォャュョッ".contains(c))
         {
             0.4
+        } else if japanese && unit.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}')) {
+            // The Japanese mostly read a Han character as two: yo-ru, ma-chi.
+            1.7
         } else {
             1.0
         }

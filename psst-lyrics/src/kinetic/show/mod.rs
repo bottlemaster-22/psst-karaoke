@@ -290,6 +290,7 @@ impl Show {
     }
 
     fn build(&mut self, film: &Film, index: usize, act: &Act, engine: &mut Engine, text: &mut TextEngine) -> Built {
+        text.speak(film.tongue);
         let live = self.live.clone().filter(|_| film.music.source != Source::Audio);
         let tones = tones(act.world, film, &film.shots[act.shots.start], None);
         let parts = &self.cast.parts[act.shots.clone()];

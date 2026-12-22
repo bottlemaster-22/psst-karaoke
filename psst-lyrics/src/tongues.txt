@@ -1,0 +1,1138 @@
+# Words of songs in other languages than English. For each language:
+#   small   words that join others and go small beside them
+#   calls   what is thrown in rather than sung
+#   me      I, my and me
+#   other   words that are spelled like an English one and mean something else
+#   word    an English word the director knows, and the words that mean it; one with a * at its
+#           end stands for every word that starts with it, the longest that fits first
+
+[Spanish]
+small el la los las lo un una unos unas de del al a y e o u que en con por para mi mis tu tus su sus me te se le les nos es soy eres son era fue ser estar estoy estás está están he has ha hay no ni si sí ya más muy como cómo cuando cuándo donde dónde quien yo tú él ella ellos pero porque pa pa' este esta esto ese esa eso aquí ahí allí tan todo toda sin sobre hasta desde también qué voy va vas vamos
+calls eh ey oye ah oh uh ay dale prr yeh wuh jaja
+me yo mi mis mí me conmigo
+other red once pie dice dices digo come comes pan ten sale sales real largo arena dos van cola
+fire fuego fuegos llamas
+burning arde arden ardiendo ardo quema* queman* incendio
+rain lluvia llueve lloviendo
+tears lágrima lágrimas
+crying llor*
+ocean océano mar mares
+waves ola olas
+ice hielo
+snow nieve
+frozen helado helada congelado congelada
+love amor amores amo amar enamor*
+heart corazón corazones
+kiss beso besos besar bésame besarte besando
+money dinero plata billete billetes
+diamond diamante diamantes
+gold oro
+king rey reyes
+queen reina reinas
+crown corona
+night noche noches
+moon luna
+star estrella estrellas
+sun sol
+sky cielo cielos
+fly volar vuela vuelo vuelan volando
+angel ángel ángeles
+devil diablo diabla demonio demonios
+god dios
+death muerte
+die morir muero muere morí muriendo
+dead muerto muerta muertos
+ghost fantasma fantasmas
+blood sangre
+gun pistola pistolas
+bullet bala balas
+explode explot*
+run corre correr corriendo corro
+fast rápido rápida
+car carro carros coche auto
+drive manej* conducir conduciendo
+galaxy galaxia
+planet planeta planetas
+party fiesta fiestas rumba
+dance bail* perre*
+drink beber bebiendo bebida bebidas trago tragos
+smoke humo fumar fumando fumo fuma
+crazy loco loca locos locas locura
+time tiempo
+hour hora horas
+forever siempre
+phone teléfono
+call llamada llamadas llámame llamar
+eyes ojo ojos
+look mira mirada mirar mirando
+song canción canciones
+music música
+sing cantar canta cantando canto
+city ciudad
+street calle calles
+flower flor flores
+rose rosa rosas
+garden jardín
+storm tormenta
+thunder trueno truenos
+lightning rayo rayos relámpago
+wind viento
+dream sueño sueños soñ*
+sleep dormir duermo duerme dormido dormida
+sad triste tristes tristeza
+alone sola solito solita
+loneliness soledad
+happy feliz felices
+smile sonris* sonrí*
+hate odio odiar odias
+chains cadena cadenas
+key llave llaves
+secret secreto secretos
+mind mente
+world mundo
+snake serpiente culebra
+poison veneno
+butterfly mariposa mariposas
+wolf lobo loba lobos
+big grande grandes
+up arriba subir sube subiendo
+down abajo
+fall caer cae cayendo caigo caí
+spin girar gira girando vueltas
+shake tiembla temblar temblando
+echo eco
+scream grit*
+whisper susurr*
+silence silencio
+light luz luces
+shine brilla brillar brillando brillo
+darkness oscuridad oscuro oscura
+shadow sombra sombras
+home casa hogar
+sick enfermo enferma
+bed cama
+body cuerpo cuerpos
+skin piel
+lips labios
+hot caliente calor
+red rojo roja rojos rojas
+blue azul azules
+green verde verdes
+yellow amarillo amarilla
+black negro negra
+white blanco blanca
+pink rosado rosada
+purple morado morada
+pain dolor dolores duele
+hell infierno
+heaven paraíso
+lost perdido perdida perdí
+broken roto rota rotos rotas
+goodbye adiós
+end fin final
+nothing nada
+never nunca jamás
+fear miedo
+scars cicatriz cicatrices
+war guerra
+monster monstruo monstruos
+
+[Portuguese]
+small o a os as um uma uns umas de do da dos das no na nos nas ao à e ou que em com por pra pro para meu minha meus minhas teu tua seu sua me te se lhe é sou és são era foi ser estar estou está tá tô há não nem sim já mais muito como quando onde quem eu tu você vocês ele ela eles nós mas porque esse essa isso este esta isto aqui aí ali lá tão tudo sem até desde também só vou vai vamos pelo pela
+calls eh ei ah oh uh ai ê opa vai
+me eu meu minha meus minhas mim me comigo
+other time come data pie real tire sale
+fire fogo chama chamas
+burning queima* arde ardendo
+rain chuva chove chovendo
+tears lágrima lágrimas
+crying chor*
+ocean oceano mar
+waves onda ondas
+ice gelo
+snow neve
+love amor amores amo amar apaixon*
+heart coração corações
+kiss beijo beijos beijar beija
+money dinheiro grana
+diamond diamante diamantes
+gold ouro
+king rei reis
+queen rainha
+crown coroa
+night noite noites
+moon lua
+star estrela estrelas
+sun sol
+sky céu céus
+fly voar voa voando voo
+angel anjo anjos
+devil diabo demônio demônios
+god deus
+death morte
+die morrer morro morre morrendo
+dead morto morta mortos
+ghost fantasma fantasmas
+blood sangue
+gun arma armas
+bullet bala balas
+explode explod*
+run correr corre correndo corro
+fast rápido rápida
+car carro carros
+drive dirigir dirigindo
+galaxy galáxia
+planet planeta
+party festa festas balada
+dance danç* baila* rebola*
+drink beber bebendo bebida
+smoke fumaça fumar fumando fumo
+crazy louco louca loucos loucura
+time tempo
+hour hora horas
+forever sempre
+phone telefone celular
+call ligação
+eyes olho olhos olhar
+song canção música músicas
+sing cantar canta cantando canto
+city cidade
+street rua ruas
+flower flor flores
+rose rosa rosas
+garden jardim
+storm tempestade
+thunder trovão
+lightning raio raios
+wind vento
+dream sonho sonhos sonhar sonhando sonhei
+sleep dormir dormindo sono
+sad triste tristeza
+alone sozinho sozinha
+loneliness solidão
+happy feliz felizes felicidade
+smile sorrir sorriso sorrindo
+hate ódio odeio odiar
+chains corrente correntes
+key chave chaves
+secret segredo segredos
+mind mente
+world mundo
+snake cobra serpente
+poison veneno
+butterfly borboleta borboletas
+wolf lobo lobos
+big grande grandes
+up cima subir sobe subindo
+down baixo
+fall cair cai caindo caí
+spin girar gira girando
+shake treme tremer tremendo
+echo eco
+scream grit*
+whisper sussurr*
+silence silêncio
+light luz luzes
+shine brilha brilhar brilhando brilho
+darkness escuridão escuro escura
+shadow sombra sombras
+home casa lar
+sick doente
+bed cama
+body corpo corpos
+skin pele
+lips lábios
+hot quente calor
+red vermelho vermelha
+blue azul azuis
+green verde verdes
+yellow amarelo amarela
+black preto preta negro negra
+white branco branca
+purple roxo roxa
+pain dor dores dói
+hell inferno
+heaven paraíso
+lost perdido perdida perdi
+broken quebrado quebrada partido
+goodbye adeus tchau
+end fim final
+nothing nada
+never nunca jamais
+fear medo
+scars cicatriz cicatrizes
+war guerra
+monster monstro monstros
+
+[French]
+small le la les l' un une des de du d' au aux à et ou où que qu' qui en dans avec par pour sur sous mon ma mes ton ta tes son sa ses me m' te t' se s' lui leur nous vous ils elles il elle on je j' tu moi toi c'est c' ce cet cette ces est suis es sont était être ai as a ont avait n' ne pas ni si oui non plus très trop comme quand mais car donc y ça là ici tout toute tous rien sans jusqu'à j'ai t'as t'es j'suis qu'il qu'elle d'un d'une vais va vas
+calls eh hey ah oh ouais ouh wesh hein han
+me je j' j'ai j'suis moi mon ma mes me m'
+other pain chair four sale ours bat cave bras coin main sort lent chat dire but ail gale tire pays
+fire feu feux flamme flammes
+burning brûl*
+rain pluie pleut pluies
+tears larme larmes
+crying pleur*
+ocean océan mer
+waves vague vagues
+ice glace
+snow neige
+cold froid froide
+love amour amours aime aimer t'aime j'aime amoureux amoureuse
+heart cœur coeur cœurs coeurs
+kiss baiser baisers embrasse
+money argent fric thune billets oseille
+diamond diamant diamants
+gold or
+king roi rois
+queen reine reines
+crown couronne
+night nuit nuits
+moon lune
+star étoile étoiles
+sun soleil
+sky ciel cieux
+fly voler vole envol* volons
+angel ange anges
+devil diable démon démons
+god dieu
+death mort morts
+die mourir meurs meurt
+ghost fantôme fantômes
+blood sang
+gun flingue pistolet
+bullet balle balles
+explode explos*
+run courir cours court courez
+fast vite
+car voiture voitures caisse
+drive conduire conduis roule rouler
+galaxy galaxie
+planet planète planètes
+party fête fêtes soirée
+dance dans* danse
+drink boire bois verre verres
+smoke fumée fumer fume
+crazy fou folle fous folie
+time temps
+hour heure heures
+forever toujours
+phone téléphone
+call appel appelle appels
+eyes yeux œil
+look regard regarde regards
+song chanson chansons
+music musique
+sing chanter chante chantons
+city ville villes
+street rue rues
+flower fleur fleurs
+garden jardin
+storm orage tempête
+thunder tonnerre
+lightning éclair éclairs
+wind vent vents
+dream rêve rêves rêver
+sleep dormir dors dort
+sad triste tristesse
+alone seul seule
+loneliness solitude
+happy heureux heureuse bonheur
+smile sourire sourires souris
+hate haine déteste
+chains chaîne chaînes
+key clé clés clef
+secret secret secrets
+mind esprit
+world monde
+snake serpent
+poison poison venin
+butterfly papillon papillons
+wolf loup loups
+big grand grande grands
+up haut monter monte
+down bas
+fall tomber tombe tombent
+spin tourne tourner tournent
+shake tremble trembler
+scream crier crie cri cris
+whisper murmur* chuchot*
+silence silence
+light lumière lumières
+shine brille briller brillent
+darkness obscurité ténèbres noirceur
+shadow ombre ombres
+home maison
+sick malade
+bed lit
+body corps
+skin peau
+lips lèvres
+hot chaud chaude chaleur
+red rouge rouges
+blue bleu bleue bleus
+green vert verte
+yellow jaune
+black noir noire noirs
+white blanc blanche
+pain douleur douleurs mal
+hell enfer
+heaven paradis
+lost perdu perdue perdus
+broken brisé brisée cassé
+goodbye adieu
+end fin
+never jamais
+fear peur
+scars cicatrice cicatrices
+war guerre
+monster monstre monstres
+
+[German]
+small der die das den dem des ein eine einen einem einer und oder aber dass in im an am auf aus bei mit nach von vom vor zu zum zur für über unter durch ich du er sie es wir ihr mich dich sich mir dir uns euch mein meine dein deine sein seine ist bin bist sind war waren wird werden habe hab hast hat haben nicht kein keine nie nur noch schon so wie was wer wo wenn als auch ja nein doch mehr da hier dann denn man alles nichts kann will muss mal
+calls eh ey ah oh uh yeah jo
+me ich mich mir mein meine meinen meiner
+other fast bald tag tage rat bad arm kind boot brief hut rock art gut wand tier rang fort weg kin gang mist
+fire feuer flamme flammen brand
+burning brenn*
+rain regen regnet
+tears träne tränen
+crying wein* heul*
+ocean ozean meer
+waves welle wellen
+ice eis
+snow schnee
+cold kalt kalte kälte
+love liebe lieben liebst verliebt
+heart herz herzen
+kiss kuss küsse küss*
+money geld kohle scheine
+diamond diamant diamanten
+gold gold goldene
+king könig könige
+queen königin
+crown krone
+night nacht nächte
+moon mond
+star stern sterne sternen
+sun sonne
+sky himmel
+fly fliegen flieg* fliege
+angel engel
+devil teufel dämon dämonen
+god gott
+death tod
+die sterben sterbe stirbt
+dead tot tote
+ghost geist geister
+blood blut
+gun waffe knarre
+bullet kugel kugeln
+explode explod*
+run rennen renn* lauf laufen
+fast schnell schneller
+car auto autos wagen
+drive fahren fahr* 
+space weltall
+planet planet planeten
+party party feier feiern
+dance tanz* 
+drink trinken trink* flasche flaschen
+smoke rauch rauchen rauche
+crazy verrückt verrückte wahnsinn
+time zeit zeiten
+hour stunde stunden
+forever ewig ewigkeit immer
+phone telefon handy
+call anruf ruf rufst
+eyes auge augen
+look blick blicke schau
+song lied lieder
+music musik
+sing singen sing* 
+city stadt städte
+street straße straßen
+flower blume blumen
+rose rose rosen
+garden garten
+storm sturm stürme
+thunder donner
+lightning blitz blitze
+wind wind winde
+dream traum träume träum*
+sleep schlafen schlaf* 
+sad traurig traurige
+alone allein alleine
+lonely einsam einsamkeit
+happy glücklich glück
+smile lächeln lächelst
+hate hass hasse hassen
+chains kette ketten
+key schlüssel
+secret geheimnis geheimnisse
+mind verstand
+world welt welten
+snake schlange schlangen
+poison gift
+butterfly schmetterling schmetterlinge
+wolf wolf wölfe
+big groß große großer
+up hoch oben
+down runter unten
+fall fallen fall* 
+spin dreh* 
+shake zitter* 
+scream schrei schreien schreie
+whisper flüster* 
+silence stille schweigen
+light licht lichter
+shine schein scheint leucht* hell helle hellen heller
+darkness dunkelheit dunkel dunkle finsternis
+shadow schatten
+home zuhause haus heim
+sick krank
+bed bett
+body körper
+skin haut
+lips lippen
+hot heiß heiße
+red rot rote roten
+blue blau blaue blauen
+green grün grüne
+yellow gelb gelbe
+black schwarz schwarze schwarzen
+white weiß weiße
+pain schmerz schmerzen
+hell hölle
+heaven paradies
+lost verloren verlor
+broken kaputt zerbrochen gebrochen
+goodbye tschüss lebwohl
+end ende
+never niemals
+fear angst ängste
+scars narbe narben
+war krieg
+monster monster
+
+[Italian]
+small il lo la i gli le l' un uno una un' di del della dei delle da dal dalla in nel nella con su sul sulla per tra fra a al alla e ed o che chi cui mio mia miei mie tuo tua tuoi suo sua mi ti si ci vi me te sé è sono sei era essere ho hai ha non né se sì già più molto come quando dove perché ma io tu lui lei noi voi loro questo questa quello quella qui qua lì là tutto tutta senza c'è cosa così anche solo sto stai sta va vai
+calls eh ehi ah oh uh dai oi
+me io mi me mio mia miei mie
+other pace pure fare fame cane estate due pie sale
+fire fuoco fuochi fiamma fiamme
+burning bruci* 
+rain pioggia piove
+tears lacrima lacrime
+crying piang* 
+ocean oceano mare
+waves onda onde
+ice ghiaccio
+snow neve
+cold freddo fredda
+love amore amori amo amare innamor*
+heart cuore cuori
+kiss bacio baci baciami baciare
+money soldi denaro
+diamond diamante diamanti
+gold oro
+king re
+queen regina
+crown corona
+night notte notti
+moon luna
+star stella stelle
+sun sole
+sky cielo cieli
+fly volare volo vola voliamo
+angel angelo angeli
+devil diavolo demone demoni
+god dio
+death morte
+die morire muoio muore
+dead morto morta morti
+ghost fantasma fantasmi
+blood sangue
+gun pistola
+bullet proiettile proiettili
+explode esplod*
+run correre corri corro corre
+fast veloce veloci
+car macchina macchine auto
+drive guida guidare guido
+galaxy galassia
+planet pianeta
+party festa feste
+dance ball* danza
+drink bere bevo bevi bicchiere
+smoke fumo fumare
+crazy pazzo pazza pazzi follia
+time tempo
+hour ora ore
+forever sempre
+phone telefono
+eyes occhi occhio
+look guarda guardi sguardo guardami
+song canzone canzoni
+music musica
+sing cantare canta canto
+city città
+street strada strade
+flower fiore fiori
+rose rosa rose
+garden giardino
+storm tempesta
+thunder tuono tuoni
+lightning fulmine fulmini
+wind vento
+dream sogno sogni sogn*
+sleep dormire dormi dormo
+sad triste tristezza
+alone sola soli
+loneliness solitudine
+happy felice felici felicità
+smile sorriso sorridi sorrisi
+hate odio odiare
+chains catena catene
+key chiave chiavi
+secret segreto segreti
+mind mente
+world mondo
+poison veleno
+butterfly farfalla farfalle
+wolf lupo lupi
+big grande grandi
+up alto
+down giù basso
+fall cadere cado cade cadi
+spin gira girare giro
+shake trema tremo tremare
+scream grid* urla urlo urlare
+whisper sussurr* 
+silence silenzio
+light luce luci
+shine brilla brillare brilli
+darkness buio oscurità
+shadow ombra ombre
+home casa
+sick malato malata
+bed letto
+body corpo corpi
+skin pelle
+lips labbra
+hot caldo calda
+red rosso rossa
+blue blu azzurro
+green verde
+yellow giallo
+black nero nera
+white bianco bianca
+pain dolore dolori male
+hell inferno
+heaven paradiso
+lost perso persa perduto
+broken rotto rotta spezzato
+goodbye addio ciao
+end fine
+nothing niente nulla
+never mai
+fear paura
+scars cicatrice cicatrici
+war guerra
+monster mostro mostri
+
+[Russian]
+small и а но да нет не ни я ты он она оно мы вы они мне меня мной тебя тебе тобой его её ей ему нас нам вас вам их им мой моя моё мои твой твоя твоё твои свой свою в во на с со к ко о об от до из за у по под над при без для про через как что чтобы кто где когда если так там тут здесь это этот эта эти тот та те всё все весь был была было были есть будет буду уже ещё же ли бы лишь только или то
+calls эй о ой ах ух ага йо эх
+me я мне меня мной мой моя моё мои
+fire огонь огня огнём пламя
+burning гор* сгор*
+rain дожд* ливень
+tears слез* слёз*
+crying плач* плак*
+ocean океан* море моря морем
+waves волн*
+ice лёд льда
+snow снег* 
+cold холод*
+love любовь любви люблю любить любит любишь любовью
+heart сердц*
+kiss поцелу* целу*
+money деньги денег деньгами бабки
+diamond алмаз* бриллиант*
+gold золот*
+king король короля
+queen королев*
+night ночь ночи ночью ночей ночной
+moon луна луны луну луной
+star звезд* звёзд*
+sun солнц*
+sky небо неба небе небес* небо
+fly лет* лечу летит полёт
+angel ангел*
+devil дьявол* демон*
+god бог бога боже
+death смерт*
+die умер* умир*
+dead мёртв* мертв*
+ghost призрак*
+blood кровь крови кровью
+gun пистолет*
+bullet пуля пули пулю
+explode взрыв* взорв*
+run бег* беж*
+fast быстр*
+car машин* тачк*
+space космос*
+planet планет*
+party вечеринк* тус*
+dance танц*
+drink пить пью пьёшь пьян* 
+smoke дым* кур*
+crazy сумасш* безум*
+time время времени
+hour час часы часов
+forever навсегда вечн*
+phone телефон* 
+call звон*
+eyes глаз* глаза
+look смотр* взгляд*
+song песн*
+music музык*
+sing петь пою поёт спой
+city город*
+street улиц*
+flower цвет* цветок
+rose роз*
+storm буря гроза шторм
+thunder гром грома
+lightning молни*
+wind ветер ветра ветром
+dream мечт* сон сны снов снится
+sleep спать сплю спит спи
+sad грустн* грусть печаль
+alone один одна
+lonely одинок* одиночеств*
+happy счаст*
+smile улыб*
+hate ненави*
+chains цепи цепь
+key ключ*
+secret секрет* тайн*
+mind разум*
+world мир мира мире миру
+snake змея змеи
+poison яд яда
+butterfly бабоч*
+wolf волк*
+big больш*
+up вверх наверх
+down вниз
+fall пада* упад* упал*
+spin круж* круг*
+shake дрож*
+scream крич* крик*
+whisper шёпот* шепч*
+silence тишин* молч*
+light свет света светом
+shine сия* блест*
+darkness тьма тьмы темнот* тёмн*
+shadow тень тени
+home дом дома домой
+sick болен больна
+body тело тела телом
+skin кож*
+lips губы губ губах
+hot горяч* жар* жарко
+red красн*
+blue син*
+green зелён* зелен*
+yellow жёлт* желт*
+black чёрн* черн*
+white бел*
+pain боль боли больно болью
+hell ад ада аду
+heaven рай
+lost потеря* 
+broken разбит* сломан*
+goodbye прощай
+end конец конца
+nothing ничего
+never никогда
+fear страх*
+scars шрам*
+war войн*
+monster монстр*
+
+[Japanese]
+small の を が は に へ と で も や な から まで だけ より って には では とは へと でも との への からの までも だけが だけの だけを だけは なら さえ しか こそ ほど など もう まだ この その あの どの こんな そんな あんな どんな ここ そこ ねえ ねぇ だって だから そして けど けれど ただ なんて また まま こと もの とき よう ように ために そう ああ いや ほら いま これ それ あれ なに もし でも
+calls ああ あー ねえ ねぇ ほら おい へい イェイ イエイ ヘイ ハイ オイ ララ ラララ ナナナ
+me 僕 俺 私 あたし わたし ぼく おれ 僕ら 俺たち 自分
+fire 火 炎 焔 ファイヤー
+fireworks 花火
+spark 火花
+burning 燃* 焼*
+rain 雨* 大雨 小雨
+tears 涙*
+crying 泣*
+ocean 海* 深海
+waves 波*
+ice 氷* 凍*
+snow 雪*
+cold 冷* 寒*
+love 愛* 恋* 好き 大好き ラブ
+heartbreak 失恋
+heart 心* 心臓* ハート 胸* 鼓動
+kiss キス* 口づけ くちづけ
+money 金 お金 カネ マネー
+diamond 宝石 ダイヤ ダイヤモンド
+gold 金色 黄金 ゴールド
+king 王 王様 キング
+queen 女王* お姫様
+night 夜* 今夜 真夜中 夜中 深夜
+moon 月 月光 月明かり 満月 三日月 お月様
+star 星* 流星 スター
+sun 太陽 お日様
+sky 空 青空 夜空 大空 星空
+fly 飛*
+wings 翼 羽 羽根
+angel 天使*
+devil 悪魔*
+god 神 神様
+death 死 
+die 死ん* 死ぬ 死に* 死ね*
+kill 殺*
+grave 墓*
+ghost 幽霊* お化け おばけ ゴースト 亡霊
+blood 血*
+gun 銃*
+bullet 弾丸 銃弾
+sword 剣 刀
+knife ナイフ
+bomb 爆弾
+explode 爆発* 弾け*
+run 走* 駆け*
+fast 速* スピード
+car 車
+space 宇宙*
+galaxy 銀河*
+planet 惑星 地球 
+party パーティ* 祭り お祭り
+dance 踊* ダンス 舞*
+drink 酒 お酒 飲*
+smoke 煙* 
+drugs 薬* クスリ
+crazy 狂* 
+time 時 時間 時計 時刻
+forever 永遠* ずっと
+phone 電話* スマホ ケータイ
+eyes 目 瞳* 眼
+look 見つめ* 眺め*
+tv テレビ
+radio ラジオ
+song 歌* 唄* メロディ* 
+music 音楽* 音 リズム
+city 街* 都会 東京 町 都市
+flower 花 花びら 桜 向日葵 花束
+rose 薔薇 バラ
+tree 木 森
+storm 嵐* 台風
+thunder 雷*
+electric 電気 電流 感電 電波
+wind 風 春風 夜風
+dream 夢*
+nightmare 悪夢
+sleep 眠* 
+sad 悲* 切な*
+alone 一人 独り ひとり 孤独
+lonely 寂* 淋* さみし* さびし*
+happy 幸せ 嬉し* 幸福
+smile 笑* 微笑*
+anger 怒*
+hate 嫌い 大嫌い 憎*
+chains 鎖* 
+key 鍵
+secret 秘密 内緒
+world 世界* 
+snake 蛇
+poison 毒*
+butterfly 蝶* 
+wolf 狼
+up 上 昇*
+fall 落* 堕*
+down 下
+spin 回* 廻*
+shake 震* 揺*
+stop 止* 停止
+scream 叫* 
+whisper 囁* 
+silence 静* 沈黙
+light 光* 輝* ライト
+shine 煌* 眩*
+darkness 闇* 暗闇 
+dark 暗*
+shadow 影*
+home 家 部屋
+camera 写真 カメラ
+screen 画面 
+robot ロボット 機械*
+alien 宇宙人 エイリアン
+sick 病* 
+body 体 身体 カラダ
+skin 肌 素肌
+lips 唇
+hot 熱*
+red 赤* 真っ赤* 紅*
+blue 青* 真っ青* 蒼*
+green 緑*
+yellow 黄色* 
+black 黒* 真っ黒* 
+white 白* 真っ白*
+pink ピンク 桃色
+purple 紫*
+pain 痛* 苦*
+scars 傷*
+hell 地獄*
+heaven 天国 楽園
+lost 迷* 失* 
+broken 壊* 砕け* 
+gone 消え* 
+goodbye さよなら* サヨナラ* さようなら バイバイ
+end 終わ* 終焉
+never 二度と 
+fear 怖* 恐*
+war 戦争 戦* 
+monster 怪物 モンスター 化け物
+
+[Korean]
+small 이 그 저 난 넌 나 너 내 네 니 나의 너의 나는 너는 나를 너를 날 널 우리 또 더 안 못 잘 좀 다 왜 뭐 수 것 거 게 걸 건 때 한 두 이제 지금 그냥 너무 정말 모든 같은 위해 하지만 그리고 아니 있어 없어 있는 없는 하는
+calls 야 예 아 오 어 와 워 헤이 예이 라라라
+me 나 난 내 날 나의 나는 나를 내가 나를 내게 나도 나만 우리
+fire 불 불이 불을 불길*
+fireworks 불꽃*
+burning 타올* 불타* 태워* 
+rain 비 비가 비를 빗* 
+tears 눈물*
+crying 울어* 울고 울지* 
+ocean 바다*
+waves 파도*
+ice 얼음* 얼어*
+love 사랑*
+heart 심장* 가슴* 마음*
+kiss 키스* 입맞*
+money 돈 돈이 돈을 돈은
+diamond 다이아*
+gold 황금*
+king 왕 왕이
+queen 여왕*
+crown 왕관*
+night 밤 밤이 밤에 밤을 밤새* 오늘밤*
+moon 달 달이 달을 달빛* 
+star 별 별이 별을 별빛* 별처럼
+sun 태양* 햇*
+sky 하늘*
+fly 날아* 날개*
+angel 천사*
+devil 악마*
+god 신이 신의
+death 죽음*
+die 죽어* 죽을* 죽고*
+ghost 유령*
+blood 피 피가 피를 
+gun 총 총을 
+explode 터져* 터뜨* 폭발*
+run 달려* 달리* 뛰어*
+car 차를 자동차*
+space 우주* 
+party 파티*
+dance 춤* 댄스*
+drink 술 술을 술에 마셔*
+smoke 연기* 담배*
+crazy 미쳐* 미친* 미치*
+time 시간* 
+forever 영원*
+phone 전화* 
+eyes 눈 눈이 눈을 눈빛* 눈동자*
+look 바라* 
+radio 라디오*
+song 노래*
+music 음악*
+city 도시* 
+street 거리*
+flower 꽃*
+rose 장미*
+storm 폭풍* 
+thunder 천둥* 번개*
+electric 전기* 
+wind 바람*
+dream 꿈*
+sleep 잠 잠이 잠들*
+sad 슬퍼* 슬픈* 슬픔*
+alone 혼자* 
+lonely 외로* 외롭*
+happy 행복*
+smile 웃어* 웃는* 미소* 웃음*
+hate 미워* 싫어*
+chains 사슬*
+key 열쇠*
+secret 비밀*
+world 세상* 세계*
+snake 뱀*
+poison 독이 독을
+butterfly 나비*
+fall 떨어* 
+spin 돌아* 
+shake 흔들* 떨려*
+stop 멈춰* 멈추*
+scream 소리쳐* 외쳐*
+whisper 속삭*
+silence 침묵* 
+light 빛 빛이 빛을 불빛* 
+shine 빛나* 반짝*
+darkness 어둠* 
+dark 어두* 
+shadow 그림자*
+home 집 집에
+body 몸 몸이 몸을
+lips 입술*
+hot 뜨거*
+red 빨간* 빨갛*
+blue 파란* 푸른*
+black 검은* 까만*
+white 하얀* 하얗*
+pain 아파* 아픔* 고통*
+scars 상처*
+hell 지옥*
+heaven 천국*
+lost 잃어*
+broken 부서* 부숴* 깨져* 고장난*
+gone 사라*
+goodbye 안녕 
+end 끝*
+never 절대*
+fear 두려* 무서*
+
+[Chinese]
+small 的 了 在 是 我 你 他 她 它 我们 你们 他们 就 都 也 和 与 把 被 让 给 对 从 到 着 过 吗 呢 吧 啊 这 那 有 没有 不 很 还 又 再 会 能 要 想 里 只 这个 那个 什么 怎么 因为 所以 如果 但是 可是 而 地 得 为 上 下
+calls 啊 哦 呀 嘿 耶 啦 哎
+me 我 我的 自己
+fire 火 火焰 烈火
+fireworks 烟火 烟花
+spark 火花
+burning 燃烧*
+rain 雨 雨中 下雨 大雨 雨天
+tears 眼泪 泪水 泪
+crying 哭*
+ocean 海 大海 海洋 海里
+waves 海浪 浪
+ice 冰*
+snow 雪 雪花 下雪
+cold 冷 寒冷
+love 爱* 爱情 喜欢
+heart 心 心跳 心里 心脏 心碎
+kiss 吻 亲吻
+money 钱 金钱
+diamond 钻石
+gold 金色 黄金
+king 王 国王
+queen 女王
+night 夜 夜晚 夜里 黑夜 今夜 今晚 晚上
+moon 月亮 月光 月
+star 星星 星 星空 流星
+sun 太阳 阳光
+sky 天空 天 蓝天
+fly 飞* 
+wings 翅膀
+angel 天使
+devil 魔鬼 恶魔
+death 死 死亡
+ghost 鬼 幽灵
+blood 血 鲜血
+gun 枪
+run 跑 奔跑
+car 车 汽车
+space 宇宙 太空
+planet 星球 地球
+party 派对
+dance 跳舞 舞 舞蹈
+drink 酒 喝*
+smoke 烟 烟雾
+crazy 疯* 疯狂
+time 时间 时光
+forever 永远
+phone 电话 手机
+eyes 眼睛 双眼 眼里
+radio 收音机
+song 歌 唱* 歌曲
+music 音乐
+city 城市 
+street 街 街头
+flower 花 花朵 
+rose 玫瑰
+storm 风暴 暴风雨
+lightning 闪电
+electric 电流 
+wind 风 
+dream 梦* 
+sleep 睡* 
+sad 悲伤 难过 伤心
+alone 一个人 独自
+lonely 孤单 寂寞 孤独
+happy 快乐 幸福 开心
+smile 笑* 微笑
+hate 恨*
+key 钥匙
+secret 秘密
+world 世界
+poison 毒 毒药
+butterfly 蝴蝶
+fall 落* 坠落 掉*
+spin 转* 旋转
+shake 摇* 颤抖
+stop 停* 
+scream 尖叫 呐喊
+silence 沉默 安静
+light 光 光芒 灯 灯光 霓虹灯
+darkness 黑暗 
+shadow 影子 
+home 家 回家
+body 身体
+lips 嘴唇
+hot 热*
+red 红* 红色
+blue 蓝* 蓝色
+black 黑* 黑色
+white 白* 白色
+pain 痛* 疼*
+scars 伤 伤口 伤痕
+hell 地狱
+heaven 天堂
+lost 失去 迷路 
+broken 破碎 打碎 坏掉 碎*
+gone 消失
+goodbye 再见
+end 结束 
+never 从不 永不
+fear 害怕 
+
+[Thai]
+small ที่ ของ และ ก็ ไม่ ได้ ให้ กับ ใน จะ เธอ ฉัน นี้ แต่ จน ถึง มา ไป อยู่ คือ เป็น มี ว่า ยัง แล้ว เรา
+calls เฮ้ โอ้ 
+me ฉัน ผม
+fire ไฟ 
+rain ฝน สายฝน
+tears น้ำตา
+love รัก* 
+heart ใจ หัวใจ*
+night คืน 
+moon จันทร์ พระจันทร์
+star ดาว 
+sky ฟ้า ท้องฟ้า 
+sea ทะเล 
+dance เต้น* 
+dream ฝัน* 
+alone เหงา 
+sad เศร้า 
+light แสง* 
+phone โทรศัพท์ 

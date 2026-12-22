@@ -18,7 +18,10 @@ use super::{
     genre::Genre,
     lexicon,
 };
-use crate::cover::Cover;
+use crate::{
+    cover::Cover,
+    tongue::{self, Tongue},
+};
 
 /// How loud a scheme's stage is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,12 +389,12 @@ fn normalize(text: &str) -> String {
 /// The word a page is built on: a word that matters, the longest of them.
 fn key_word(words: &[Word]) -> usize {
     let score = |w: &Word| {
-        let letters = w.text.chars().filter(|c| c.is_alphanumeric()).count() as f32;
-        let mut s = letters.min(9.0);
+        let letters: usize = w.text.chars().filter(|c| c.is_alphanumeric()).map(|c| 1 + tongue::broad(c) as usize).sum();
+        let mut s = letters.min(9) as f32;
         if w.emphasis {
             s += 6.0;
         }
-        if lexicon::is_stopword(&w.text) {
+        if w.small {
             s -= 8.0;
         }
         if w.aside {
@@ -430,7 +433,35 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
         Some(genre) => typo_of(genre, &mut rng),
         None => typo_for(film.look, film.mood, &mut rng),
     };
+    speak(film);
     plan_pages(film, &mut rng);
+}
+
+/// Where the film's faces lack the song's letters, others like them take their places.
+fn speak(film: &mut Film) {
+    let words = || film.shots.iter().flat_map(|s| s.words.iter().chain(&s.adlibs));
+    let mut letters: Vec<char> = words().flat_map(|w| w.text.chars()).filter(|c| c.is_alphanumeric() && !c.is_ascii()).collect();
+    // By how often they come, not by how many there are: one name in another script is no
+    // reason to give up the type.
+    let ascii = words().flat_map(|w| w.text.chars()).filter(char::is_ascii_alphanumeric).count();
+    if letters.is_empty() || letters.len() * 50 < ascii {
+        return;
+    }
+    letters.sort_unstable();
+    letters.dedup();
+    let said: String = letters.into_iter().collect();
+    let typo = &mut film.typo;
+    let apart = typo.small != typo.big;
+    for face in [&mut typo.big, &mut typo.key, &mut typo.small, &mut typo.flair] {
+        *face = face.speaking(&said);
+    }
+    // Small words are still to be another face than the big ones: with thick and thin.
+    if apart && typo.small == typo.big {
+        typo.small = Face::Playfair.speaking(&said);
+    }
+    if film.tongue != Tongue::English || typo.big == Face::Han {
+        log::info!("Dynamic Lyrics: words in {:?}, set in {:?}, {:?} and {:?}", film.tongue, typo.big, typo.key, typo.small);
+    }
 }
 
 /// Which colour world each scene plays in: the choruses in one of their own, every time; the
@@ -457,14 +488,14 @@ fn soft(film: &Film) -> bool {
 }
 
 /// The word a heavy line turns on: its heaviest, the later one of equals.
-fn heaviest_word(words: &[Word]) -> usize {
+fn heaviest_word(words: &[Word], tongue: Tongue) -> usize {
     let mut best = (key_word(words), 0.0f32);
     for (i, w) in words.iter().enumerate().filter(|(_, w)| !w.aside) {
-        let g = lexicon::gravity(&w.text);
+        let g = lexicon::gravity(tongue.key(&w.text));
         if g <= 0.0 {
             continue;
         }
-        let score = g + w.text.chars().count().min(10) as f32 * 0.02 + i as f32 * 0.001;
+        let score = g + tongue::length(&w.text).min(10) as f32 * 0.02 + i as f32 * 0.001;
         if score > best.1 {
             best = (i, score);
         }
@@ -512,7 +543,7 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
             .map_or(len, |w| (w.at + w.hold - shot.words[0].at).max(0.2));
         let pace = n as f32 / sung;
         let heavy = shot.heavy;
-        let key = if heavy { heaviest_word(&shot.words) } else { key_word(&shot.words) } as u8;
+        let key = if heavy { heaviest_word(&shot.words, film.tongue) } else { key_word(&shot.words) } as u8;
         let mut plan = PagePlan {
             key,
             ..PagePlan::default()
@@ -552,7 +583,7 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
                             wide,
                             last: last_page,
                             recent: &recent,
-                            one_big: shot.words.iter().filter(|w| !lexicon::is_stopword(&w.text)).count() <= 2,
+                            one_big: shot.words.iter().filter(|w| !w.small).count() <= 2,
                             portrait,
                         },
                         rng,
