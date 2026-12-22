@@ -386,11 +386,12 @@ impl App {
         if let Some(t) = self.toasts.iter().map(|t| t.until - TOAST_FADE).min() {
             at = Some(at.map_or(t, |a: Instant| a.min(t)));
         }
+        if let Some(t) = self.player.due() {
+            at = Some(at.map_or(t, |a| a.min(t)));
+        }
         at
     }
 
-    /// The most frames a second the lyrics draw at; fewer while another window, such as a
-    /// game, has the focus.
     /// What is on screen, for the log: the kind of page and nothing of what is on it.
     pub fn place(&self) -> &'static str {
         match self.lyrics.effective() {
@@ -411,6 +412,8 @@ impl App {
         }
     }
 
+    /// The most frames a second the lyrics draw at; fewer while another window, such as a
+    /// game, has the focus.
     pub fn fps_cap(&self, display_hz: f64, focused: bool) -> f64 {
         let hz = self.config.fps_cap.hz(display_hz);
         if focused {

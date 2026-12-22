@@ -141,6 +141,50 @@ pub struct SoloistState {
     pub expires: Option<String>,
 }
 
+/// Something was changed here a moment ago. The player says every change back, late: taken as
+/// it comes, that would pull a slider from under the hand that still moves it, or a song back
+/// to where it was before the last of a few quick jumps. What disagrees waits until the hand
+/// has rested, and stands if nothing newer comes.
+struct Steered<T> {
+    at: Option<Instant>,
+    said: Option<T>,
+}
+
+impl<T> Default for Steered<T> {
+    fn default() -> Self {
+        Self { at: None, said: None }
+    }
+}
+
+impl<T> Steered<T> {
+    const REST: Duration = Duration::from_millis(900);
+
+    fn touch(&mut self) {
+        self.at = Some(Instant::now());
+        self.said = None;
+    }
+
+    fn fresh(&self) -> bool {
+        self.at.is_some_and(|at| at.elapsed() < Self::REST)
+    }
+
+    /// When what was said has to be taken after all.
+    fn due(&self) -> Option<Instant> {
+        self.said.as_ref()?;
+        self.at.map(|at| at + Self::REST)
+    }
+
+    fn settle(&mut self) -> Option<T> {
+        if self.fresh() {
+            return None;
+        }
+        self.said.take()
+    }
+}
+
+/// Where the song was at that moment, and whether it played.
+type Report = (Duration, Instant, bool);
+
 enum Media {
     Play,
     Pause,
@@ -180,10 +224,12 @@ pub struct Player {
     pub loading: bool,
     playing: bool,
     anchor: (Duration, Instant),
+    steered: Steered<Report>,
     /// The song from last time, shown paused until played.
     restored: Option<Duration>,
 
     pub volume: f64,
+    turned: Steered<f64>,
     pub shuffle: bool,
     pub repeat: Repeat,
     pub soloist: SoloistState,
@@ -226,8 +272,10 @@ impl Player {
             loading: false,
             playing: false,
             anchor: (Duration::ZERO, Instant::now()),
+            steered: Steered::default(),
             restored: None,
             volume: config.volume.clamp(0.0, 1.0),
+            turned: Steered::default(),
             shuffle,
             repeat,
             soloist: SoloistState::default(),
@@ -462,6 +510,7 @@ impl Player {
             self.apply(event, jobs);
             changed = true;
         }
+        changed |= self.settle();
         while let Ok(media) = self.media_rx.try_recv() {
             match media {
                 Media::Play => self.resume(config),
@@ -492,14 +541,7 @@ impl Player {
                 position,
                 at,
                 playing,
-            } => {
-                self.anchor = (position, at);
-                self.playing = playing;
-                if playing {
-                    self.loading = false;
-                    self.restored = None;
-                }
-            }
+            } => self.hear((position, at, playing)),
             EngineEvent::Stopped => {
                 self.playing = false;
                 self.loading = false;
@@ -528,7 +570,7 @@ impl Player {
                     self.messages.push((message, true));
                 }
             }
-            EngineEvent::Volume(volume) => self.volume = volume.clamp(0.0, 1.0),
+            EngineEvent::Volume(volume) => self.hear_volume(volume.clamp(0.0, 1.0)),
             EngineEvent::Options { shuffle, repeat } => {
                 if let Some(shuffle) = shuffle {
                     self.shuffle = shuffle;
@@ -539,6 +581,56 @@ impl Player {
             }
             EngineEvent::Soloist(note) => self.soloist_note(note),
         }
+    }
+
+    fn hear(&mut self, report: Report) {
+        let (position, at, playing) = report;
+        let off = position.abs_diff(self.position_at(at));
+        let agrees = playing == self.playing && off < Duration::from_millis(1500);
+        if self.steered.fresh() && !agrees {
+            self.steered.said = Some(report);
+            return;
+        }
+        self.steered.said = None;
+        self.follow(report);
+    }
+
+    fn follow(&mut self, (position, at, playing): Report) {
+        self.anchor = (position, at);
+        self.playing = playing;
+        if playing {
+            self.loading = false;
+            self.restored = None;
+        }
+    }
+
+    fn hear_volume(&mut self, volume: f64) {
+        if self.turned.fresh() {
+            // It counts in hundredths.
+            let agrees = (volume - self.volume).abs() < 0.011;
+            self.turned.said = (!agrees).then_some(volume);
+        } else {
+            self.volume = volume;
+        }
+    }
+
+    /// Takes in what had to wait. True when anything did.
+    fn settle(&mut self) -> bool {
+        let report = self.steered.settle();
+        let volume = self.turned.settle();
+        let changed = report.is_some() || volume.is_some();
+        if let Some(report) = report {
+            self.follow(report);
+        }
+        if let Some(volume) = volume {
+            self.volume = volume;
+        }
+        changed
+    }
+
+    /// When something that waits has to be taken in.
+    pub fn due(&self) -> Option<Instant> {
+        self.steered.due().into_iter().chain(self.turned.due()).min()
     }
 
     fn soloist_note(&mut self, note: Note) {
@@ -595,6 +687,8 @@ impl Player {
         self.now_id = Some(id);
         self.restored = None;
         self.scrobbled = false;
+        // What was done in the last song says nothing about where this one is.
+        self.steered.at = None;
         if let Some(index) = self.queue.iter().position(|t| t.id.0 == id) {
             self.index = index;
             let track = self.queue[index].clone();
@@ -655,9 +749,13 @@ impl Player {
 
     /// Where the song is now, between engine reports.
     pub fn position(&self) -> Duration {
+        self.position_at(Instant::now())
+    }
+
+    fn position_at(&self, then: Instant) -> Duration {
         let (at, since) = self.anchor;
         let position = if self.playing {
-            at + since.elapsed()
+            at + then.saturating_duration_since(since)
         } else {
             at
         };
@@ -717,6 +815,7 @@ impl Player {
         self.loading = true;
         self.playing = true;
         self.anchor = (start, Instant::now());
+        self.steered.touch();
         self.became_current(track);
         self.run(Command::Load {
             items,
@@ -798,6 +897,7 @@ impl Player {
         }
         self.anchor = (self.position(), Instant::now());
         self.playing = true;
+        self.steered.touch();
         self.run(Command::Resume);
     }
 
@@ -807,6 +907,7 @@ impl Player {
         }
         self.anchor = (self.position(), Instant::now());
         self.playing = false;
+        self.steered.touch();
         self.run(Command::Pause);
     }
 
@@ -846,6 +947,7 @@ impl Player {
             *restored = position;
             return;
         }
+        self.steered.touch();
         self.run(Command::Seek(position));
     }
 
@@ -857,6 +959,7 @@ impl Player {
 
     pub fn set_volume(&mut self, volume: f64) {
         self.volume = volume.clamp(0.0, 1.0);
+        self.turned.touch();
         if let Some(engine) = &mut self.engine {
             engine.run(Command::Volume(self.volume));
         }
@@ -1057,5 +1160,89 @@ fn media_controls(
             log::info!("media keys unavailable: {err:?}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing(secs: u64) -> Player {
+        let mut player = Player::new(&Config::default());
+        let song = serde_json::json!({
+            "id": "4uLU6hMCjMI75M1A2tKUQC", "name": "A song", "album": null, "artists": [],
+            "duration_ms": 200_000, "track_number": 1, "explicit": false, "is_local": false,
+            "is_playable": true,
+        });
+        player.now = Some(Arc::new(serde_json::from_value(song).unwrap()));
+        player.playing = true;
+        player.anchor = (Duration::from_secs(secs), Instant::now());
+        player
+    }
+
+    /// As if the hand had rested for a second.
+    fn rest(player: &mut Player) {
+        let second = Duration::from_secs(1);
+        for at in [&mut player.steered.at, &mut player.turned.at].into_iter().flatten() {
+            *at -= second;
+        }
+    }
+
+    #[test]
+    fn the_volume_stays_under_the_hand() {
+        let mut player = playing(0);
+        player.set_volume(0.4);
+        player.set_volume(0.8);
+        player.hear_volume(0.4);
+        assert_eq!(player.volume, 0.8, "the answer to the change before");
+        assert!(player.due().is_some());
+        player.hear_volume(0.8);
+        assert_eq!(player.due(), None, "and the one to the last");
+        rest(&mut player);
+        assert!(!player.settle());
+        assert_eq!(player.volume, 0.8);
+        // Turned on another device.
+        player.hear_volume(0.3);
+        assert_eq!(player.volume, 0.3);
+    }
+
+    #[test]
+    fn a_volume_that_was_not_taken_shows_after_a_moment() {
+        let mut player = playing(0);
+        player.set_volume(0.8);
+        player.hear_volume(0.5);
+        assert_eq!(player.volume, 0.8);
+        rest(&mut player);
+        assert!(player.settle());
+        assert_eq!(player.volume, 0.5);
+        assert_eq!(player.due(), None);
+    }
+
+    #[test]
+    fn quick_jumps_add_up() {
+        let mut player = playing(30);
+        player.seek_by(10.0);
+        player.seek_by(10.0);
+        // Only now does it say that the first is done.
+        player.hear((Duration::from_secs(40), Instant::now(), true));
+        player.seek_by(10.0);
+        assert_eq!(player.position().as_secs(), 60);
+        // The answer to the last is taken at once: it knows best where the song is.
+        player.hear((Duration::from_millis(59_700), Instant::now(), true));
+        assert_eq!(player.position().as_secs(), 59);
+    }
+
+    #[test]
+    fn a_pause_holds_against_what_was_said_before_it() {
+        let mut player = playing(30);
+        player.pause();
+        player.hear((Duration::from_secs(30), Instant::now(), true));
+        assert!(!player.is_playing());
+        player.hear((Duration::from_secs(30), Instant::now(), false));
+        assert_eq!(player.due(), None);
+        // Played on from a phone a while later.
+        rest(&mut player);
+        player.hear((Duration::from_secs(30), Instant::now(), true));
+        assert!(player.is_playing());
     }
 }
