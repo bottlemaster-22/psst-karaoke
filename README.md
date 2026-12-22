@@ -1,6 +1,6 @@
 # Psst Karaoke
 
-A fork of [Psst](https://github.com/jpochyla/psst) with a [karaoke lyrics window](#karaoke-lyrics-window): lyrics that fill in word by word, drawn on the GPU so the window stays light enough to keep open next to a game.
+A fork of [Psst](https://github.com/jpochyla/psst), a native Spotify client written in Rust, rebuilt around [lyrics](#lyrics): every song can play as a 3D lyric video cut to its beat, or as large lines that fill in word by word.
 
 A fast Spotify client with a native GUI written in Rust, without Electron.
 Psst is still very early in development, lacking in features, stability, and general user experience.
@@ -13,39 +13,46 @@ Contributions are welcome!
 
 [![Build](https://github.com/bottlemaster-22/psst-karaoke/actions/workflows/build.yml/badge.svg)](https://github.com/bottlemaster-22/psst-karaoke/actions)
 
-![Screenshot](./psst-gui/assets/screenshot.png)
+![Home](./docs/home.jpg)
 
-## Karaoke Lyrics Window
+## Lyrics
 
-Click the ♪ button in the playback bar, or press Ctrl+K (⌘K on macOS), to open the lyrics in a window of their own.
-Right-click the button for the plain lyrics page instead.
+Press **Lyrics** in the player bar, or Ctrl+L (⌘L on macOS). There are two views, one click apart.
 
-- Each word fills in as it is sung and lifts slightly; held notes glow.
-  Lines ahead and behind blur and fade with distance, and the backdrop is a slowly drifting blur of the cover art.
-- Click a line to jump there.
-  Scroll to look around; the view returns to the song a few seconds later.
-- The window can sit on a second monitor or stay on top of a game.
-  Everything is drawn on the GPU (Direct3D 12 on Windows, Metal on macOS, Vulkan on Linux) in a separate process running at below-normal priority.
-  Word timing and animation run in shaders, so the CPU does next to nothing per frame.
-  It draws nothing at all while paused, minimized, or behind a fullscreen game.
+### Dynamic Lyrics
 
-| Key                         | Action                                               |
-| --------------------------- | ---------------------------------------------------- |
-| Space                       | Play / pause                                         |
-| ← / →                       | Seek 5 seconds                                       |
-| Shift+← / →, P / N          | Previous / next track                                |
-| ↑ / ↓                       | Previous / next line                                 |
-| F, F11, double-click        | Fullscreen                                           |
-| T                           | Keep the window on top                               |
-| [ / ]                       | Show lyrics 50 ms earlier / later; 0 resets          |
-| L                           | Frame rate cap: 30, 60, 120, or the display's rate   |
-| H, ?, F1                    | Show all keys                                        |
-| Esc                         | Close the key list, or leave fullscreen              |
-| Ctrl+W, Ctrl+Q              | Close the window                                     |
+![Dynamic Lyrics](./docs/dynamic.jpg)
 
-The window remembers its size, position, fullscreen, keep-on-top, frame rate cap, and lyrics offset in `lyrics-window.json` next to Psst's config.
-Set `PSST_LYRICS_GPU=low` or `high` to choose the integrated or the dedicated GPU, and `PSST_LYRICS_PRIORITY=normal` to run it at normal priority.
-To try it without Spotify, `cargo run --release -p psst-lyrics` plays two built-in demo songs.
+- The words are solid letters in a 3D scene: a city street, a stage, a tunnel, the sky, a wall of posters and more, picked to fit the song and lit in the colours of its cover.
+- The camera follows what is being sung, and cuts and hits land on beats heard in the song itself.
+  Parts without singing are cut like a music video.
+- Songs have to be processed once, which happens on your computer.
+  Use the button on a song, album, playlist or your Liked Songs, or turn on *Process songs as they play* in Settings → Dynamic Lyrics.
+- *Intensity*, *Reduce motion* and *No flashes* are in the same place.
+
+### Simple
+
+![Simple lyrics](./docs/simple.jpg)
+
+Each word fills in as it is sung, next to the cover. Click a line to jump to it, or scroll to look around.
+
+Both views are drawn on the GPU, with word timing and animation in shaders, so that the app can stay open next to a game.
+
+### Shortcuts
+
+| Key             | Action                                                  |
+| --------------- | ------------------------------------------------------- |
+| Space           | Play / pause                                            |
+| ← / →           | Seek back / forward                                     |
+| Shift+← / →     | Previous / next song                                    |
+| ↑ / ↓           | In lyrics: previous / next line                         |
+| [ / ]           | In lyrics: show them earlier / later, kept for the song |
+| F               | In lyrics: fullscreen                                   |
+| Esc             | Leave the lyrics                                        |
+| Ctrl+F, Ctrl+K  | Search                                                  |
+| Ctrl+L          | Open / close the lyrics                                 |
+
+To try the lyrics without Spotify, `cargo run --release -p psst-lyrics` plays two built-in demo songs.
 
 ## Download
 
@@ -61,61 +68,28 @@ You can download the latest release for Windows, Linux, and macOS from the [GitH
 | macOS                  | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/Psst.dmg)           |
 | Windows                | [Download](https://github.com/bottlemaster-22/psst-karaoke/releases/latest/download/Psst.exe)           |
 
-Unofficial builds of Psst are also available through the [AUR](https://aur.archlinux.org/packages/psst-git) and [Homebrew](https://formulae.brew.sh/cask/psst).
+Unofficial builds of the original Psst, without these lyrics, are available through the [AUR](https://aur.archlinux.org/packages/psst-git) and [Homebrew](https://formulae.brew.sh/cask/psst).
 
 ## Building
 
-On all platforms, the **latest [Rust](https://rustup.rs/) stable** (at least 1.65.0) is required.
+On all platforms, the **latest [Rust](https://rustup.rs/) stable** is required.
 For platform-specific requirements, see the dropdowns below.
 
 <details>
 <summary>Linux</summary>
 
-Our user-interface library, Druid, has two possible backends on Linux: GTK and pure X11, with a Wayland backend in the works.
-The default Linux backend is GTK.
-Before building on Linux, make sure the required dependencies are installed.
+Before building on Linux, make sure the ALSA headers are installed.
 
 ### Debian/Ubuntu
 
 ```shell
-sudo apt-get install libssl-dev libgtk-3-dev libcairo2-dev libasound2-dev
+sudo apt-get install pkg-config libasound2-dev
 ```
 
 ### RHEL/Fedora
 
 ```shell
-sudo dnf install openssl-devel gtk3-devel cairo-devel alsa-lib-devel
-```
-
-</details>
-
-<details>
-<summary>OpenBSD (WIP)</summary>
-
-OpenBSD support is still a WIP, and things will likely not function as intended.
-Similar to Linux, Druid defaults to GTK while also providing a pure X11 backend.
-Furthermore, bindgen must be able to find LLVM through the expected environment variable.
-Only OpenBSD/amd64 has been tested so far.
-
-```shell
-doas pkg_add gtk+3 cairo llvm
-export LIBCLANG_PATH=/usr/local/lib
-```
-
-In case rustc(1) fails building bigger crates
-
-```shell
-memory allocation of xxxx bytes failed
-error: could not compile `gtk`
-Caused by:
-  process didn't exit successfully: `rustc --crate-name gtk [...]` (signal: 6, SIGABRT: process abort signal)
-warning: build failed, waiting for other jobs to finish...
-```
-
-try increasing your user's maximum heap size:
-
-```shell
-ulimit -d $(( 2 * `ulimit -d` ))
+sudo dnf install pkgconf-pkg-config alsa-lib-devel
 ```
 
 </details>
@@ -198,12 +172,14 @@ Contributions are very welcome!
 Here's the basic project structure:
 
 - `/psst-core` - Core library, takes care of Spotify TCP session, audio file retrieval, decoding, audio output, playback queue, etc.
-- `/psst-gui` - GUI application built with [Druid](https://github.com/linebender/druid)
+- `/psst-gui` - The app: its window, pages, players and Spotify's Web API, built with [`winit`](https://github.com/rust-windowing/winit), [`wgpu`](https://github.com/gfx-rs/wgpu) and [`egui`](https://github.com/emilk/egui).
+- `/psst-lyrics` - Both lyrics views, drawn with `wgpu`: `kinetic` directs and stages Dynamic Lyrics, `space` is its 3D renderer, `scene` and `gpu` are the Simple view.
 - `/psst-cli` - Example CLI that plays a track. Credentials must be configured in the code.
 
 ## Privacy Policy
 
-Psst connects only to the official Spotify servers and does not call home.
+Psst connects to the official Spotify servers and does not call home.
+Two optional features use others: Last.fm scrobbling, and *Time words from the vocals*, which downloads its speech model from Hugging Face the first time. The listening itself happens on your computer.
 Caches of various things are stored locally and can be deleted anytime.
 User credentials are not stored at all; instead, a re-usable authentication token from Spotify is used.
 
@@ -215,8 +191,7 @@ This project would not exist without the following:
   - Spotify Connect (remote control) is not supported yet.
   - Psst is completely synchronous, without `tokio` or other `async` runtime, although it will probably change in the future.
   - Psst is using HTTPS-based CDN audio file retrieval, similar to the official Web client or [`librespot-java`](https://github.com/librespot-org/librespot-java), instead of the channel-based approach in `librespot`.
-- [`druid`](https://github.com/linebender/druid) native GUI library for Rust.
-- [`wgpu`](https://github.com/gfx-rs/wgpu), [`winit`](https://github.com/rust-windowing/winit), and [`cosmic-text`](https://github.com/pop-os/cosmic-text), which the lyrics window is built on, and the [Inter](https://rsms.me/inter/) typeface it uses (SIL Open Font License).
+- [`egui`](https://github.com/emilk/egui), [`wgpu`](https://github.com/gfx-rs/wgpu), [`winit`](https://github.com/rust-windowing/winit), and [`cosmic-text`](https://github.com/pop-os/cosmic-text), which the app and its lyrics are built on, and the [Inter](https://rsms.me/inter/) typeface they use (SIL Open Font License).
 - The typefaces Dynamic Lyrics sets words in, all from [Google Fonts](https://fonts.google.com), among them Anton, Bangers, Monoton, Pirata One, Rubik Glitch, Special Elite, Unbounded, VT323 and Noto Emoji. Each one's licence (SIL Open Font License or Apache License 2.0) sits next to it in `psst-lyrics/assets/fonts/dynamic`.
 - [`ncspot`](https://github.com/hrkfdn/ncspot) cross-platform ncurses Spotify client written in Rust, using `librespot`.
 - ...and of course other libraries and projects.
