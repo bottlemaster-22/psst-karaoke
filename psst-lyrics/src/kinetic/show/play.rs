@@ -623,6 +623,7 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
             Come::Flip => place *= foot(Mat4::from_rotation_x((1.0 - springy(a * 1.1)) * -1.5)),
             Come::Swing => place *= Mat4::from_rotation_y((1.0 - springy(a * 1.1)) * 1.6),
             Come::Fade => gone = 1.0 - smooth(a / 0.6),
+            Come::Fly => place = Mat4::from_translation(p.from * (1.0 - out(sat(a / 0.7)))) * place,
             _ => grow = past(a / 0.34).max(0.01),
         }
     }

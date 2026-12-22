@@ -80,7 +80,7 @@ pub struct Part {
     pub seed: u32,
     /// The camera cuts to it rather than flying there.
     pub cut: bool,
-    /// The word it is built on.
+    /// The word it is built on, or the way the camera takes where there are none.
     pub key: usize,
     /// It cuts away from the world to a flat ground of its own: which of the song's.
     pub apart: Option<u8>,
@@ -251,6 +251,10 @@ pub fn cast(film: &Film) -> Cast {
         Mood::Sensual => 0.45,
         Mood::Bleak => 0.36,
     } * if soft { 0.45 } else { 1.0 };
+    // What has played between lines so far, the last of it last.
+    let mut takes: Vec<Staging> = Vec::new();
+    // The way through a place that is next, so that none comes back before all have been used.
+    let mut way = seed as usize % 12;
     // How often each quiet line has been on.
     let mut quiet: HashMap<String, u32> = HashMap::new();
     for (i, shot) in film.shots.iter().enumerate() {
@@ -264,10 +268,10 @@ pub fn cast(film: &Film) -> Cast {
         let fixed = match page {
             Page::Title => Some(Staging::Title),
             Page::Outro => Some(Staging::Outro),
-            Page::Break => Some(Staging::Break),
+            Page::Break => Some(take(film, world, shot.end - shot.start, i == cast.acts[act].shots.start, i > 0 && film.shots[i - 1].words.is_empty(), &takes, &mut rng)),
             Page::Spell => Some(Staging::Spell),
             Page::Heavy => Some(Staging::Heavy),
-            _ if shot.words.is_empty() => Some(Staging::Break),
+            _ if shot.words.is_empty() => Some(Staging::Vista),
             Page::Portrait if !matches!(world, World::Tunnel | World::Nave) => Some(Staging::Portrait),
             Page::Quiet => Some(Staging::Quiet),
             _ => None,
@@ -291,6 +295,15 @@ pub fn cast(film: &Film) -> Cast {
             _ => (fixed, seed),
         };
         let (staging, seed) = match fixed {
+            Some(s) if s.wordless() => {
+                if s.apart() {
+                    apart = Some(ground(&mut rng, last_ground));
+                }
+                if !matches!(s, Staging::Title | Staging::Outro) {
+                    takes.push(s);
+                }
+                (s, seed)
+            }
             Some(s) => {
                 // The blow in the dark, or on a wall of colour.
                 if s == Staging::Heavy && room_apart && rng.chance(if soft { 0.2 } else if film.mood == Mood::Bleak { 0.35 } else { 0.55 }) {
@@ -341,7 +354,9 @@ pub fn cast(film: &Film) -> Cast {
         // Mostly the camera travels; a loud line now and then is cut to.
         let first = cast.acts[act].shots.start == i;
         let after = since_apart == 0;
-        let cut = first || apart.is_some() || after || (since_cut >= 2 && rng.chance(0.14 + 0.3 * shot.energy)) || staging == Staging::Heavy && rng.chance(0.5);
+        // Between takes it is always a cut.
+        let on = i > 0 && staging.wordless() && film.shots[i - 1].words.is_empty();
+        let cut = first || on || apart.is_some() || after || (since_cut >= 2 && rng.chance(0.14 + 0.3 * shot.energy)) || staging == Staging::Heavy && rng.chance(0.5);
         since_cut = if cut { 0 } else { since_cut + 1 };
         since_apart = if apart.is_some() { 0 } else { since_apart + 1 };
         // Loud lines are cut like a video is, but not one after the other all along.
@@ -352,12 +367,51 @@ pub fn cast(film: &Film) -> Cast {
             staging,
             seed,
             cut,
-            key: shot.page.key as usize,
+            key: if staging == Staging::Vista {
+                way += 1;
+                way
+            } else {
+                shot.page.key as usize
+            },
             apart,
             covered,
         });
     }
     cast
+}
+
+/// What a take without words shows: the place itself, or something cut to, never the same
+/// twice running. `first`: a world begins with it, so the world is what is seen; `on`: it
+/// follows another take rather than a line.
+fn take(film: &Film, world: World, len: f32, first: bool, on: bool, before: &[Staging], rng: &mut Rng) -> Staging {
+    use Staging::*;
+    let soft = matches!(film.look, Look::Dream | Look::Editorial | Look::Film) || film.mood == Mood::Bleak;
+    let mut fit = vec![
+        // A bare wall or room holds the eye for less long.
+        (Vista, if matches!(world, World::Room | World::Studio) { 1.0 } else { 1.7 } * if on { 1.0 } else { 1.5 }),
+        (Break, if len > 2.4 && !title_near(before) { 0.45 } else { 0.0 }),
+    ];
+    if !first {
+        fit.extend([
+            (Faces, if film.pictures.is_empty() { 0.5 } else { 1.5 }),
+            (Record, if len > 1.5 { 0.9 } else { 0.0 }),
+            (Rings, if soft { 0.0 } else { 1.0 }),
+            (Banner, if soft { 0.15 } else { 0.9 }),
+        ]);
+    }
+    for (s, w) in &mut fit {
+        for (back, r) in before.iter().rev().enumerate() {
+            if r == s {
+                *w *= if *s == Vista { [0.12, 0.8, 1.0, 1.0, 1.0] } else { [0.0, 0.1, 0.3, 0.6, 0.8] }[back.min(4)];
+            }
+        }
+    }
+    rng.weighted(&fit)
+}
+
+/// Whether the song's name has only just been on.
+fn title_near(before: &[Staging]) -> bool {
+    before.len() < 4 || before[before.len() - 4..].contains(&Staging::Break)
 }
 
 /// How a line was played, for when it comes back.
@@ -516,14 +570,28 @@ mod tests {
         // A line that cuts away has its world round it on both sides.
         for act in &cast.acts {
             for i in act.shots.clone() {
-                if cast.parts[i].apart.is_some() {
+                if cast.parts[i].apart.is_some() && !cast.parts[i].staging.wordless() {
                     assert!(i > act.shots.start && i + 1 < act.shots.end, "line {i} is at the edge of its act");
                     assert!(cast.parts[i - 1].apart.is_none() && cast.parts[i].cut && cast.parts[i + 1].cut);
                 } else {
-                    assert!(!cast.parts[i].staging.apart(), "line {i} needs a ground of its own");
+                    assert_eq!(cast.parts[i].staging.apart(), cast.parts[i].apart.is_some(), "line {i} needs a ground of its own");
                 }
             }
         }
+        // Where nobody sings one thing follows another, and a world is seen as it begins.
+        let mut long = film.clone();
+        for s in long.shots.iter_mut().skip(3).take(12) {
+            s.words.clear();
+            s.page.page = Page::Break;
+        }
+        let takes = super::cast(&long);
+        for i in 4..15 {
+            let (was, is) = (&takes.parts[i - 1], &takes.parts[i]);
+            assert!(is.staging.wordless() && is.cut);
+            assert!(was.staging != is.staging || is.staging == Staging::Vista && was.key != is.key, "take {i} is the one before again: {:?}", is.staging);
+            assert_eq!(is.staging.apart(), is.apart.is_some());
+        }
+        assert!(takes.acts.iter().all(|a| takes.parts[a.shots.start].apart.is_none()));
         // The same film is always played the same way.
         let again = super::cast(&film);
         assert!(cast.parts.iter().zip(&again.parts).all(|(a, b)| a.staging == b.staging && a.seed == b.seed));

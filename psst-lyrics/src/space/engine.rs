@@ -64,6 +64,8 @@ pub enum Stuff {
     /// The same with a photograph printed on it in dots.
     Dots = 11,
     Brick = 12,
+    /// A record: grooves that catch the light in two fans.
+    Vinyl = 13,
 }
 
 /// Things made of light or air rather than matter.
@@ -92,6 +94,8 @@ pub enum Act {
     Pump = 7,
     Roll = 8,
     Sweep = 9,
+    /// Out toward its face with each beat, its phase in beats after it.
+    Wave = 10,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

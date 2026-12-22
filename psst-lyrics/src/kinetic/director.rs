@@ -1814,9 +1814,9 @@ impl Director {
         if lines.is_empty() {
             let scene = self.scene_for(Role::Intro, 0.0, duration, 0.4, None, &[], None);
             self.scenes.push(scene);
-            let end = duration.min(12.0);
+            let end = duration.min(bar_near(music, TITLE, 1.4).unwrap_or(TITLE));
             self.title(input, 0.0, end);
-            self.without_lyrics(input, end, duration);
+            self.without_lyrics(input, end, duration, music);
             return;
         }
         if first > 1.0 {
@@ -1829,10 +1829,13 @@ impl Director {
                     _ if first > 16.0 => 9.0,
                     _ => first,
                 };
-                self.title(input, 0.0, title_end);
+                // Long enough to be read, and then on to something else.
+                let hold = if title_end > TITLE + 1.6 { bar_near(music, TITLE, 1.4).unwrap_or(TITLE) } else { title_end };
+                self.title(input, 0.0, hold);
+                self.interlude(hold, title_end, 0.3, music);
                 if title_end < first {
                     let energy = if intro_end == Some(title_end) { 0.65 } else { 0.3 };
-                    self.interlude(title_end, first, energy);
+                    self.interlude(title_end, first, energy, music);
                 }
             }
         }
@@ -1848,7 +1851,7 @@ impl Director {
                 let scene =
                     self.scene_for(Role::Break, previous_end, section.start, 0.35, None, &[], None);
                 self.scenes.push(scene);
-                self.interlude(previous_end, section.start, 0.35);
+                self.interlude(previous_end, section.start, 0.35, music);
             }
             let section_meanings = &meanings[section.lines.clone()];
             let main = dominant(section_meanings);
@@ -1882,10 +1885,8 @@ impl Director {
         if duration - last_end > 3.5 {
             let scene = self.scene_for(Role::Outro, last_end, duration, 0.3, None, &[], None);
             self.scenes.push(scene);
-            let credits = (duration - last_end).min(10.0);
-            if duration - last_end > 14.0 {
-                self.interlude(last_end, duration - credits, 0.3);
-            }
+            let credits = if duration - last_end > TITLE + 2.5 { TITLE } else { duration - last_end };
+            self.interlude(last_end, duration - credits, 0.3, music);
             self.outro(input, duration - credits, duration);
         }
     }
@@ -1903,7 +1904,7 @@ impl Director {
         }
         for (start, end) in pauses {
             let energy = music.energy_at((start + end) * 0.5).clamp(0.2, 0.6);
-            self.interlude(start, end, energy);
+            self.interlude(start, end, energy, music);
         }
     }
 
@@ -2850,10 +2851,48 @@ impl Director {
         });
     }
 
-    fn interlude(&mut self, start: f32, end: f32, energy: f32) {
+    /// A stretch without words: cut on the bars from one take to the next, the louder the
+    /// music the faster, as a music video is.
+    fn interlude(&mut self, start: f32, end: f32, energy: f32, music: &Music) {
         if end - start < 0.5 {
             return;
         }
+        let heard = music.source == Source::Audio;
+        let bar = music.beat_len() * 4.0;
+        let mut from = start;
+        let mut quick = 0;
+        loop {
+            let loud = if heard { music.energy_at(from + 1.0) } else { energy };
+            // About as long as a take holds, in bars or halves of one.
+            let want = 4.4 - 2.4 * loud;
+            let unit = if music.beats.is_empty() { want } else { [0.5, 1.0, 2.0, 4.0].map(|k| k * bar).into_iter().min_by(|a, b| (a / want).ln().abs().total_cmp(&(b / want).ln().abs())).unwrap_or(want) };
+            // Now and then one twice as long, or two quick ones.
+            let len = if quick > 0 {
+                quick -= 1;
+                unit * 0.5
+            } else {
+                let two = if unit * 0.5 >= 1.6 {
+                    0.7
+                } else if loud > 0.45 && unit * 0.5 >= 0.8 {
+                    0.5
+                } else {
+                    0.0
+                };
+                let k = self.rng.weighted(&[(1.0, 1.0), (2.0, if unit * 2.0 < 5.0 { 0.35 } else { 0.0 }), (0.5, two)]);
+                quick = i32::from(k < 1.0);
+                unit * k
+            };
+            let to = beat_near(music, from + len, bar).unwrap_or(from + len);
+            if end - to < (unit * 0.45).clamp(0.9, 1.6) {
+                break;
+            }
+            self.take(from, to, if heard { loud } else { energy });
+            from = to;
+        }
+        self.take(from, end, energy);
+    }
+
+    fn take(&mut self, start: f32, end: f32, energy: f32) {
         let seed = self.rng.next_u64() as u32;
         let picture = if self.pictures > 0 && self.rng.chance(0.5) {
             self.next_picture = self.next_picture % self.pictures + 1;
@@ -2926,7 +2965,7 @@ impl Director {
     }
 
     /// Without timed lyrics: the title, artist and album take turns over the song.
-    fn without_lyrics(&mut self, input: &FilmInput, from: f32, duration: f32) {
+    fn without_lyrics(&mut self, input: &FilmInput, from: f32, duration: f32, music: &Music) {
         let names = [input.title, input.artist, input.album, input.title];
         let kinds = [
             Layout::Giant,
@@ -2941,7 +2980,17 @@ impl Director {
         let mut t = from;
         let mut i = 0;
         while t < duration - 1.0 {
-            let span = self.rng.range(7.0, 11.0).min(duration - t);
+            // A page of its name, and then a run of takes.
+            if i > 0 || from > 1.0 {
+                let on = (t + self.rng.range(9.0, 14.0)).min(duration);
+                let on = if duration - on < 4.0 { duration } else { on };
+                self.interlude(t, on, 0.45, music);
+                t = on;
+                if t >= duration - 1.0 {
+                    break;
+                }
+            }
+            let span = self.rng.range(4.5, 6.5).min(duration - t);
             let text = names[i % names.len()];
             let words: Vec<Word> = text
                 .split_whitespace()
@@ -3039,6 +3088,24 @@ fn rhyme(words: &mut [Word], breaks: &[u16]) {
             words[i].rhyme = (g % 3) as u8 + 1;
         }
     }
+}
+
+/// How long the song's name is on before something else is, in seconds.
+const TITLE: f32 = 5.2;
+
+/// The start of a bar near `t`, no farther off than `reach`.
+fn bar_near(music: &Music, t: f32, reach: f32) -> Option<f32> {
+    let near = |x: &f32| (x - t).abs();
+    music.downbeats.iter().filter_map(|&d| music.beats.get(d as usize)).copied().filter(|x| near(x) <= reach).min_by(|a, b| near(a).total_cmp(&near(b)))
+}
+
+/// Where to cut near `t`: on the start of a bar, or else on a beat.
+fn beat_near(music: &Music, t: f32, bar: f32) -> Option<f32> {
+    bar_near(music, t, bar * 0.3).or_else(|| {
+        let i = music.beats.partition_point(|b| *b < t);
+        let near = [i.checked_sub(1), Some(i)].into_iter().flatten().filter_map(|k| music.beats.get(k)).copied().min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))?;
+        ((near - t).abs() < bar * 0.25).then_some(near)
+    })
 }
 
 /// Shots in order, never overlapping, words inside their shots; scenes cover the song.
@@ -3178,6 +3245,12 @@ mod tests {
                 assert!(word.at >= shot.start - 0.001 && word.at <= shot.end + 0.001);
             }
         }
+        // The time nobody sings is cut into takes, one straight after the other.
+        let quiet: Vec<_> = film.shots.iter().filter(|s| s.layout == Layout::Interlude && s.start > 18.0 && s.end <= 40.0).collect();
+        assert!(quiet.len() >= 3, "{} takes", quiet.len());
+        assert!(quiet.iter().all(|s| (0.8..7.5).contains(&(s.end - s.start))), "{:?}", quiet.iter().map(|s| s.end - s.start).collect::<Vec<_>>());
+        assert!(quiet.windows(2).all(|w| (w[1].start - w[0].end).abs() < 0.01 && w[0].seed != w[1].seed));
+        assert!((quiet.last().unwrap().end - 40.0).abs() < 0.3);
         // Scenes cover the song.
         assert_eq!(film.scenes[0].start, 0.0);
         assert!((film.scenes.last().unwrap().end - 60.0).abs() < 1e-3);
@@ -3187,6 +3260,21 @@ mod tests {
             serde_json::to_string(&film).unwrap(),
             serde_json::to_string(&again).unwrap()
         );
+    }
+
+    #[test]
+    fn cuts_fall_on_bars() {
+        let music = Music {
+            beats: (0..64).map(|i| 1.0 + i as f32 * 0.5).collect(),
+            downbeats: (0..16).map(|i| i * 4).collect(),
+            ..Music::default()
+        };
+        // A bar where one is near, else a beat, else nothing.
+        assert_eq!(beat_near(&music, 5.3, 2.0), Some(5.0));
+        assert_eq!(beat_near(&music, 6.1, 2.0), Some(6.0));
+        assert_eq!(beat_near(&music, 80.0, 2.0), None);
+        assert_eq!(bar_near(&music, 6.2, 0.9), Some(7.0));
+        assert_eq!(beat_near(&Music::default(), 5.0, 2.0), None);
     }
 
     #[test]

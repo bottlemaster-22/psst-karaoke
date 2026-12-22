@@ -1,11 +1,14 @@
 //! Where the lines of an act stand in its world, and the way the camera takes from one to the
 //! next: along, up, down, through, round. Never the same way twice running.
 
+use std::f32::consts::{PI, TAU};
+
 use glam::{Mat4, Quat, Vec3};
 
 use super::{
     cast::{Part, World},
     motion::lerp,
+    staging::Staging,
     station::{between, flown, Go, Station, Travel},
 };
 use crate::kinetic::director::Rng;
@@ -218,7 +221,18 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
                     }
                     Move::Here => (from, turn + slant(rng, 0.45)),
                 };
-                let mut at = at;
+                let (mut at, mut yaw) = (at, yaw);
+                if world == World::Water {
+                    // The sun is the one light there: nothing is played with the back to it, and
+                    // the place by itself is seen against it.
+                    let sun = placed[0].1;
+                    let off = (yaw - sun + PI).rem_euclid(TAU) - PI;
+                    yaw = sun + if stations[i].staging == Staging::Vista { off.clamp(-0.12, 0.12) } else { off.clamp(-0.85, 0.85) };
+                    if matches!(way, Move::TurnLeft | Move::TurnRight) {
+                        let eye = next.seen.first().map_or(Vec3::Z * 8.0, |s| s.0);
+                        at = left_eye - Quat::from_rotation_y(yaw) * eye;
+                    }
+                }
                 if !floats {
                     // Down on the ground, or somewhere above it; never in it.
                     if way == Move::Down || !matches!(way, Move::Up | Move::Here) {

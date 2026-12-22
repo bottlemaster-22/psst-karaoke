@@ -13,6 +13,7 @@ mod play;
 mod sight;
 mod staging;
 mod station;
+mod takes;
 mod walk;
 mod world;
 
@@ -216,8 +217,13 @@ impl Show {
             self.cast.acts.iter_mut().for_each(|a| a.world = world);
         }
         if let Some(staging) = staging {
-            for (i, p) in self.cast.parts.iter_mut().enumerate().filter(|(_, p)| !p.staging.fixed()) {
+            let suits = |p: &cast::Part| if staging.wordless() { p.staging.wordless() && !matches!(p.staging, Staging::Title | Staging::Outro) } else { !p.staging.fixed() };
+            for (i, p) in self.cast.parts.iter_mut().enumerate().filter(|(_, p)| suits(p)) {
                 p.staging = staging;
+                if staging == Staging::Vista {
+                    p.key = i;
+                    p.apart = None;
+                }
                 p.apart = staging.apart().then_some(i as u8 % 3).or(p.apart);
             }
         }
@@ -327,6 +333,8 @@ impl Show {
                 apart,
                 covered: part.covered && !self.calm,
                 steady: self.steady || self.calm,
+                calm: self.calm,
+                world: act.world,
             };
             let until = film.shots.get(i + 1).map_or(film.duration, |s| s.start).max(shot.start + 0.3);
             let (mut st, staging) = audition(&mut stager, part.staging, act.world, until);
@@ -697,7 +705,7 @@ impl Show {
                 soon = soon.min(l.at);
             }
         }
-        if knock > 0.02 || flying {
+        if knock > 0.02 || flying || (st.slide != Vec3::ZERO && motion > 0.0) {
             busy = busy.max(t + 0.1);
         }
         if heard && motion > 0.0 {
@@ -1032,7 +1040,9 @@ fn calmed(cast: &mut Cast) {
         p.cut = true;
         p.apart = None;
         p.covered = false;
-        if !matches!(p.staging, Staging::Title | Staging::Break | Staging::Outro | Staging::Spell | Staging::Portrait) {
+        if p.staging.apart() && p.staging.wordless() {
+            p.staging = Staging::Vista;
+        } else if !p.staging.fixed() && p.staging != Staging::Portrait {
             p.staging = Staging::Quiet;
         }
     }
@@ -1293,6 +1303,8 @@ pub(super) mod tests {
                         apart: None,
                         covered: false,
                         steady: false,
+                        calm: false,
+                        world,
                     }
                     .build(part.staging);
                     st.shot = i;
@@ -1371,6 +1383,8 @@ pub(super) mod tests {
                             apart,
                             covered: i % 2 == 0,
                             steady: false,
+                            calm: false,
+                            world,
                         };
                         let (st, set) = audition(&mut stager, staging, world, until);
                         let score = sight::judge(&st, &kit, aspect, until);

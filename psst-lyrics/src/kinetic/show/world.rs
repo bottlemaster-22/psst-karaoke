@@ -698,7 +698,7 @@ fn city(b: &mut Builder) -> Rig {
     let kit = *b.kit;
     let mut rig = Rig::new();
     let bleak = matches!(b.film.mood, Mood::Bleak | Mood::Grim);
-    let haze = mix(t.air, mix(t.pop, t.pop2, 0.35), 0.3);
+    let haze = mix(t.air, mix(t.pop, t.pop2, 0.35), 0.45);
     {
         let g = &mut rig.globals;
         g.light = four(Vec3::new(-0.35, 0.8, 0.55).normalize().to_array(), 0.85);
@@ -707,8 +707,8 @@ fn city(b: &mut Builder) -> Rig {
         g.low = four(mix([0.02; 3], mul(t.pop, 0.05), 0.5), 0.0);
         g.rim = four(mix(t.pop, [0.8, 0.9, 1.0], 0.35), 0.9);
         g.sky_high = four(mul(t.air, 0.022), 0.0);
-        g.sky_low = four(mul(haze, if bleak { 0.2 } else { 0.34 }), 2.2);
-        g.fog = [0.022, 14.0, 0.92, 0.0];
+        g.sky_low = four(mul(haze, if bleak { 0.32 } else { 0.42 }), 2.6);
+        g.fog = [0.026, 12.0, 0.92, 0.0];
         g.ground = [0.0, 0.85, 3.0, 6.6];
         g.ground_a = [0.02, 0.022, 0.028, 0.35];
         g.ground_b = [0.32, 0.3, 0.26, 0.0];
@@ -832,7 +832,19 @@ fn city(b: &mut Builder) -> Rig {
                     }
                 }
             }
-            if b.rng.chance(0.42) {
+            // A line of light up its corner or along its edge.
+            if b.rng.chance(if bleak { 0.22 } else { 0.38 }) {
+                let c = if b.rng.chance(0.6) { t.pop } else { t.pop2 };
+                let edge = x - side * (deep * 0.5 + 0.05);
+                let pulse = if b.rng.chance(0.4) { 0.7 } else { 0.0 };
+                if b.rng.chance(0.5) {
+                    let h = high - 5.2;
+                    b.lamp(kit.cube, Vec3::new(edge, 4.6 + h * 0.5, z - 0.12), Quat::IDENTITY, Vec3::new(0.1, h, 0.1), c, 2.6, pulse);
+                } else {
+                    b.lamp(kit.cube, Vec3::new(edge, high - 0.35, z - along * 0.5), Quat::IDENTITY, Vec3::new(0.1, 0.1, along - 0.1), c, 2.6, pulse);
+                }
+            }
+            if b.rng.chance(0.58) {
                 // A sign standing out over the street.
                 let y = b.rng.range(4.6, 8.5).min(high - 1.5);
                 let z = z - along * b.rng.range(0.2, 0.8);
@@ -906,7 +918,7 @@ fn city(b: &mut Builder) -> Rig {
         }
     }
     // At the end of the street, the light it all runs into.
-    b.air(Air::Glow, kit.quad, How::LIGHT, Vec3::new(mid, 6.0, to - 20.0), Quat::IDENTITY, Vec3::new(90.0, 60.0, 1.0), haze, 0.5, 1.0);
+    b.air(Air::Glow, kit.quad, How::LIGHT, Vec3::new(mid, 6.0, to - 20.0), Quat::IDENTITY, Vec3::new(90.0, 60.0, 1.0), haze, 0.8, 1.0);
     rig
 }
 

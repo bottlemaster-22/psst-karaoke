@@ -28,11 +28,18 @@ pub struct Kit {
     /// A square frame, one across.
     pub frame: MeshId,
     pub star: MeshId,
+    /// A round plate one across, its face toward +z, and plates with a hole through them: round,
+    /// square and with six sides.
+    pub plate: MeshId,
+    pub rings: [MeshId; 3],
     /// A beam of light hanging from its root along −y: the quad moved down.
     pub ray: MeshId,
     /// Sheets of paper with torn edges, one across: whole, frayed, a corner gone, ripped.
     pub sheets: [MeshId; 4],
 }
+
+/// How wide the hole of a holed plate is against the plate.
+pub const HOLE: f32 = 0.36;
 
 /// The outline of a sheet of paper one across that has been torn: `rough` along its edges,
 /// and more of it gone from a corner or from its foot.
@@ -86,6 +93,10 @@ impl Kit {
             (self.gothic, "gothic"),
             (self.frame, "frame"),
             (self.star, "star"),
+            (self.plate, "plate"),
+            (self.rings[0], "ring"),
+            (self.rings[1], "ring"),
+            (self.rings[2], "ring"),
             (self.ray, "ray"),
         ];
         all.iter().find(|m| m.0 == id).map_or(if self.sheets.contains(&id) { "sheet" } else { "letter" }, |m| m.1)
@@ -144,6 +155,18 @@ impl Kit {
                 Vec2::new(a.cos(), a.sin()) * if i % 2 == 0 { 0.5 } else { 0.22 }
             })
             .collect();
+        let regular = |n: usize, r: f32, turn: f32, back: bool| -> Vec<Vec2> {
+            let mut ring: Vec<Vec2> = (0..n).map(|i| Vec2::from_angle((i as f32 / n as f32 + turn) * std::f32::consts::TAU) * r).collect();
+            if back {
+                ring.reverse();
+            }
+            ring
+        };
+        let holed = |n: usize, r: f32, turn: f32| solid(vec![regular(n, r, turn, false), regular(n, r * HOLE, turn, true)]);
+        let mut plate = solid(vec![regular(96, 0.5, 0.0, false)]);
+        for v in plate.vertices.iter_mut().filter(|v| v.normal[2] > 100) {
+            v.uv = [v.pos[0] + 0.5, 0.5 - v.pos[1]];
+        }
         let mut ray: Mesh = mesh::quad();
         for v in &mut ray.vertices {
             v.pos[1] -= 0.5;
@@ -162,6 +185,8 @@ impl Kit {
             gothic: engine.add(&gate(&pointed)),
             frame: engine.add(&solid(vec![square(0.5), hole])),
             star: engine.add(&solid(vec![star])),
+            plate: engine.add(&plate),
+            rings: [holed(96, 0.5, 0.0), holed(4, 0.5, 0.125), holed(6, 0.5, 0.0)].map(|m| engine.add(&m)),
             ray: engine.add(&ray),
             sheets: [torn(1, 0.004, 0.0, 0.0), torn(2, 0.02, 0.0, 0.0), torn(3, 0.012, 0.34, 0.0), torn(4, 0.014, 0.0, 0.3)].map(|m| engine.add(&m)),
         }
@@ -191,6 +216,8 @@ pub mod tests {
             star: m(12),
             ray: m(13),
             sheets: [m(14), m(15), m(16), m(17)],
+            plate: m(18),
+            rings: [m(19), m(20), m(21)],
         }
     }
 }

@@ -176,6 +176,9 @@ fn place(in: VIn) -> Placed {
             let s = sin(a);
             p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
             n = vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+        } else if (kind > 9.5) {
+            // The beat runs through a row of them.
+            p.z = p.z + much * exp(-fract(g.beat.y - in.act.y) * 3.2) * (0.5 + 0.5 * g.song.x);
         } else {
             // Sweeps about its own x and z, as a lamp does.
             let a = sin(t * in.act.w + in.act.y) * much;
@@ -420,8 +423,13 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         base = in.side.rgb * (0.75 + 0.4 * noise2(cell * vec2<f32>(0.4, 0.13) + in.fx.w));
         base = base * (1.0 + near * (0.9 * ledge - 0.45 * under));
         var c = shade(base, n, v, in.world, pix, 0.0, 0.0, 0.0);
-        // The street lights the first floors from below.
-        c = c + base * in.color.rgb * 2.2 * exp(-up * 0.2) * step(abs(n.y), 0.5);
+        // The street lights it from below, in the colour of a sign or of its own windows, and
+        // its top is lost in the dark.
+        let upright = step(abs(n.y), 0.5);
+        let sign = max(mix(vec3<f32>(dot(g.rim.rgb, vec3<f32>(0.3333))), g.rim.rgb, 2.2), vec3<f32>(0.0));
+        let wash = mix(sign, in.color.rgb, step(0.6, own));
+        c = c * mix(1.0, mix(0.8, 0.3, smoothstep(4.0, 22.0, up)), upright);
+        c = c + (dot(base, vec3<f32>(0.3333)) + 0.006) * wash * 5.5 * exp(-up * 0.2) * upright;
         let glassy = sky(reflect(-v, n)) * 0.55 + g.rim.rgb * 0.03;
         let dark_pane = glassy * mix(0.6, 1.0, recess) * bars;
         let seen_pane = mix(dark_pane, lamp * inside * in.mat.w, on);
@@ -484,6 +492,40 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         n = normalize(n + vec3<f32>(-bend * 0.75 * joint * fine + (vec2<f32>(noise2(q * 7.0), noise2(q * 7.0 + 5.0)) - 0.5) * 0.5 * fine, 0.0));
     }
 
+    if (kind == 13) {
+        // A record. Outward along its face comes from how the radius changes over the picture;
+        // the grooves run across that, and each throws the light back in a fan.
+        let r = length(in.local.xy) * 2.0;
+        let wx = dpdx(in.world);
+        let wy = dpdy(in.world);
+        let ax = cross(wy, n);
+        let ay = cross(n, wx);
+        let turned = select(-1.0, 1.0, dot(wx, ax) >= 0.0);
+        let outward = normalize((ax * dpdx(r) + ay * dpdy(r)) * turned + n * 1e-5);
+        let along = cross(n, outward);
+        let h = normalize(g.light.xyz + v);
+        let across = dot(along, h);
+        let round = atan2(in.local.y, in.local.x);
+        // No groove is quite like the next: the fans shimmer as it turns.
+        let own = 0.72 + 0.4 * noise2(vec2<f32>(round * 5.0, r * 34.0)) + 0.16 * noise2(vec2<f32>(round * 22.0 + 9.0, r * 90.0));
+        let fan = pow(max(1.0 - across * across, 0.0), 26.0) * own + 0.22 * pow(max(1.0 - across * across, 0.0), 4.0);
+        let fine = 1.0 - smoothstep(0.25, 0.7, fwidth(r) * 60.0);
+        let groove = 1.0 - 0.35 * fine * (0.5 + 0.5 * sin(r * 380.0));
+        // Between the songs, at the rim and round the label it is smooth.
+        let px = fwidth(r) + 1e-4;
+        var bare = max(smoothstep(0.965 - px, 0.965 + px, r), 1.0 - smoothstep(0.4 - px, 0.4 + px, r));
+        bare = max(bare, line(r - 0.53, 0.006, px));
+        bare = max(bare, line(r - 0.655, 0.006, px));
+        bare = max(bare, line(r - 0.71, 0.006, px));
+        bare = max(bare, line(r - 0.86, 0.006, px));
+        let facing = max(dot(n, g.light.xyz), 0.0);
+        let lit = shadow(in.world, n, pix) * step(0.0001, facing);
+        let shine = pow(max(dot(n, h), 0.0), 90.0);
+        var c = in.color.rgb * (0.35 + 0.65 * lit);
+        c = c + mix(vec3<f32>(1.0), in.side.rgb, 0.35) * (fan * groove * 0.34 * (1.0 - bare) + bare * shine * 0.7) * (0.12 + 0.88 * lit) * on_face(part);
+        c = c + in.side.rgb * pow(1.0 - sat(dot(n, v)), 5.0) * 0.25;
+        return vec4<f32>(fogged(c, in.world), depth_of(in.world));
+    }
     if (kind == 2) {
         // Metal: nothing of its own but its tint, the rest is the room in it.
         let r = reflect(-v, n);
@@ -509,6 +551,8 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
     c = c + in.side.rgb * edge * 3.0 + vec3<f32>(1.0, 0.5, 0.15) * edge * edge * 2.0 * step(0.5, in.side.a);
     return vec4<f32>(fogged(c, in.world), depth_of(in.world));
 }
+
+fn on_face(part: f32) -> f32 { return 1.0 - sat(part * 2.0); }
 
 fn shade(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, pix: vec2<f32>, gloss: f32, keep: f32, deep: f32) -> vec3<f32> {
     let facing = max(dot(n, g.light.xyz), 0.0);

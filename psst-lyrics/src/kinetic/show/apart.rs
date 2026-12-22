@@ -32,10 +32,10 @@ pub struct Paint {
     pub key: [f32; 3],
 }
 
-const BONE: [f32; 3] = [0.89, 0.86, 0.8];
-const BLACK: [f32; 3] = [0.0045, 0.004, 0.005];
+pub(super) const BONE: [f32; 3] = [0.89, 0.86, 0.8];
+pub(super) const BLACK: [f32; 3] = [0.0045, 0.004, 0.005];
 
-fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(super) fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     let (a, b) = (luma(a), luma(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -117,7 +117,7 @@ pub fn tones(p: &Paint, other: &Paint) -> Tones {
 }
 
 /// Solid print in `face`, with sides that show how deep it is.
-fn cut(face: [f32; 3], ground: [f32; 3]) -> Finish {
+pub(super) fn cut(face: [f32; 3], ground: [f32; 3]) -> Finish {
     let side = if luma(face) < 0.03 {
         // Black letters: the ground's own colour, in shade.
         if luma(ground) > 0.3 {
@@ -308,7 +308,7 @@ impl Stager<'_> {
     }
 
     /// The first moment from `t` on that lies on a bar, or else on a beat, within `most`.
-    fn next_beat(&self, t: f32, most: f32) -> f32 {
+    pub(super) fn next_beat(&self, t: f32, most: f32) -> f32 {
         let music = &self.film.music;
         let bar = music.downbeats.iter().filter_map(|&d| music.beats.get(d as usize)).copied().find(|b| *b >= t);
         let beat = music.beats.get(music.beats.partition_point(|b| *b < t)).copied();
@@ -383,6 +383,7 @@ impl Stager<'_> {
             off: f32::MAX,
             come: Come::Fade,
             go: Go::Dust,
+            from: Vec3::ZERO,
             seed: 0,
         });
     }
@@ -535,7 +536,7 @@ impl Stager<'_> {
     pub fn set_apart(&mut self, st: &mut Station, staging: Staging, p: &Paint) {
         let deep = matches!(staging, Staging::Stairs | Staging::Tower | Staging::Track | Staging::Queue | Staging::Ring | Staging::Cube | Staging::Corridor | Staging::Floor);
         st.apart = Some(rig(p.ground, self.seed, deep));
-        if deep || matches!(staging, Staging::Burst) {
+        if deep || staging == Staging::Burst || staging.wordless() {
             return;
         }
         // Behind the last of it, with room for a shadow.
@@ -584,7 +585,7 @@ impl Stager<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wall(&self, st: &mut Station, at: Vec3, lean: f32, size: Vec2, stuff: Stuff, color: [f32; 3], side: [f32; 3]) {
+    pub(super) fn wall(&self, st: &mut Station, at: Vec3, lean: f32, size: Vec2, stuff: Stuff, color: [f32; 3], side: [f32; 3]) {
         let mut body = Body::new(Mat4::IDENTITY);
         body.color = [color[0], color[1], color[2], 1.0];
         body.side = [side[0], side[1], side[2], 0.0];
@@ -599,16 +600,14 @@ impl Stager<'_> {
             off: f32::MAX,
             come: Come::Hit,
             go: Go::Stay,
+            from: Vec3::ZERO,
             seed: 0,
         });
     }
 
-    /// One of the song's photographs, or its cover, in two shades of the ground.
-    fn photo(&self, st: &mut Station, at: Vec3, p: &Paint) {
-        let photos = self.film.pictures.len();
-        let layer = if photos > 0 { 1 + (self.r(570) * photos as f32) as usize % photos } else { 0 };
-        let own = if layer == 0 { 1.0 } else { self.film.pictures[layer - 1].aspect.clamp(0.6, 1.8) };
-        let high = if self.tall() { 13.0 } else { 9.5 };
+    /// Picture `layer` of the song's, cut to a frame of shape `frame`, in dots of two shades of
+    /// the ground.
+    pub(super) fn dots(&self, layer: usize, frame: f32, p: &Paint, fine: f32) -> Body {
         // Away from what has to be read on it.
         let ink = if luma(p.ground) < 0.03 {
             mix(p.ground, p.key, 0.3)
@@ -623,8 +622,18 @@ impl Stager<'_> {
         body.color = [color[0], color[1], color[2], 1.0];
         body.side = [side[0], side[1], side[2], 0.0];
         body.mat = [Stuff::Dots as u32 as f32, 0.0, 1.0, 0.0];
-        body.fx = [0.0, -3.1, layer as f32, self.r(571)];
-        body.act = crop(self.film, layer, own);
+        body.fx = [0.0, -fine, layer as f32, self.r(571)];
+        body.act = crop(self.film, layer, frame);
+        body
+    }
+
+    /// One of the song's photographs, or its cover, in two shades of the ground.
+    fn photo(&self, st: &mut Station, at: Vec3, p: &Paint) {
+        let photos = self.film.pictures.len();
+        let layer = if photos > 0 { 1 + (self.r(570) * photos as f32) as usize % photos } else { 0 };
+        let own = if layer == 0 { 1.0 } else { self.film.pictures[layer - 1].aspect.clamp(0.6, 1.8) };
+        let high = if self.tall() { 13.0 } else { 9.5 };
+        let body = self.dots(layer, own, p, 3.1);
         let lean = either(self.seed, 572) * 7.0 * DEG;
         st.props.push(Prop {
             mesh: self.kit.quad,
@@ -635,6 +644,7 @@ impl Stager<'_> {
             off: f32::MAX,
             come: Come::Hit,
             go: Go::Stay,
+            from: Vec3::ZERO,
             seed: 0,
         });
     }

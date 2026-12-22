@@ -12,7 +12,7 @@ use glam::{Mat4, Quat, Vec3};
 use super::{
     camera::{frame, Angle, Pose},
     letters::{Make, Word},
-    motion::{sat, smooth, smoother},
+    motion::{lerp, sat, smooth, smoother},
     staging::Staging,
     world::{Rig, Tones},
 };
@@ -191,6 +191,8 @@ pub struct Prop {
     pub off: f32,
     pub come: Come,
     pub go: Go,
+    /// For one that flies on: where from, off its place.
+    pub from: Vec3,
     pub seed: u32,
 }
 
@@ -327,6 +329,8 @@ pub struct Station {
     pub soft: f32,
     /// How much closer the camera creeps from start to end.
     pub push: f32,
+    /// How far the camera goes meanwhile, and what it looks at with it.
+    pub slide: Vec3,
     /// It turns before the camera, as on a table, where the camera would go round it.
     pub table: bool,
     /// The levels of a dive, one look to each; none for a line that is not one.
@@ -508,11 +512,16 @@ impl Station {
             });
             round += ((look.turn[0] - round + PI).rem_euclid(TAU) - PI) * k.min(1.0);
         }
-        let pose = pose.unwrap_or(Pose {
+        let mut pose = pose.unwrap_or(Pose {
             focus: self.base,
             dist: 10.0,
             angle,
         });
+        if self.slide != Vec3::ZERO {
+            // Off fast, and slower toward the end of it.
+            let gone = if (0.0..1.0).contains(&k) { lerp(k, 1.0 - (1.0 - k).powi(2), 0.45) } else if k < 0.0 { k * 1.45 } else { 1.0 + (k - 1.0) * 0.55 };
+            pose.focus += self.slide * (gone - 0.5);
+        }
         (pose, round)
     }
 
@@ -539,6 +548,7 @@ impl Station {
         for a in &mut self.angle {
             a.yaw += yaw;
         }
+        self.slide = m.transform_vector3(self.slide);
         self.base = m.transform_point3(self.base);
         self.yaw += yaw;
     }

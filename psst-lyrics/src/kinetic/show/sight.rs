@@ -547,7 +547,7 @@ impl Show {
             let what = self.describe(film, shot.start + 0.01);
             let act = self.act_at(shot.start + 0.01);
             let staging = self.act(act).and_then(|b| b.stations.iter().find(|s| s.shot == i)).map_or(Staging::Break, |s| s.staging);
-            if matches!(staging, Staging::Title | Staging::Break | Staging::Outro) {
+            if staging.wordless() {
                 continue;
             }
             for (k, w) in shot.words.iter().enumerate().filter(|(_, w)| !w.aside && w.at + 0.2 < end) {
