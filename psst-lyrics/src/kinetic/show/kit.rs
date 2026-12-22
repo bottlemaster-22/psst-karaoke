@@ -2,6 +2,7 @@
 
 use glam::Vec2;
 
+use super::motion::rand;
 use crate::space::{
     mesh::{self, Body, Mesh},
     Engine, MeshId,
@@ -29,6 +30,43 @@ pub struct Kit {
     pub star: MeshId,
     /// A beam of light hanging from its root along −y: the quad moved down.
     pub ray: MeshId,
+    /// Sheets of paper with torn edges, one across: whole, frayed, a corner gone, ripped.
+    pub sheets: [MeshId; 4],
+}
+
+/// The outline of a sheet of paper one across that has been torn: `rough` along its edges,
+/// and more of it gone from a corner or from its foot.
+fn torn(seed: u32, rough: f32, corner: f32, foot: f32) -> Mesh {
+    let mut ring: Vec<Vec2> = Vec::new();
+    let sides = [(Vec2::new(-0.5, -0.5), Vec2::X), (Vec2::new(0.5, -0.5), Vec2::Y), (Vec2::new(0.5, 0.5), Vec2::NEG_X), (Vec2::new(-0.5, 0.5), Vec2::NEG_Y)];
+    let n = 18;
+    for (s, (from, along)) in sides.into_iter().enumerate() {
+        let inward = Vec2::new(-along.y, along.x);
+        for i in 0..n {
+            let k = (s * n + i) as u32;
+            let step = (i as f32 + 0.35 * (rand(seed, k) - 0.5)) / n as f32;
+            let mut at = from + along * step + inward * rough * rand(seed, 100 + k) * if i % 5 == 2 { 1.7 } else { 0.8 };
+            if s == 0 {
+                at.y += foot * (0.35 + 0.65 * rand(seed, 200 + (i as u32) / 2));
+            }
+            // The corner up on the right, off along a ragged line.
+            let over = at.x + at.y - (1.0 - corner);
+            if corner > 0.0 && over > 0.0 {
+                at -= Vec2::splat(over * 0.5 + 0.02 * rand(seed, 300 + k));
+            }
+            ring.push(at);
+        }
+    }
+    let flat = Body {
+        depth: 0.0,
+        bevel: 0.0,
+        tolerance: 0.004,
+    };
+    let mut mesh = mesh::extrude(vec![ring], flat).unwrap_or_else(mesh::quad);
+    for v in &mut mesh.vertices {
+        v.uv = [v.pos[0] + 0.5, 0.5 - v.pos[1]];
+    }
+    mesh
 }
 
 impl Kit {
@@ -104,6 +142,7 @@ impl Kit {
             frame: engine.add(&solid(vec![square(0.5), hole])),
             star: engine.add(&solid(vec![star])),
             ray: engine.add(&ray),
+            sheets: [torn(1, 0.004, 0.0, 0.0), torn(2, 0.02, 0.0, 0.0), torn(3, 0.012, 0.34, 0.0), torn(4, 0.014, 0.0, 0.3)].map(|m| engine.add(&m)),
         }
     }
 }
@@ -130,6 +169,7 @@ pub mod tests {
             frame: m(11),
             star: m(12),
             ray: m(13),
+            sheets: [m(14), m(15), m(16), m(17)],
         }
     }
 }

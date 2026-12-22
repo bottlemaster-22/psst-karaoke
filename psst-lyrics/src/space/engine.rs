@@ -59,6 +59,11 @@ pub enum Stuff {
     Screen = 7,
     Stripes = 8,
     Checks = 9,
+    /// Paper pasted to a wall: creased and stained.
+    Paper = 10,
+    /// The same with a photograph printed on it in dots.
+    Dots = 11,
+    Brick = 12,
 }
 
 /// Things made of light or air rather than matter.

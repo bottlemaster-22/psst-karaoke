@@ -223,7 +223,7 @@ fn vs_body(in: VIn) -> VOut {
     out.color = in.color;
     out.side = in.side;
     out.mat = in.mat;
-    out.mat.w = in.mat.w * (1.0 + in.fx.y * (g.beat.z - 0.35));
+    out.mat.w = in.mat.w * (1.0 + in.fx.y * (g.beat.z - 0.35) * step(in.fx.y, 1.0));
     out.fx = in.fx;
     out.local = in.pos;
     return out;
@@ -440,6 +440,48 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         let q = in.uv.xy * in.fx.z;
         let s = sin(q.x * 3.14159) * sin(q.y * 3.14159);
         base = mix(in.color.rgb, in.side.rgb, smoothstep(-0.02, 0.02, s));
+    }
+
+    if (kind == 10 || kind == 11) {
+        // Paper pasted to a wall. A photograph on it is dots of ink, dense where it is dark;
+        // too far off to tell the dots, their mean.
+        if (kind == 11) {
+            let l = sat((sqrt(dot(art, vec3<f32>(0.3, 0.59, 0.11))) - 0.08) * 1.12);
+            let q = vec2<f32>(in.local.x * 0.72 - in.local.y, in.local.x * 0.72 + in.local.y) * in.fx.y;
+            let f = length(fract(q) - 0.5);
+            let px = fwidth(q.x) + fwidth(q.y);
+            let dots = 1.0 - smoothstep(-0.6 * px, 0.6 * px, f - sqrt(1.0 - l) * 0.74);
+            let ink = mix(dots, 1.0 - l, smoothstep(0.35, 0.9, px));
+            base = mix(in.color.rgb, in.side.rgb, ink);
+        }
+        let q = in.world.xy + in.fx.w * 13.0;
+        let soft = noise2(q * 0.55) * 0.6 + noise2(q * 2.1) * 0.4;
+        let fold = abs(noise2(q * vec2<f32>(1.1, 0.45)) - 0.5);
+        let run = abs(noise2(q * vec2<f32>(0.4, 1.5) + 7.0) - 0.5);
+        let crease = smoothstep(0.035, 0.0, fold) - 0.7 * smoothstep(0.04, 0.0, run);
+        base = base * (0.76 + 0.44 * soft) * (1.0 + 0.16 * crease);
+        n = normalize(n + vec3<f32>(noise2(q * 1.7) - 0.5, noise2(q * 1.7 + 9.0) - 0.5, 0.0) * 0.38);
+    } else if (kind == 12) {
+        // Bricks, painted once: some of it has come off, none of them quite the same.
+        let q = in.world.xy * in.fx.z;
+        let row = floor(q.y * 2.6);
+        let at = vec2<f32>(q.x * 0.92 + 0.5 * (row - 2.0 * floor(row * 0.5)), q.y * 2.6);
+        let id = floor(at);
+        let f = fract(at);
+        let px = fwidth(at) + 1e-4;
+        let e = min(f, 1.0 - f);
+        let wear = noise2(q * 5.0) * 0.05;
+        let joint = min(smoothstep(0.03 + wear * 0.6 - px.x, 0.05 + wear * 0.6 + px.x, e.x), smoothstep(0.07 + wear - px.y, 0.12 + wear + px.y, e.y));
+        let r = hash2(id);
+        let chip = smoothstep(0.62, 0.68, noise2(q * 1.3 + 3.0) * 0.7 + noise2(q * 6.0) * 0.3);
+        let bare = mix(vec3<f32>(0.2, 0.085, 0.06), vec3<f32>(0.11, 0.06, 0.05), r);
+        base = mix(in.color.rgb * (0.72 + 0.5 * r), bare * (0.4 + 1.2 * dot(in.color.rgb, vec3<f32>(0.33))) + in.color.rgb * 0.25, chip * 0.75);
+        base = base * (0.7 + 0.5 * noise2(q * 9.0)) * mix(0.9, 1.1, noise2(q * 0.35));
+        base = mix(in.side.rgb * (0.7 + 0.5 * noise2(q * 14.0)), base, joint);
+        // Its edges catch the light on one side and lose it on the other.
+        let bend = vec2<f32>(smoothstep(0.12, 0.03, f.x) - smoothstep(0.12, 0.03, 1.0 - f.x), smoothstep(0.24, 0.07, f.y) - smoothstep(0.24, 0.07, 1.0 - f.y));
+        let fine = 1.0 - smoothstep(0.15, 0.6, max(px.x, px.y));
+        n = normalize(n + vec3<f32>(-bend * 0.75 * joint * fine + (vec2<f32>(noise2(q * 7.0), noise2(q * 7.0 + 5.0)) - 0.5) * 0.5 * fine, 0.0));
     }
 
     if (kind == 2) {

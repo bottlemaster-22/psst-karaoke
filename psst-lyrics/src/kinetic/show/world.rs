@@ -460,9 +460,9 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             s.key_come = hard(&[Come::Slam, Come::Slam, Come::Drop], Come::Rise);
         }
         World::Wall => {
-            s.word = print(t.ink, mul(t.ink, 0.6));
-            s.key = print(t.pop, mul(t.pop, 0.6));
-            s.deep = 0.07;
+            s.word = print(t.ink, mul(t.ink, 0.3));
+            s.key = print(t.pop, mul(t.pop, 0.35));
+            s.deep = 0.26;
             s.come = pick(&[Come::Pop, Come::Flip, Come::Swing, Come::Type]);
             s.key_come = hard(&[Come::Slam, Come::Flip], Come::Flip);
         }
@@ -1340,106 +1340,267 @@ fn stage(b: &mut Builder) -> Rig {
     rig
 }
 
+/// A brick wall in a back street, pasted over with posters for the song year after year, and
+/// each line on a patch somebody painted out.
 fn wall(b: &mut Builder) -> Rig {
     let t = b.tones;
     let kit = *b.kit;
-    let mut rig = Rig::flat(t.ground, 0.55);
+    let dark = luma(t.ground) < 0.2;
+    let mut rig = Rig::flat(t.ground, 0.5);
     rig.floor = false;
     {
         let g = &mut rig.globals;
-        g.light = four(Vec3::new(-0.5, 0.62, 0.72).normalize().to_array(), 1.0);
-        // The wall faces the camera: full light is what falls along z.
+        g.light = four(Vec3::new(-0.62, 0.6, 0.56).normalize().to_array(), 1.0);
+        // It faces the camera: full light is what falls along z.
         let facing = g.light[2];
-        let key = [0.5, 0.48, 0.44];
-        g.key = [key[0] / facing, key[1] / facing, key[2] / facing, 0.006];
-        let around = [1.0 - key[0], 1.0 - key[1], 1.0 - key[2]];
-        g.high = four(around, 0.0);
-        g.low = four(around, 0.0);
-        g.rim = [1.0, 1.0, 1.0, 0.0];
-        g.ground = [-100.0, 0.0, 0.0, 1.0];
-    }
-    rig.post.bloom = [1.1, 0.15, 0.0, 0.0];
-    rig.post.grade = [1.0, 1.02, 1.03, 0.4];
-    let (lo, hi) = b.extent();
-    let points: Vec<Vec3> = b.stations.iter().flat_map(|s| s.points.iter().copied()).collect();
-    let back = points.iter().map(|p| p.z).fold(f32::MAX, f32::min) - 0.7;
-    let (x0, x1, y0, y1) = (lo.x - 26.0, hi.x + 26.0, lo.y - 18.0, hi.y + 18.0);
-    let mid = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, back);
-    b.solid(kit.cube, How::SET, mid - Vec3::Z * 0.5, Quat::IDENTITY, Vec3::new(x1 - x0, y1 - y0, 1.0), t.ground, t.ground, Stuff::Matte, 0.0);
-    // Sheets of paper, one over the other, in the page's colours; prints among them.
-    let near_ground = |k: f32, c: [f32; 3]| mix(t.ground, c, k);
-    let colours = [t.deco, t.pop2, near_ground(0.16, t.ink), near_ground(0.3, t.pop), near_ground(0.08, t.ink)];
-    let area = (x1 - x0) * (y1 - y0);
-    let count = ((area / 26.0) as usize).clamp(24, 150);
-    let title = b.title();
-    let big = b.film.typo.big;
-    let mut z = back + 0.01;
-    let pictures = b.pictures();
-    let mut prints = 0;
-    for k in 0..count {
-        let p = Vec3::new(b.rng.range(x0 + 6.0, x1 - 6.0), b.rng.range(y0 + 4.0, y1 - 4.0), z);
-        z += 0.0035;
-        let turn = rz(b.rng.range(-9.0, 9.0) + if b.rng.chance(0.12) { 90.0 } else { 0.0 });
-        // Behind words, only sheets that leave them easy to read.
-        let r = 3.0;
-        let quiet = points.chunks(4).any(|c| {
-            let m = c.iter().copied().sum::<Vec3>() / c.len() as f32;
-            let reach = c.iter().map(|q| q.distance(m)).fold(0.0, f32::max);
-            (m.x - p.x).hypot(m.y - p.y) < reach + r
-        });
-        let c = if quiet { near_ground(0.07, t.ink) } else { colours[b.rng.below(colours.len())] };
-        let size = Vec3::new(b.rng.range(3.0, 7.5), b.rng.range(3.0, 8.0), 0.02);
-        if k % 7 == 3 && prints < 14 && !quiet {
-            prints += 1;
-            let layer = b.rng.below(pictures);
-            let duo = if b.rng.chance(0.6) { 0.9 } else { 0.0 };
-            let s = b.rng.range(3.4, 6.0);
-            b.solid(kit.cube, How::SOLID, p, turn, Vec3::new(s + 0.35, s + 0.35, 0.03), [0.9, 0.88, 0.84], [0.8, 0.78, 0.74], Stuff::Matte, 0.0);
-            let shown = b.shown(layer, 1.0);
-            let body = b.put(kit.quad, How::SET, p + Vec3::Z * 0.03, turn, Vec3::new(s, s, 1.0));
-            body.color = four(if luma(t.ground) > 0.3 { t.ground } else { t.ink }, duo);
-            body.side = four(if luma(t.ground) > 0.3 { t.ink } else { mul(t.ground, 0.4) }, 0.0);
-            body.mat = [Stuff::Print as u32 as f32, 0.0, 0.7, 0.0];
-            body.fx[2] = layer as f32;
-            body.act = shown;
-        } else if k % 9 == 4 && !quiet {
-            // A sheet printed with the song's name, over and over.
-            let size = Vec3::new(7.0, 6.0, 0.02);
-            b.solid(kit.cube, How::SOLID, p, turn, size, c, c, Stuff::Matte, 0.0);
-            let ink = if near(c, t.ink) { t.ground } else { t.ink };
-            let m = Mat4::from_rotation_translation(turn, p + Vec3::Z * 0.016);
-            b.papered(&title, big, m, 6.6, 5.7, 0.8, ink, 0.0, 90);
+        let (key, around) = if dark {
+            // A street lamp somewhere up on the left.
+            (mix([1.0, 0.9, 0.76], [1.0; 3], 0.3).map(|c| c * 0.95), mix([0.12; 3], t.air, 0.22).map(|c| c * 0.85))
         } else {
-            match b.rng.below(6) {
-                0 if !quiet => {
-                    let r = b.rng.range(1.2, 3.2);
-                    b.solid(kit.drum, How::SOLID, p, rx(90.0), Vec3::new(r * 2.0, 0.03, r * 2.0), c, c, Stuff::Matte, 0.0);
+            ([0.62, 0.6, 0.55], [0.38, 0.4, 0.45])
+        };
+        g.key = [key[0] / facing, key[1] / facing, key[2] / facing, 0.006];
+        g.high = four(around, 0.0);
+        g.low = four(mul(around, 0.8), 0.0);
+        g.rim = four(mix(t.pop, [1.0; 3], 0.4), if dark { 0.35 } else { 0.0 });
+        g.ground = [-100.0, 0.0, 0.0, 1.0];
+        // Through the leaves of a tree across the street.
+        g.gobo = [3.0, 2.6, if dark { 0.75 } else { 0.5 }, 0.4];
+        if dark {
+            g.dust = [1.0, 0.02, 0.35, 12.0];
+            g.dust_col = [0.9, 0.8, 0.65, 0.3];
+            rig.dust = 160;
+        }
+    }
+    rig.post.bloom = if dark { [0.95, 0.65, 0.0, 0.0] } else { [1.1, 0.2, 0.0, 0.0] };
+    rig.post.grade = [1.0, 1.05, 1.05, 0.5];
+    let (lo, hi) = b.extent();
+    let stations = b.stations;
+    let back = stations
+        .iter()
+        .flat_map(|s| s.pieces.iter().map(|p| p.middle().z - p.deep - (p.trail.0 as f32 * p.trail.1.z).abs()))
+        .fold(f32::MAX, f32::min)
+        - 0.45;
+    let (x0, x1, y0, y1) = (lo.x - 30.0, hi.x + 30.0, lo.y - 20.0, hi.y + 20.0);
+    let mid = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, back);
+    let paint = if dark { mix(mul(t.air, 0.2), mul(t.pop2, 0.09), 0.4) } else { mix(t.ground, t.deco, 0.25) };
+    let bricks = b.solid(kit.cube, How::SET, mid - Vec3::Z * 0.5, Quat::IDENTITY, Vec3::new(x1 - x0, y1 - y0, 1.0), paint, mul(paint, 0.35), Stuff::Brick, 0.0);
+    bricks.fx[2] = 1.05;
+
+    // Where the words of each line are, on the wall.
+    let boxes: Vec<(Vec3, Vec3)> = stations
+        .iter()
+        .map(|s| {
+            let own = s.pieces.iter().filter(|p| p.of != usize::MAX);
+            own.flat_map(|p| p.corners()).fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)))
+        })
+        .filter(|(a, b)| a.x < b.x)
+        .collect();
+    let reach = |p: Vec3| {
+        boxes
+            .iter()
+            .map(|(a, c)| (a.x - p.x).max(p.x - c.x).max(0.0).hypot((a.y - p.y).max(p.y - c.y).max(0.0)))
+            .fold(f32::MAX, f32::min)
+    };
+    // Paper and what is printed on it, in the scheme's colours; at night none of it shouts.
+    let quiet = if dark { 0.62 } else { 1.0 };
+    let bone = [0.8, 0.76, 0.66];
+    let night = if dark { mul(t.air, 0.06) } else { t.ground };
+    let pairs: Vec<([f32; 3], [f32; 3])> = [
+        (t.pop, night),
+        (night, t.pop),
+        (bone, mul(t.ground, 0.3)),
+        (t.pop2, night),
+        (t.deco, contrast_on(t.deco, &t)),
+        (bone, t.pop),
+        (night, t.ink),
+        (mix(bone, t.pop2, 0.45), [0.02; 3]),
+    ]
+    .into_iter()
+    .filter(|(a, c)| !near(*a, *c))
+    .map(|(a, c)| (mul(a, quiet), mul(c, quiet)))
+    .collect();
+    let title = b.title();
+    let artist = b.film.artist.clone();
+    let big = b.film.typo.big;
+    let pictures = b.pictures();
+    let cell = Vec3::new(5.0, 6.4, 0.0);
+    let (nx, ny) = (((x1 - x0) / cell.x) as i32, ((y1 - y0) / cell.y) as i32);
+    let mut z = back + 0.012;
+    let mut last = usize::MAX;
+    let mut made = 0;
+    for pass in 0..2 {
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let at = Vec3::new(
+                    x0 + (ix as f32 + 0.5 + pass as f32 * 0.5 + b.rng.range(-0.28, 0.28)) * cell.x,
+                    y0 + (iy as f32 + 0.5 + pass as f32 * 0.5 + b.rng.range(-0.25, 0.25)) * cell.y,
+                    z,
+                );
+                let gap = reach(at);
+                if gap > 15.0 || made > 240 || !b.rng.chance(if pass == 0 { 0.94 } else { 0.42 }) {
+                    continue;
                 }
-                1 if !quiet => {
-                    let r = b.rng.range(2.0, 5.0);
-                    b.solid(kit.star, How::SOLID, p, turn, Vec3::new(r, r, 0.03), c, c, Stuff::Matte, 0.0);
+                made += 1;
+                z += 0.0022;
+                let turn = rz(b.rng.range(-3.5, 3.5) + if b.rng.chance(0.12) { b.rng.range(-9.0, 9.0) } else { 0.0 });
+                let k = b.rng.range(0.82, 1.24);
+                let (w, h) = if b.rng.chance(0.16) { (6.9 * k, 4.9 * k) } else { (4.9 * k, 6.8 * k) };
+                let mut pick = b.rng.below(pairs.len());
+                if pick == last {
+                    pick = (pick + 1) % pairs.len();
                 }
-                2 if !quiet => {
-                    let body = b.solid(kit.cube, How::SOLID, p, turn, size, c, t.ground, Stuff::Stripes, 0.0);
-                    body.fx[2] = 9.0;
-                }
-                3 if !quiet => {
-                    let body = b.solid(kit.cube, How::SOLID, p, turn, Vec3::new(4.0, 4.0, 0.02), c, near_ground(0.03, t.ink), Stuff::Checks, 0.0);
-                    body.fx[2] = 8.0;
-                }
-                _ => {
-                    b.solid(kit.cube, How::SOLID, p, turn, size, c, c, Stuff::Matte, 0.0);
-                }
+                last = pick;
+                let (paper, ink) = pairs[pick];
+                poster(b, Vec3 { z, ..at }, turn, w, h, paper, ink, (made + pass * 3) % 7, &title, &artist, big, pictures);
             }
         }
-        // A strip of tape holding it.
-        if b.rng.chance(0.4) {
-            let at = p + turn * Vec3::new(0.0, size.y * 0.46, 0.02);
-            let askew = turn * rz(b.rng.range(-12.0, 12.0));
-            b.solid(kit.cube, How::SET, at, askew, Vec3::new(1.5, 0.42, 0.01), mix(t.ground, [0.85, 0.8, 0.62], 0.7), [0.6; 3], Stuff::Matte, 0.0);
+    }
+    // A patch painted out under every line, rolled on in a hurry.
+    z += 0.02;
+    for (i, (a, c)) in boxes.iter().enumerate() {
+        let (w, h) = (c.x - a.x + 2.6, c.y - a.y + 1.9);
+        if w > 34.0 {
+            continue;
+        }
+        z += 0.006;
+        let at = Vec3::new((a.x + c.x) * 0.5, (a.y + c.y) * 0.5, z);
+        let coat = if dark { mix(t.ground, mul(t.air, 0.05), 0.4) } else { t.ground };
+        let turn = rz(b.rng.range(-1.2, 1.2));
+        for (k, s) in [(0usize, 1.0f32), (1, 0.97)] {
+            let off = Vec3::new(b.rng.range(-0.3, 0.3), b.rng.range(-0.22, 0.22), k as f32 * 0.003);
+            let body = b.solid(kit.sheets[1], How::SET, at + off, turn, Vec3::new(w * s, h * s, 1.0), mix(coat, t.ink, 0.012 * (i % 3) as f32), coat, Stuff::Paper, 0.0);
+            body.fx[3] = i as f32 * 0.37 + k as f32;
+        }
+        // A lamp over some of them.
+        if b.rng.chance(if dark { 0.75 } else { 0.35 }) {
+            let top = Vec3::new(at.x + b.rng.range(-0.25, 0.25) * w, c.y + 1.9, back);
+            let head = top + Vec3::new(0.0, 0.35, 2.5);
+            if b.free(head, 0.7) {
+                let metal = [0.03, 0.03, 0.034];
+                b.solid(kit.drum, How::SOLID, top + Vec3::new(0.0, 0.5, 1.2), rx(90.0), Vec3::new(0.12, 2.6, 0.12), metal, metal, Stuff::Gloss, 0.6);
+                b.solid(kit.cone, How::SOLID, head + Vec3::Y * 0.1, Quat::IDENTITY, Vec3::new(1.7, 0.8, 1.7), mul(t.pop, 0.4), metal, Stuff::Gloss, 0.7);
+                let warm = mix([1.0, 0.86, 0.62], t.pop2, 0.25);
+                b.lamp(kit.ball, head - Vec3::Y * 0.24, Quat::IDENTITY, Vec3::splat(0.55), warm, 6.0, 0.4);
+                b.air(Air::Glow, kit.quad, How::CLEAR, head + Vec3::Z * 0.2, Quat::IDENTITY, Vec3::splat(4.6), warm, 0.5, 1.0);
+                // The light it throws down the wall.
+                b.air(Air::Beam, kit.ray, How::CLEAR, Vec3::new(head.x, head.y - 0.3, z + 0.5), rx(-3.0), Vec3::new(w.min(11.0), h + 4.0, 1.0), warm, 0.22, 1.0);
+            }
+        }
+    }
+    // The song's name in tubes where nothing is sung.
+    let mut signs = 0;
+    for _ in 0..24 {
+        let at = Vec3::new(b.rng.range(lo.x - 4.0, hi.x + 4.0), b.rng.range(lo.y - 2.0, hi.y + 3.0), z + 0.5);
+        if signs == 3 || reach(at) < 3.5 || b.behind(at, Vec3::X * 4.5, 1.2) {
+            continue;
+        }
+        let color = if signs % 2 == 0 { t.pop } else { t.pop2 };
+        let m = Mat4::from_rotation_translation(rz(b.rng.range(-7.0, 7.0)), at);
+        let face = if b.rng.chance(0.5) { big } else { b.film.typo.small };
+        let (w, h) = b.sign(&title, face, Make::Tube, m, 8.5, 1.7, color, if dark { 2.1 } else { 1.3 }, 0.35);
+        b.air(Air::Glow, kit.quad, How::CLEAR, at - Vec3::Z * 0.4, Quat::IDENTITY, Vec3::new(w * 1.5, h * 4.0, 1.0), color, if dark { 0.42 } else { 0.12 }, 1.0);
+        signs += 1;
+    }
+    // Pipes and cables down it.
+    for _ in 0..((x1 - x0) / 16.0) as usize {
+        let x = b.rng.range(x0 + 4.0, x1 - 4.0);
+        let p = Vec3::new(x, mid.y, back + 0.35);
+        if stations.iter().any(|s| s.pieces.iter().any(|q| (q.middle().x - x).abs() < q.radius() + 2.4)) {
+            continue;
+        }
+        let c = mul(paint, 0.7);
+        b.solid(kit.drum, How::SOLID, p, Quat::IDENTITY, Vec3::new(0.5, y1 - y0, 0.5), c, c, Stuff::Gloss, 0.35);
+        for k in 0..((y1 - y0) / 6.0) as i32 {
+            b.solid(kit.drum, How::SOLID, Vec3::new(x, y0 + 3.0 + k as f32 * 6.0, back + 0.35), Quat::IDENTITY, Vec3::new(0.72, 0.3, 0.72), c, c, Stuff::Gloss, 0.35);
         }
     }
     rig
+}
+
+/// One poster on a wall, of seven kinds.
+#[allow(clippy::too_many_arguments)]
+fn poster(b: &mut Builder, at: Vec3, turn: Quat, w: f32, h: f32, paper: [f32; 3], ink: [f32; 3], kind: usize, title: &str, artist: &str, big: Face, pictures: usize) {
+    let kit = *b.kit;
+    let t = b.tones;
+    let seed = b.rng.f() * 40.0;
+    let sheet = kit.sheets[[0, 1, 1, 2, 3, 0, 1, 2][b.rng.below(8)]];
+    let m = Mat4::from_rotation_translation(turn, at);
+    let on = |x: f32, y: f32, z: f32| m * Mat4::from_translation(Vec3::new(x, y, z));
+    // Bare paper showing where it is torn.
+    let bare = mul([0.72, 0.69, 0.62], if luma(t.ground) < 0.2 { 0.5 } else { 1.0 });
+    b.solid(kit.sheets[1], How::SET, at - Vec3::Z * 0.0008, turn, Vec3::new(w * 1.025, h * 1.02, 1.0), bare, bare, Stuff::Paper, 0.0).fx[3] = seed + 3.0;
+    let photo = pictures > 0 && matches!(kind, 0 | 3 | 5);
+    if photo {
+        let layer = if pictures > 1 { 1 + b.rng.below(pictures - 1) } else { 0 };
+        let shown = b.shown(layer, w / h);
+        let body = b.put(sheet, How::SET, at, turn, Vec3::new(w, h, 1.0));
+        body.color = four(paper, 0.0);
+        body.side = four(ink, 0.0);
+        body.mat = [Stuff::Dots as u32 as f32, 0.0, 0.35, 0.0];
+        body.fx = [0.0, h * 6.5, layer as f32, seed];
+        body.act = shown;
+        // A band across its foot with a name on it.
+        if kind != 5 {
+            let band = b.solid(kit.quad, How::SET, on(0.0, -h * 0.36, 0.001).w_axis.truncate(), turn, Vec3::new(w * 0.94, h * 0.17, 1.0), ink, ink, Stuff::Paper, 0.0);
+            band.fx[3] = seed;
+            let words = if kind == 0 { title } else { artist };
+            lettering(b, words, big, on(0.0, -h * 0.36, 0.002), w * 0.84, h * 0.105, paper);
+        }
+        return;
+    }
+    let body = match kind {
+        1 => b.solid(sheet, How::SET, at, turn, Vec3::new(w, h, 1.0), paper, ink, Stuff::Stripes, 0.0),
+        _ => b.solid(sheet, How::SET, at, turn, Vec3::new(w, h, 1.0), paper, paper, Stuff::Paper, 0.0),
+    };
+    body.fx[3] = seed;
+    match kind {
+        1 => body.fx[2] = 7.0,
+        // The song's name, one word to a line, as big as it goes.
+        2 | 4 => {
+            let words: Vec<&str> = title.split_whitespace().take(5).collect();
+            let n = words.len().max(1) as f32;
+            let row = (h * 0.74 / n).min(h * 0.4);
+            for (k, word) in words.iter().enumerate() {
+                let y = h * 0.42 - (k as f32 + 0.5) * row;
+                lettering(b, word, big, on(0.0, y, 0.001), w * 0.88, row * 0.84, ink);
+            }
+            lettering(b, artist, big, on(0.0, -h * 0.42, 0.001), w * 0.7, h * 0.05, ink);
+        }
+        // A disc, or a star, with the name under it.
+        _ => {
+            let r = w * 0.36;
+            let mesh = if b.rng.chance(0.65) { kit.drum } else { kit.star };
+            let q = if mesh == kit.drum { turn * rx(90.0) } else { turn * rz(12.0) };
+            let size = if mesh == kit.drum { Vec3::new(r * 2.0, 0.002, r * 2.0) } else { Vec3::new(r * 2.3, r * 2.3, 0.002) };
+            b.solid(mesh, How::SET, on(0.0, h * 0.13, 0.001).w_axis.truncate(), q, size, ink, ink, Stuff::Paper, 0.0).fx[3] = seed;
+            lettering(b, artist, big, on(0.0, -h * 0.34, 0.001), w * 0.84, h * 0.13, ink);
+        }
+    }
+}
+
+/// A line of words painted flat, `wide` across and `high` at most, its middle at `m`.
+fn lettering(b: &mut Builder, words: &str, face: Face, m: Mat4, wide: f32, high: f32, color: [f32; 3]) {
+    let sizes = b.letters.sizes(b.text, face);
+    let set: Vec<_> = words.split_whitespace().take(6).filter_map(|t| b.letters.word(b.text, face, &t.to_uppercase())).collect();
+    let em: f32 = set.iter().map(|w| w.width()).sum::<f32>() + sizes.space * set.len().saturating_sub(1) as f32;
+    if set.is_empty() || em <= 0.0 {
+        return;
+    }
+    let size = (wide / em).min(high / sizes.cap);
+    let mut x = -em * size * 0.5;
+    for word in &set {
+        for l in &word.letters {
+            let Some(mesh) = b.letters.mesh(b.engine, l.glyph, Make::Flat) else { continue };
+            let at = Vec3::new(x + (l.at.x - word.ink[0]) * size, (l.at.y - sizes.cap * 0.5) * size, 0.0);
+            let mut body = Body::new(m * Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(size, size, 1.0)));
+            body.color = four(color, 1.0);
+            body.side = four(color, 0.0);
+            body.mat = [Stuff::Paper as u32 as f32, 0.0, 0.0, 0.0];
+            b.list.push(mesh, How::SET, body);
+        }
+        x += (word.width() + sizes.space) * size;
+    }
 }
 
 fn blocks(b: &mut Builder) -> Rig {

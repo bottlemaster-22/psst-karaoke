@@ -292,6 +292,12 @@ impl Show {
                 key: part.key,
             };
             let mut st = stager.build(part.staging);
+            if act.world == World::Wall {
+                // There is no room behind it: what echoes, echoes close by.
+                for p in &mut st.pieces {
+                    p.trail.1.z *= 0.22;
+                }
+            }
             st.shot = i;
             st.tones = own;
             st.dark = if heavy { 1.0 } else { 0.0 };
