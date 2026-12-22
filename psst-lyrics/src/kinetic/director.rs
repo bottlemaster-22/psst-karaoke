@@ -1200,7 +1200,7 @@ fn energy_from_words(lines: &[Line], sections: &[Section], duration: f32) -> Vec
 
 /// Average saturation and brightness of the cover.
 fn cover_stats(cover: &Cover) -> (f32, f32) {
-    let image = &cover.backdrop;
+    let image = &cover.soft;
     let mut sat: f32 = 0.0;
     let mut n: f32 = 0.0;
     for p in image.pixels() {
@@ -1474,7 +1474,7 @@ fn make_palette(cover: Option<&Cover>, look: Look, rng: &mut Rng) -> Palette {
             .mips
             .iter()
             .find(|m| m.width() <= 64)
-            .unwrap_or(&cover.backdrop);
+            .unwrap_or(&cover.soft);
         let mut bins: HashMap<(u32, u32, u32), ([f32; 3], f32)> = HashMap::new();
         for p in image.pixels() {
             let c = [

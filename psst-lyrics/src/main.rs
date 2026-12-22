@@ -101,7 +101,13 @@ fn run() -> Result<(), String> {
             }
             "--audit" => audit = true,
             "--all-kinds" => film_shot.all_kinds = true,
-            "--song" => film_shot.song = Some(PathBuf::from(value("--song")?)),
+            "--song" => {
+                film_shot.song = Some(PathBuf::from(value("--song")?));
+                shot.song = film_shot.song.clone();
+            }
+            "--center" => shot.center = true,
+            "--open" => shot.open = Some(value("--open")?.parse().map_err(|_| "--open needs seconds")?),
+            "--change" => shot.change = Some(value("--change")?.parse().map_err(|_| "--change needs seconds")?),
             "--clip" => {
                 let spec = value("--clip")?;
                 let parts: Vec<f32> = spec
@@ -131,7 +137,8 @@ fn run() -> Result<(), String> {
                 film_shot.intro = Some(value("--intro")?.parse().map_err(|_| "--intro needs seconds")?)
             }
             "--bpm" => {
-                film_shot.bpm = Some(value("--bpm")?.parse().map_err(|_| "--bpm needs a number")?)
+                film_shot.bpm = Some(value("--bpm")?.parse().map_err(|_| "--bpm needs a number")?);
+                shot.bpm = film_shot.bpm;
             }
             "--look" => {
                 let name = value("--look")?;
@@ -147,12 +154,14 @@ fn run() -> Result<(), String> {
                     .split(',')
                     .map(|t| t.trim().parse::<f32>())
                     .collect::<Result<_, _>>()
-                    .map_err(|_| "--times looks like 12.5,30,41")?
+                    .map_err(|_| "--times looks like 12.5,30,41")?;
+                shot.times = film_shot.at.iter().map(|&t| t as f64).collect();
             }
             "--columns" => {
                 film_shot.columns = value("--columns")?
                     .parse()
-                    .map_err(|_| "--columns needs a number")?
+                    .map_err(|_| "--columns needs a number")?;
+                shot.columns = film_shot.columns;
             }
             "--paused" => shot.paused = true,
             "--help-overlay" => shot.help = true,

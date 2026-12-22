@@ -8,11 +8,13 @@ pub mod align;
 mod app;
 mod atlas;
 mod clock;
+mod contour;
 mod cover;
 mod demo;
 mod gpu;
 pub mod ipc;
 pub mod kinetic;
+pub mod light;
 mod model;
 mod platform;
 mod scene;
@@ -29,11 +31,12 @@ pub use app::{run, Mode, Options};
 
 /// The argument Psst starts its own executable with to run the lyrics window.
 pub const WINDOW_FLAG: &str = "--lyrics-window";
+pub use contour::{contour, CONTOUR};
 pub use cover::{decode_photo, keep_photo, placeholder as placeholder_cover, Cover, KeptPhoto, Photo};
 pub use ipc::{LyricLine, LyricsPayload, LyricsStatus, TrackInfo};
 pub use kinetic::Kinetic;
 pub use model::{Focus, Song};
 pub use shot::{bench, film_audit, film_bench, film_sheet, screenshot, FilmShot, Shot};
 pub use stage::{decode_cover, Stage, StageAction};
-pub use text::TextEngine;
+pub use text::{TextEngine, DISPLAY_FACE, POSTER_FACE};
 pub use timer::GpuTimer;

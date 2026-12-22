@@ -3,26 +3,41 @@
 struct Globals {
     // width, height, 1/width, 1/height
     screen: vec4<f32>,
-    // backdrop motion seconds, song seconds, cover crossfade 0..1, DPI scale
+    // seconds the light has moved, song seconds, -, DPI scale
     time: vec4<f32>,
     // sung text rgb, brightness of not-yet-sung words on the current line
     fill: vec4<f32>,
-    // glow rgb, glow strength
+    // the light's own colour rgb, glow strength
     glow: vec4<f32>,
-    // darken, saturation, vignette, motion speed
+    // vignette, unused
     bg: vec4<f32>,
     // top fade from/to, bottom fade from/to (y in pixels)
     fade: vec4<f32>,
-    // word lift px, fill edge softness px, sRGB output flag, unused
+    // how far a letter rises px, fill edge softness px, sRGB output flag, how much heavier a sung letter is px
     text: vec4<f32>,
-    // unused
-    misc: vec4<f32>,
+    // the wall the words stand on: its upright middle x, the height it faces the eye at, its turn, how far off it curves about (px)
+    wall: vec4<f32>,
+    // the eye: x, y, 1 / its distance (px); where in a line it scales from, x (px)
+    eye: vec4<f32>,
+    // the night: lightness at the top and at the foot, its colour (a, b)
+    night: vec4<f32>,
+    // the lamp that follows the voice: x, y (0..1), strength, 1 / size
+    voice: vec4<f32>,
+    // each lamp in three: place (0..1), 1 / size; strength, lightness, colour where half its light is left (a, b); colour in full (a, b), how much it breaks into shafts, unused
+    lamps: array<vec4<f32>, 12>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 
 fn to_clip(p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(p.x * g.screen.z * 2.0 - 1.0, 1.0 - p.y * g.screen.w * 2.0, 0.0, 1.0);
+}
+
+// The same for something `w` times as far from the eye as the glass is, so that what is drawn
+// on it is seen in perspective.
+fn to_clip_far(p: vec2<f32>, w: f32) -> vec4<f32> {
+    let flat_on = to_clip(p);
+    return vec4<f32>(flat_on.xy * w, 0.0, w);
 }
 
 // Premultiplied colour out. An sRGB swapchain wants linear values.

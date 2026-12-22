@@ -7,8 +7,9 @@ use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, LayerId, Mesh, Order, Pos2, Rect,
     Sense, Shape, Stroke, StrokeKind, Ui,
 };
+use psst_lyrics::CONTOUR;
 
-use super::{lyrics::CONTOUR, widgets, App, Route};
+use super::{widgets, App, Route};
 use crate::{
     engine::Repeat,
     icons::{self, Icon},
@@ -153,6 +154,7 @@ fn contents(app: &mut App, ui: &mut Ui, rect: Rect) {
         app,
         ui,
         Rect::from_min_max(pos2(left, rect.top() + 11.0), pos2(right, rect.top() + 41.0)),
+        theme::mix(theme::SURFACE_TOP, theme::BORDER, 0.5),
     );
 
     let row = Rect::from_min_max(pos2(left, rect.top() + 46.0), pos2(right, rect.bottom() - 10.0));
@@ -355,8 +357,9 @@ fn transport(app: &mut App, ui: &mut Ui, centre: Pos2) {
     }
 }
 
-/// The song from end to end, the played part in its colour, with the times either side.
-fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect) {
+/// The song from end to end, the played part in its colour and the rest in `quiet`, with the
+/// times either side. Gives the place in the song when the listener went there.
+pub fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect, quiet: Color32) -> Option<Duration> {
     let duration = app.player.duration();
     let position = app.player.position();
     let secs = duration.as_secs_f32();
@@ -367,6 +370,7 @@ fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect) {
     let fraction_at = |x: f32| ((x - line.left()) / line.width()).clamp(0.0, 1.0);
     let mut shown = if secs > 0.0 { position.as_secs_f32() / secs } else { 0.0 };
     let mut pointed = None;
+    let mut sought = None;
     if secs > 0.0 {
         if let Some(pointer) = response.interact_pointer_pos() {
             let t = fraction_at(pointer.x);
@@ -377,7 +381,7 @@ fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect) {
             }
             if response.drag_stopped() || response.clicked() {
                 ui.data_mut(|d| d.remove::<f32>(drag_id));
-                app.player.seek(duration.mul_f32(t));
+                sought = Some(duration.mul_f32(t));
                 shown = t;
             }
         }
@@ -397,7 +401,6 @@ fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect) {
     app.wave.settle(ui);
     let bars = app.wave.since.is_some() || !app.lyrics.contour().is_empty();
 
-    let quiet = theme::mix(theme::SURFACE_TOP, theme::BORDER, 0.5);
     if bars {
         // Bars three pixels wide or so, on whole pixels, two apart.
         let ppp = ui.ctx().pixels_per_point();
@@ -479,6 +482,10 @@ fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect) {
     if let Some(at) = pointed {
         peek(app, ui, pos2(line.left() + line.width() * at, rect.top()), duration.mul_f32(at));
     }
+    if let Some(at) = sought {
+        app.player.seek(at);
+    }
+    sought
 }
 
 /// Asks for the next frame when a line of `step`-second bars, or the clocks, will change.

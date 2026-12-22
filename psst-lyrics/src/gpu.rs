@@ -14,9 +14,13 @@ pub const UI_SLOTS: usize = 8;
 
 /// Fraction of the window size the backdrop is drawn at.
 const BACKDROP_DIVISOR: u32 = 5;
+/// Finer than the screen's own steps, or long dark slopes would show them.
+const BACKDROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 
 pub const FLAG_COLOR: u32 = 1;
 pub const FLAG_STATIC: u32 = 2;
+/// Sung behind the lead: quieter.
+pub const FLAG_BACKING: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -28,7 +32,11 @@ pub struct Globals {
     pub bg: [f32; 4],
     pub fade: [f32; 4],
     pub text: [f32; 4],
-    pub misc: [f32; 4],
+    pub wall: [f32; 4],
+    pub eye: [f32; 4],
+    pub night: [f32; 4],
+    pub voice: [f32; 4],
+    pub lamps: [[f32; 4]; 12],
 }
 
 #[repr(C)]
@@ -56,7 +64,7 @@ pub struct ShapeInstance {
     pub rect: [f32; 4],
     pub color: [f32; 4],
     pub params: [f32; 4],
-    /// kind, corner radius, padding, unused
+    /// kind, corner radius, padding, how far it is turned about its upright middle
     pub kind: [f32; 4],
 }
 
@@ -64,13 +72,14 @@ pub mod shape {
     pub const RECT: f32 = 0.0;
     pub const COVER: f32 = 1.0;
     pub const SHADOW: f32 = 2.0;
-    pub const DOT: f32 = 3.0;
     pub const PLAY: f32 = 4.0;
     pub const PAUSE: f32 = 5.0;
     pub const NEXT: f32 = 6.0;
     pub const PREVIOUS: f32 = 7.0;
     pub const PROGRESS: f32 = 8.0;
     pub const CIRCLE: f32 = 9.0;
+    pub const HALO: f32 = 10.0;
+    pub const HEART: f32 = 11.0;
 }
 
 /// What one frame draws.
@@ -84,10 +93,6 @@ pub struct Frame<'a> {
     pub redraw_backdrop: bool,
 }
 
-struct ArtTextures {
-    cover: wgpu::TextureView,
-    backdrop: wgpu::TextureView,
-}
 
 pub struct Renderer {
     device: wgpu::Device,
@@ -102,15 +107,14 @@ pub struct Renderer {
     shape_capacity: usize,
 
     clamp_sampler: wgpu::Sampler,
-    mirror_sampler: wgpu::Sampler,
 
     atlas: wgpu::TextureView,
     atlas_texture: wgpu::Texture,
     atlas_generation: u32,
     atlas_size: u32,
 
-    art_now: ArtTextures,
-    art_before: ArtTextures,
+    art_now: wgpu::TextureView,
+    art_before: wgpu::TextureView,
 
     backdrop: wgpu::TextureView,
     backdrop_size: (u32, u32),
@@ -218,17 +222,6 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let mirror_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("lyrics mirror sampler"),
-            address_mode_u: wgpu::AddressMode::MirrorRepeat,
-            address_mode_v: wgpu::AddressMode::MirrorRepeat,
-            address_mode_w: wgpu::AddressMode::MirrorRepeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-
         let atlas_size = 1024;
         let (atlas_texture, atlas) = create_texture(
             &device,
@@ -282,12 +275,7 @@ impl Renderer {
         };
         let backdrop_layout = layout(
             "lyrics backdrop layout",
-            &[
-                entry_uniform(0, both),
-                entry_sampler(1),
-                entry_texture(2),
-                entry_texture(3),
-            ],
+            &[entry_uniform(0, both)],
         );
         let composite_layout = layout(
             "lyrics composite layout",
@@ -384,7 +372,7 @@ impl Renderer {
             &backdrop_layout,
             &backdrop_module,
             "fs_backdrop",
-            wgpu::TextureFormat::Rgba8Unorm,
+            BACKDROP_FORMAT,
         );
         let composite_pipeline = full_screen(
             "lyrics composite",
@@ -440,7 +428,6 @@ impl Renderer {
             shapes,
             shape_capacity,
             clamp_sampler,
-            mirror_sampler,
             atlas,
             atlas_texture,
             atlas_generation: 0,
@@ -484,7 +471,6 @@ impl Renderer {
     pub fn set_art(&mut self, cover: &Cover) {
         let next = upload_art(&self.device, &self.queue, cover);
         self.art_before = std::mem::replace(&mut self.art_now, next);
-        self.backdrop_valid = false;
         self.groups = None;
     }
 
@@ -666,21 +652,7 @@ impl Renderer {
             backdrop: group(
                 "lyrics backdrop group",
                 &self.backdrop_layout,
-                &[
-                    globals.clone(),
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.mirror_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.art_now.backdrop),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&self.art_before.backdrop),
-                    },
-                ],
+                std::slice::from_ref(&globals),
             ),
             composite: group(
                 "lyrics composite group",
@@ -708,11 +680,11 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.art_now.cover),
+                        resource: wgpu::BindingResource::TextureView(&self.art_now),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&self.art_before.cover),
+                        resource: wgpu::BindingResource::TextureView(&self.art_before),
                     },
                 ],
             ),
@@ -795,15 +767,16 @@ fn backdrop_target(
         size.0,
         size.1,
         1,
-        wgpu::TextureFormat::Rgba8Unorm,
+        BACKDROP_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     );
     (size, view)
 }
 
-fn upload_art(device: &wgpu::Device, queue: &wgpu::Queue, cover: &Cover) -> ArtTextures {
+/// The cover and its smaller sizes, for the sleeve and for the light around it.
+fn upload_art(device: &wgpu::Device, queue: &wgpu::Queue, cover: &Cover) -> wgpu::TextureView {
     let base = &cover.mips[0];
-    let (texture, cover_view) = create_texture(
+    let (texture, view) = create_texture(
         device,
         "lyrics cover",
         base.width(),
@@ -822,28 +795,7 @@ fn upload_art(device: &wgpu::Device, queue: &wgpu::Queue, cover: &Cover) -> ArtT
             mip.as_raw(),
         );
     }
-    let backdrop = &cover.backdrop;
-    let (backdrop_texture, backdrop_view) = create_texture(
-        device,
-        "lyrics cover backdrop",
-        backdrop.width(),
-        backdrop.height(),
-        1,
-        wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-    );
-    write_rgba(
-        queue,
-        &backdrop_texture,
-        0,
-        backdrop.width(),
-        backdrop.height(),
-        backdrop.as_raw(),
-    );
-    ArtTextures {
-        cover: cover_view,
-        backdrop: backdrop_view,
-    }
+    view
 }
 
 fn write_rgba(
@@ -906,7 +858,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<super::GlyphInstance>(), 80);
         assert_eq!(std::mem::size_of::<super::ShapeInstance>(), 64);
         assert_eq!(std::mem::size_of::<super::LineState>(), 32);
-        assert_eq!(std::mem::size_of::<super::Globals>(), 128);
+        assert_eq!(std::mem::size_of::<super::Globals>(), 368);
         // The line array must fit the smallest uniform binding wgpu guarantees.
         assert!(std::mem::size_of::<super::LineState>() * super::MAX_LINES <= 16384);
     }

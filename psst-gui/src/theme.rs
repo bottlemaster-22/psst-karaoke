@@ -9,6 +9,7 @@ use egui::{
     style::{Selection, WidgetVisuals, Widgets},
     Color32, CornerRadius, FontFamily, FontId, Stroke, Style, Visuals,
 };
+use psst_lyrics::light::{self, Light};
 
 const fn glass(alpha: u8) -> Color32 {
     Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
@@ -86,188 +87,49 @@ impl Look {
         Self {
             accent,
             second,
-            panel: oklch(0.24, (c * 0.34).min(0.052), dim_hue(h, 0.2)),
-            deep: oklch(0.15, (c * 0.26).min(0.04), dim_hue(h, 0.0)),
+            panel: oklch(0.24, (c * 0.34).min(0.052), light::dim_hue(h, 0.2)),
+            deep: oklch(0.15, (c * 0.26).min(0.04), light::dim_hue(h, 0.0)),
         }
     }
 
-    /// The telling colours of a picture: the hue most of its vivid parts share, and the next
-    /// one that is really different.
+    /// The look of a picture.
     pub fn of(pixels: &[[u8; 3]]) -> Self {
-        const BINS: usize = 36;
-        let mut bins = [0.0f32; BINS];
-        let points: Vec<[f32; 4]> = pixels
-            .iter()
-            .map(|&[r, g, b]| {
-                let [l, c, h] = to_oklch(Color32::from_rgb(r, g, b));
-                // A dark or a washed-out patch says little about the colour of the whole.
-                let weight = (c - 0.016).max(0.0) * (l / 0.4).min(1.0);
-                [l, c, h, weight]
-            })
-            .collect();
-        for [_, _, h, w] in &points {
-            bins[(h / 360.0 * BINS as f32) as usize % BINS] += w;
-        }
-        let around = |i: usize| -> f32 {
-            [1.0, 2.0, 3.0, 2.0, 1.0]
-                .iter()
-                .enumerate()
-                .map(|(k, w)| bins[(i + BINS + k - 2) % BINS] * w)
-                .sum()
-        };
-        let total: f32 = points.iter().map(|p| p[3]).sum();
-        if points.is_empty() || total / (points.len() as f32) < 0.0032 {
+        match light::telling(pixels) {
+            Some([a, b]) => Self::with(oklch(a[0], a[1], a[2]), oklch(b[0], b[1], b[2])),
             // Black and white: bone and silver in a room with hardly any colour.
-            return Self {
+            None => Self {
                 accent: BONE,
                 second: oklch(0.76, 0.012, 250.0),
                 panel: oklch(0.235, 0.008, 275.0),
                 deep: oklch(0.145, 0.01, 275.0),
-            };
+            },
         }
-        let first = (0..BINS).max_by(|a, b| around(*a).total_cmp(&around(*b))).unwrap_or(0);
-        let apart = |i: usize| {
-            let d = (i as i32 - first as i32).unsigned_abs() as usize;
-            d.min(BINS - d)
-        };
-        let second = (0..BINS)
-            .filter(|&i| apart(i) >= 5)
-            .max_by(|a, b| around(*a).total_cmp(&around(*b)))
-            .filter(|&i| around(i) > around(first) * 0.14);
-        // The mean of a hue's own pixels, vivid ones first, brought to a readable lightness.
-        let pick = |bin: usize| {
-            let middle = (bin as f32 + 0.5) / BINS as f32 * 360.0;
-            let (mut l, mut c, mut dh, mut sum) = (0.0, 0.0, 0.0, 0.0);
-            for [pl, pc, ph, w] in &points {
-                let d = (ph - middle + 540.0).rem_euclid(360.0) - 180.0;
-                if d.abs() <= 25.0 {
-                    let w = w * pc;
-                    l += pl * w;
-                    c += pc * w;
-                    dh += d * w;
-                    sum += w;
-                }
-            }
-            let sum = sum.max(1e-6);
-            (l / sum, c / sum, middle + dh / sum)
-        };
-        let vivid = |(l, c, h): (f32, f32, f32)| {
-            oklch(l.clamp(0.7, 0.82), (c * 1.25).clamp(0.115, 0.205), h)
-        };
-        let a = pick(first);
-        let accent = vivid(a);
-        let second = match second {
-            Some(bin) => vivid(pick(bin)),
-            None => oklch(0.77, (a.1 * 0.9).clamp(0.07, 0.16), a.2 + 34.0),
-        };
-        Self::with(accent, second)
     }
+
+    /// The light it throws, for the lyrics.
+    pub fn light(&self) -> Light {
+        Light {
+            accent: unit(self.accent),
+            second: unit(self.second),
+            deep: unit(self.deep),
+        }
+    }
+}
+
+/// sRGB, 0..1.
+fn unit(c: Color32) -> [f32; 3] {
+    [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0)
 }
 
 /// Lightness, chroma and hue in degrees: distances here are what the eye sees.
 pub fn to_oklch(c: Color32) -> [f32; 3] {
-    let [l, a, b] = to_oklab([c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0));
-    let h = b.atan2(a).to_degrees().rem_euclid(360.0);
-    [l, a.hypot(b), h]
+    light::to_lch(unit(c))
 }
 
 /// The nearest colour a screen can show, giving up chroma rather than hue or lightness.
 pub fn oklch(l: f32, c: f32, h: f32) -> Color32 {
-    let [r, g, b] = shown(l, c, h).map(|v| (v * 255.0).round() as u8);
+    let [r, g, b] = light::shown(l, c, h).map(|v| (v * 255.0).round() as u8);
     Color32::from_rgb(r, g, b)
-}
-
-/// The same in sRGB, 0..1.
-pub fn shown(l: f32, c: f32, h: f32) -> [f32; 3] {
-    let (sin, cos) = h.to_radians().sin_cos();
-    let at = |c: f32| from_oklab([l, c * cos, c * sin]);
-    let fits = |rgb: [f32; 3]| rgb.iter().all(|v| (-0.002..=1.002).contains(v));
-    let mut c = c;
-    if !fits(at(c)) {
-        // Closes in on the edge: whole steps down would show as rings in a slow slope.
-        let mut low = 0.0;
-        for _ in 0..12 {
-            let middle = (low + c) * 0.5;
-            if fits(at(middle)) {
-                low = middle;
-            } else {
-                c = middle;
-            }
-        }
-        c = low;
-    }
-    at(c).map(|v| v.clamp(0.0, 1.0))
-}
-
-/// The hue a colour has when little light falls on it, `lit` 0..1. Dim orange is only brown and
-/// dim lime only olive, so its light goes the way daylight does: yellows through amber and red
-/// to plum, greens through sea to night, blues to violet.
-pub fn dim_hue(h: f32, lit: f32) -> f32 {
-    // A hue, what it is in good light, and what it is as the light goes.
-    const WARM: [[f32; 3]; 8] = [
-        [-70.0, -70.0, -78.0],
-        [-40.0, -40.0, -74.0],
-        [-10.0, -10.0, -62.0],
-        [25.0, 25.0, -40.0],
-        [50.0, 44.0, -32.0],
-        [70.0, 52.0, -28.0],
-        [92.0, 64.0, -24.0],
-        [110.0, 74.0, -20.0],
-    ];
-    const COLD: [[f32; 3]; 7] = [
-        [110.0, 134.0, 184.0],
-        [130.0, 142.0, 200.0],
-        [150.0, 154.0, 214.0],
-        [190.0, 192.0, 246.0],
-        [230.0, 232.0, 264.0],
-        [262.0, 262.0, 283.0],
-        [290.0, 290.0, 282.0],
-    ];
-    let h = (h + 70.0).rem_euclid(360.0) - 70.0;
-    let table: &[[f32; 3]] = if h < 110.0 { &WARM } else { &COLD };
-    let i = table.partition_point(|row| row[0] <= h).clamp(1, table.len() - 1);
-    let (a, b) = (table[i - 1], table[i]);
-    let t = ((h - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
-    let at = |k: usize| a[k] + (b[k] - a[k]) * t;
-    at(2) + (at(1) - at(2)) * lit.clamp(0.0, 1.0)
-}
-
-/// sRGB, 0..1, to OKLab.
-pub fn to_oklab(rgb: [f32; 3]) -> [f32; 3] {
-    let [r, g, b] = rgb.map(|v| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-    [
-        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
-        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
-        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
-    ]
-}
-
-/// OKLab to sRGB, which may fall outside 0..1.
-pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
-    let l_ = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
-    let m_ = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
-    let s_ = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
-    [
-        4.076_741_7 * l_ - 3.307_711_6 * m_ + 0.230_969_94 * s_,
-        -1.268_438 * l_ + 2.609_757_4 * m_ - 0.341_319_38 * s_,
-        -0.004_196_086 * l_ - 0.703_418_6 * m_ + 1.707_614_7 * s_,
-    ]
-    .map(|v| {
-        if v <= 0.003_130_8 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        }
-    })
 }
 
 pub fn body(size: f32) -> FontId {
@@ -310,14 +172,8 @@ pub fn install(ctx: &egui::Context) {
         "Inter-SemiBold",
         include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
     );
-    add(
-        "InterDisplay-Bold",
-        include_bytes!("../../psst-lyrics/assets/fonts/InterDisplay-Bold.ttf"),
-    );
-    add(
-        "SofiaSansExtraCondensed-Black",
-        include_bytes!("../assets/fonts/SofiaSansExtraCondensed-Black.ttf"),
-    );
+    add("InterDisplay-Bold", psst_lyrics::DISPLAY_FACE);
+    add("SofiaSansExtraCondensed-Black", psst_lyrics::POSTER_FACE);
     let fallbacks: Vec<String> = fonts
         .families
         .get(&FontFamily::Proportional)

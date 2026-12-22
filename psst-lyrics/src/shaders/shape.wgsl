@@ -1,4 +1,5 @@
-// Cover, shadows, buttons, the progress bar and the interlude dots, all as distance fields.
+// The sleeve with its shadow and its light, buttons, and the song's line, all as distance
+// fields.
 
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var cover_now: texture_2d<f32>;
@@ -8,7 +9,7 @@ struct ShapeIn {
     @location(0) rect: vec4<f32>,
     @location(1) color: vec4<f32>,
     @location(2) params: vec4<f32>,
-    // kind, corner radius, padding, unused
+    // kind, corner radius, padding, how far it is turned about its upright middle
     @location(3) kind: vec4<f32>,
 };
 
@@ -30,8 +31,15 @@ fn vs_shape(@builtin(vertex_index) vi: u32, s: ShapeIn) -> ShapeOut {
     let size = s.rect.zw + vec2<f32>(2.0 * pad);
     let p = origin + corner * size;
     var out: ShapeOut;
-    out.pos = to_clip(p);
-    out.local = p - (s.rect.xy + s.rect.zw * 0.5);
+    let middle = s.rect.xy + s.rect.zw * 0.5;
+    out.local = p - middle;
+    if (s.kind.w == 0.0) {
+        out.pos = to_clip(p);
+    } else {
+        // It stands in space, seen from in front of its middle.
+        let w = max(1.0 + out.local.x * sin(s.kind.w) / (s.rect.z * 2.3), 0.2);
+        out.pos = to_clip_far(middle + vec2<f32>(out.local.x * cos(s.kind.w), out.local.y) / w, w);
+    }
     out.uv = (p - s.rect.xy) / max(s.rect.zw, vec2<f32>(1.0));
     out.half_size = s.rect.zw * 0.5;
     out.color = s.color;
@@ -70,40 +78,48 @@ fn fill_of(d: f32) -> f32 {
     return 1.0 - smoothstep(-0.75, 0.75, d);
 }
 
+// A heart in a -1..1 box, y down.
+fn sd_heart(u: vec2<f32>) -> f32 {
+    let p = vec2<f32>(abs(u.x), 0.76 - u.y) * 0.72;
+    if (p.x + p.y > 1.0) {
+        return (length(p - vec2<f32>(0.25, 0.75)) - 0.35355339) / 0.72;
+    }
+    let a = p - vec2<f32>(0.0, 1.0);
+    let b = p - vec2<f32>(0.5 * max(p.x + p.y, 0.0));
+    return sqrt(min(dot(a, a), dot(b, b))) * sign(p.x - p.y) / 0.72;
+}
+
 @fragment
 fn fs_shape(in: ShapeOut) -> @location(0) vec4<f32> {
-    // Sampled up front: texture lookups need uniform control flow.
-    let art = mix(textureSample(cover_before, smp, in.uv), textureSample(cover_now, smp, in.uv), in.params.x);
+    // Up front: texture lookups and slopes need uniform control flow.
     let kind = i32(in.kind.x + 0.5);
+    let halo = kind == 10;
+    let blurred = select(0.0, 7.0, halo);
+    let uv = mix(vec2<f32>(0.5), in.uv, select(1.0, 0.62, halo));
+    let art = mix(textureSampleBias(cover_before, smp, uv, blurred), textureSampleBias(cover_now, smp, uv, blurred), in.params.x);
     let r = in.kind.y;
     let half = in.half_size;
+    let box = sd_round_box(in.local, half, r);
+    let px = max(fwidth(box), 0.0001);
     let white = vec4<f32>(in.color.rgb, 1.0);
     var col = vec4<f32>(0.0);
     if (kind == 0) {
         // Rounded rectangle.
-        col = white * in.color.a * fill_of(sd_round_box(in.local, half, r));
+        col = white * in.color.a * fill_of(box);
     } else if (kind == 1) {
-        // Cover art.
-        col = vec4<f32>(art.rgb, 1.0) * in.color.a * fill_of(sd_round_box(in.local, half, r));
+        // The sleeve: its picture, light gliding over it as it turns (params.y says where), and
+        // a thin bright edge.
+        let glide = in.uv.x + (in.uv.y - 0.5) * 0.35 - in.params.y;
+        let sheen = in.params.z * (0.6 * exp(-glide * glide * 26.0) + 0.4 * exp(-(glide - 0.34) * (glide - 0.34) * 160.0));
+        let rim = 0.16 * (1.0 - smoothstep(0.0, 1.5 * px, abs(box + px)));
+        let shine = clamp(sheen + rim, 0.0, 1.0);
+        col = vec4<f32>(mix(art.rgb * in.params.w, vec3<f32>(1.0), shine), 1.0)
+            * in.color.a * clamp(0.5 - box / px, 0.0, 1.0);
     } else if (kind == 2) {
         // Soft shadow.
-        let d = sd_round_box(in.local, half, r);
         let blur = max(in.params.y, 1.0);
-        let a = 1.0 - smoothstep(-blur * 0.5, blur, d);
+        let a = 1.0 - smoothstep(-blur * 0.5, blur, box);
         col = white * in.color.a * a * a;
-    } else if (kind == 3) {
-        // Interlude dot k of 3: params = start, end, k, alpha.
-        let t = g.time.y;
-        let start = in.params.x;
-        let end = in.params.y;
-        let k = in.params.z;
-        let p = clamp((t - start) / max(end - start, 0.01), 0.0, 1.0);
-        let lit = clamp(p * 3.0 - k, 0.0, 1.0);
-        let breathe = 1.0 + 0.14 * sin(t * 2.2 - k * 0.7);
-        let present = smoothstep(start, start + 0.45, t) * (1.0 - smoothstep(end - 0.45, end - 0.05, t));
-        let radius = half.x * breathe * mix(0.35, 1.0, present);
-        let a = fill_of(length(in.local) - radius) * mix(0.3, 1.0, lit) * present * in.params.w;
-        col = white * a;
     } else if (kind >= 4 && kind <= 7) {
         // Transport icons in a -1..1 box.
         let u = in.local / half.y;
@@ -128,7 +144,7 @@ fn fs_shape(in: ShapeOut) -> @location(0) vec4<f32> {
         col = white * in.color.a * fill_of(d * half.y);
     } else if (kind == 8) {
         // Progress bar: params = duration, played alpha, rest alpha, knob radius.
-        let bar = fill_of(sd_round_box(in.local, half, r));
+        let bar = fill_of(box);
         let f = clamp(g.time.y / max(in.params.x, 0.001), 0.0, 1.0);
         let x = in.local.x + half.x;
         let played = 1.0 - smoothstep(-0.75, 0.75, x - f * half.x * 2.0);
@@ -140,6 +156,20 @@ fn fs_shape(in: ShapeOut) -> @location(0) vec4<f32> {
     } else if (kind == 9) {
         // Filled circle.
         col = white * in.color.a * fill_of(length(in.local) - half.x);
+    } else if (kind == 10) {
+        // The light the sleeve throws around itself: its own colours, far out of focus. White
+        // paper throws less than ink does.
+        let grey = dot(art.rgb, vec3<f32>(0.3, 0.59, 0.11));
+        let lit = clamp(mix(vec3<f32>(grey * 0.55), art.rgb, 1.35), vec3<f32>(0.0), vec3<f32>(1.0));
+        let reach = clamp(box / in.params.y, 0.0, 1.0);
+        let a = (1.0 - reach) * (1.0 - reach) * (1.0 - reach);
+        col = vec4<f32>(lit, 0.6) * in.color.a * a;
+    } else if (kind == 11) {
+        // A heart: params.x fills it.
+        let u = in.local / half.y;
+        let d = sd_heart(u) * half.y;
+        let line = fill_of(abs(d + 0.9 * in.params.y) - 0.9 * in.params.y);
+        col = white * in.color.a * max(line, fill_of(d) * in.params.x);
     }
     return output(col);
 }

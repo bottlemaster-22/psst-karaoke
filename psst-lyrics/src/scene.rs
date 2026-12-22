@@ -1,18 +1,26 @@
-//! What is on screen and how it moves. The scene owns the springs and the layout; each frame it
-//! fills a few hundred bytes of line states and a handful of shapes for the renderer. Glyph
-//! instances are rebuilt only when text or layout changes, never per frame.
+//! What is on screen and how it moves: at the left the sleeve of what plays, standing in the
+//! light it throws into the room, with the song's title and its line from end to end; at the
+//! right the words, on a wall that curves away above and below the line being sung.
+//!
+//! The scene owns the springs and the layout; each frame it fills a few hundred bytes of line
+//! states and some shapes for the renderer. Glyph instances are rebuilt only when text or
+//! layout changes, never per frame.
+
+use std::{f32::consts::PI, sync::Arc};
 
 use cosmic_text::Weight;
 
 use crate::{
     gpu::{
-        shape, Globals, GlyphInstance, LineState, ShapeInstance, FLAG_COLOR, FLAG_STATIC,
-        MAX_LINES, UI_SLOTS,
+        shape, Globals, GlyphInstance, LineState, ShapeInstance, FLAG_BACKING, FLAG_COLOR,
+        FLAG_STATIC, MAX_LINES, UI_SLOTS,
     },
     ipc::{LyricsPayload, LyricsStatus, TrackInfo},
+    kinetic::music::{Music, Source},
+    light::{lerp, smooth, Light, NIGHT},
     model::{Focus, Line, Song},
     spring::Spring,
-    text::{TextBlock, TextEngine, TextStyle},
+    text::{TextBlock, TextEngine, TextStyle, POSTER},
 };
 
 const SLOT_TITLE: usize = 0;
@@ -30,6 +38,22 @@ const DIRTY_MESSAGE: u8 = 4;
 const DIRTY_TOAST: u8 = 8;
 const DIRTY_HELP: u8 = 16;
 const DIRTY_LABELS: u8 = 31;
+
+/// The app's own white, and the ink on it.
+const PAPER: [f32; 3] = [0.973, 0.961, 0.941];
+const INK: [f32; 3] = [0.043, 0.039, 0.047];
+/// How large the lines around the one being sung are, next to it.
+const REST: f32 = 0.66;
+/// How large a backing voice is set, next to the lead.
+const BACKING: f32 = 0.6;
+/// Line height of titles, in heights of their letters' size, and how far down in it capitals
+/// start.
+const TITLE_LEADING: f32 = 0.9;
+const TITLE_TOP: f32 = 0.095;
+
+/// How the wall of words is turned for one line after another, radians: the camera never comes
+/// back to the same side twice in a row.
+const TURNS: [f32; 7] = [-0.10, 0.07, -0.045, 0.11, -0.12, 0.035, 0.09];
 
 /// How long the "loading" message waits before showing: lyrics usually beat it.
 const LOADING_DELAY: f64 = 0.7;
@@ -88,6 +112,7 @@ pub enum Button {
     Previous,
     PlayPause,
     Next,
+    Like,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,6 +133,8 @@ pub enum Action {
     PlayPause,
     Next,
     Previous,
+    /// Saves the song to the listener's library, or takes it out.
+    Like,
 }
 
 /// How often the window needs new frames.
@@ -125,12 +152,16 @@ pub enum Need {
 pub struct Layout {
     /// Wide windows: cover and controls on the left, lyrics on the right.
     pub cinema: bool,
+    /// The window's height, and pixels to a point.
+    height: f32,
+    scale: f32,
     pub column_x: f32,
     pub column_w: f32,
-    /// Where the current line sits.
+    /// Where the top of the current line sits.
     pub anchor: f32,
     /// Top of the lyrics area.
     pub top: f32,
+    /// The size of the line being sung.
     pub font: f32,
     pub line_height: f32,
     pub gap: f32,
@@ -140,6 +171,7 @@ pub struct Layout {
     pub max_blur: f32,
     pub cover: Rect,
     pub cover_radius: f32,
+    /// Where the title goes, and the largest size and the room it may take.
     pub title: Rect,
     pub title_size: f32,
     pub artist_y: f32,
@@ -148,10 +180,15 @@ pub struct Layout {
     pub times_y: f32,
     pub time_size: f32,
     pub buttons: [Rect; 3],
+    pub heart: Rect,
     pub dot: f32,
+    /// How far right the sleeve and its controls go to stand in the middle of the window, when
+    /// there are no words to stand beside.
+    pub alone: f32,
 }
 
 impl Layout {
+    #[cfg(test)]
     pub fn compute(width: f32, height: f32, s: f32) -> Layout {
         Self::compute_scaled(width, height, s, 1.0)
     }
@@ -161,54 +198,43 @@ impl Layout {
         let (w, h) = (width.max(1.0), height.max(1.0));
         let mut l = Layout {
             cinema: w >= h * 1.2 && w >= 760.0 * s,
-            time_size: (12.5 * s).round(),
+            height: h,
+            scale: s,
+            time_size: (12.0 * s).round(),
             ..Layout::default()
         };
         if l.cinema {
-            let pad = 40.0 * s;
-            let panel = (w * 0.4).clamp(320.0 * s, 640.0 * s);
-            let cover = (panel - 2.0 * pad).min(h * 0.48).max(120.0 * s).round();
-            l.title_size = (cover * 0.068).clamp(17.0 * s, 30.0 * s).round();
-            l.artist_size = (l.title_size * 0.78).round();
-            let block = cover
-                + 22.0 * s
-                + l.title_size * 1.25
-                + l.artist_size * 1.35
-                + 20.0 * s
-                + 4.0 * s
-                + 24.0 * s
-                + 56.0 * s;
-            let top = ((h - block) * 0.45).max(24.0 * s).round();
-            let cx = (panel * 0.5 + 12.0 * s).round();
-            l.cover = Rect::new(cx - cover * 0.5, top, cover, cover);
-            l.cover_radius = 14.0 * s;
-            l.title = Rect::new(
-                l.cover.x,
-                (l.cover.y + cover + 22.0 * s).round(),
-                cover,
-                l.title_size,
-            );
-            l.artist_y = (l.title.y + l.title_size * 1.25).round();
-            l.bar = Rect::new(
-                l.cover.x,
-                (l.artist_y + l.artist_size * 1.35 + 20.0 * s).round(),
-                cover,
-                (4.0 * s).round(),
-            );
-            l.times_y = (l.bar.y + l.bar.h + 8.0 * s).round();
-            let row = l.times_y + l.time_size + 36.0 * s;
-            let play = 46.0 * s;
-            let side = 28.0 * s;
+            let panel = (w * 0.41).clamp(320.0 * s, 760.0 * s);
+            // The tallest it gets: under two lines of title, clear of the title bar.
+            let cover = (panel - 92.0 * s)
+                .min((h - 252.0 * s) / 1.33)
+                .min(h * 0.52)
+                .max(120.0 * s)
+                .round();
+            let x = ((panel - cover) * 0.5 + 10.0 * s).round();
+            l.cover = Rect::new(x, 0.0, cover, cover);
+            l.cover_radius = 10.0 * s;
+            l.title_size = (cover * 0.185).min(92.0 * s).round();
+            l.title = Rect::new(x, 0.0, cover, l.title_size * TITLE_LEADING * 2.0);
+            l.artist_size = (cover * 0.042).clamp(14.0 * s, 20.0 * s).round();
+            l.bar = Rect::new(x, 0.0, cover, (30.0 * s).round());
+            let middle = x + cover * 0.5;
+            let (play, side) = (54.0 * s, 24.0 * s);
+            let reach = 74.0 * s;
             l.buttons = [
-                Rect::new(cx - 78.0 * s - side * 0.5, row - side * 0.5, side, side),
-                Rect::new(cx - play * 0.5, row - play * 0.5, play, play),
-                Rect::new(cx + 78.0 * s - side * 0.5, row - side * 0.5, side, side),
+                Rect::new(middle - reach - side * 0.5, 0.0, side, side),
+                Rect::new(middle - play * 0.5, 0.0, play, play),
+                Rect::new(middle + reach - side * 0.5, 0.0, side, side),
             ];
-            l.column_x = (panel + 28.0 * s).round();
+            let heart = 22.0 * s;
+            l.heart = Rect::new(x + cover - heart, 0.0, heart, heart);
+            l.alone = (w * 0.5 - middle).round();
+            l.column_x = (panel + 26.0 * s).round();
             l.column_w = (w - l.column_x - 56.0 * s).max(120.0 * s);
-            l.anchor = (h * 0.36).round();
+            l.anchor = (h * 0.37).round();
             l.top = 0.0;
-            l.fade = [h * 0.03, h * 0.2, h * 0.8, h * 0.985];
+            l.fade = [h * 0.03, h * 0.19, h * 0.7, h * 0.95];
+            l.stand(l.title.h);
         } else {
             let pad = 20.0 * s;
             let thumb = (46.0 * s).round();
@@ -256,13 +282,76 @@ impl Layout {
         }
         // Whole steps of 2 px, so resizing a window rarely changes the size of the text.
         let font =
-            (l.column_w * 0.062).min(h * 0.07).clamp(20.0 * s, 62.0 * s) * text.clamp(0.6, 1.6);
+            (l.column_w * 0.092).min(h * 0.096).clamp(24.0 * s, 104.0 * s) * text.clamp(0.6, 1.6);
         l.font = (font * 0.5).round() * 2.0;
-        l.line_height = (l.font * 1.16).round();
-        l.gap = (l.font * 0.55).round();
-        l.dot = (l.font * 0.3).round();
-        l.max_blur = 0.7 * crate::text::tile_pad(l.font) as f32;
+        l.line_height = (l.font * 1.1).round();
+        l.gap = (l.font * 0.36).round();
+        l.dot = (l.font * 0.62).round();
+        l.max_blur = 0.6 * crate::text::tile_pad(l.font) as f32;
         l
+    }
+
+    /// Stands the sleeve and all that goes under it in the middle of the window's height, for a
+    /// title `title` pixels tall.
+    fn stand(&mut self, title: f32) {
+        if !self.cinema {
+            return;
+        }
+        let s = self.scale;
+        let cover = self.cover.h;
+        let (above, artist, line, times, play) = (
+            32.0 * s,
+            self.artist_size * 1.3,
+            self.bar.h,
+            self.time_size * 1.3,
+            self.buttons[1].h,
+        );
+        let tall = cover + above + title + 13.0 * s + artist + 18.0 * s + line + 6.0 * s + times + 8.0 * s + play;
+        let mut y = ((self.height - tall) * 0.5).max(50.0 * s).round();
+        self.cover.y = y;
+        y += cover + above;
+        self.title.y = y.round();
+        self.title.h = title;
+        y += title + 13.0 * s;
+        self.artist_y = y.round();
+        self.heart.y = (y + artist * 0.5 - self.heart.h * 0.5).round();
+        y += artist + 18.0 * s;
+        self.bar.y = y.round();
+        y += line + 6.0 * s;
+        self.times_y = y.round();
+        y += times + 8.0 * s + play * 0.5;
+        for b in &mut self.buttons {
+            b.y = y - b.h * 0.5;
+        }
+    }
+}
+
+/// The wall the words stand on. The shader works out the same; this is for the pointer.
+#[derive(Debug, Clone, Copy)]
+struct Wall {
+    /// Its upright middle, and the height at which it faces the eye.
+    x: f32,
+    y: f32,
+    turn: f32,
+    /// How far off it curves about.
+    far: f32,
+    eye: [f32; 2],
+    /// One over how far the eye is from it.
+    near: f32,
+}
+
+impl Wall {
+    /// Where a point of the wall, given as if it were flat on the glass, is seen.
+    fn seen(&self, x: f32, y: f32) -> [f32; 2] {
+        let roll = ((y - self.y) / self.far).clamp(-1.35, 1.35);
+        let x = x - self.x;
+        let z = self.far * (1.0 - roll.cos()) + x * self.turn.sin();
+        let w = (1.0 + z * self.near).max(0.2);
+        let on = [self.x + x * self.turn.cos(), self.y + self.far * roll.sin()];
+        [
+            self.eye[0] + (on[0] - self.eye[0]) / w,
+            self.eye[1] + (on[1] - self.eye[1]) / w,
+        ]
     }
 }
 
@@ -284,7 +373,10 @@ enum LyricsState {
 }
 
 struct LineView {
+    /// How tall it is when it is sung; the others are [`REST`] of that.
     height: f32,
+    /// When each word starts and where its middle is, from the line's corner.
+    spots: Vec<(f32, [f32; 2])>,
     y: Spring,
     opacity: Spring,
     blur: Spring,
@@ -299,10 +391,11 @@ impl LineView {
     fn new(height: f32) -> Self {
         Self {
             height,
-            y: Spring::new(0.0, 1.25, 0.82),
+            spots: Vec::new(),
+            y: Spring::new(0.0, 1.35, 0.74),
             opacity: Spring::new(0.0, 2.2, 1.0),
             blur: Spring::new(0.0, 2.2, 1.0),
-            scale: Spring::new(0.965, 2.2, 1.0),
+            scale: Spring::new(REST, 1.9, 0.72),
             active: Spring::new(0.0, 2.6, 1.0),
             release_at: 0.0,
             entering: false,
@@ -343,7 +436,7 @@ pub struct Scene {
 
     pointer: Option<(f32, f32)>,
     hover: Target,
-    hover_glow: [Spring; 4],
+    hover_glow: [Spring; 5],
     controls: Spring,
     /// The mouse moved lately, so the controls should show.
     controls_wanted: bool,
@@ -356,13 +449,42 @@ pub struct Scene {
     label_glyphs: Vec<GlyphInstance>,
     message_shown: bool,
 
+    /// How far the new cover's light has come in.
     art_mix: Spring,
-    accent: [f32; 3],
-    accent_before: [f32; 3],
-    luma: f32,
-    luma_before: f32,
+    light: Light,
+    light_before: Light,
+    /// The light is the app's to say, not the cover's.
+    given_light: bool,
+    /// The sleeve turning over to the next song's: 0 shows the one before, 1 the one now.
+    flip: Spring,
+    /// A cover has been shown.
+    art_shown: bool,
+    /// How far the sleeve and its controls are from their place beside the words.
+    shift: Spring,
+    /// How far everything has come in since the view was opened.
+    arrive: Spring,
+    /// The title and the artist sliding in, px still to go.
+    rise: Spring,
+    /// How the wall of words is turned.
+    turn: Spring,
+    /// The lamp that follows the voice: where it is and how strong.
+    voice: [Spring; 3],
+    /// The song from end to end, 0..1, before and now, and how far it has changed over.
+    contour: Arc<Vec<f32>>,
+    contour_before: Arc<Vec<f32>>,
+    contour_mix: Spring,
+    /// The beat as it was heard, and how much later than the words' time it runs, seconds.
+    music: Option<Arc<Music>>,
+    music_shift: f32,
+    /// How hard the beat hits right now, and how loud the song is about now.
+    beat: f32,
+    loud: Spring,
+    liked: Option<bool>,
+    like_pop: Spring,
 
     playing: bool,
+    /// Seconds into the song at the last frame.
+    now: f64,
     wall: f64,
     backdrop_time: f64,
     shown_seconds: (i64, i64),
@@ -388,7 +510,7 @@ impl Scene {
     pub fn new(width: f32, height: f32, scale: f32) -> Self {
         let fade = |v: f32| Spring::new(v, 2.4, 1.0);
         Self {
-            layout: Layout::compute(width, height, scale),
+            layout: Layout::compute_scaled(width, height, scale, 1.0),
             text_scale: 1.0,
             center: false,
             width,
@@ -411,7 +533,7 @@ impl Scene {
             scroll_range: (0.0, 0.0),
             pointer: None,
             hover: Target::None,
-            hover_glow: [fade(0.0), fade(0.0), fade(0.0), fade(0.0)],
+            hover_glow: std::array::from_fn(|_| fade(0.0)),
             controls: Spring::new(1.0, 1.8, 1.0),
             controls_wanted: true,
             toast: None,
@@ -422,12 +544,32 @@ impl Scene {
             label_slots: std::array::from_fn(|_| Vec::new()),
             label_glyphs: Vec::new(),
             message_shown: false,
-            art_mix: Spring::new(1.0, 0.9, 1.0),
-            accent: [1.0; 3],
-            accent_before: [1.0; 3],
-            luma: 0.3,
-            luma_before: 0.3,
+            art_mix: Spring::new(1.0, 0.7, 1.0),
+            light: Light::of(&[]),
+            light_before: Light::of(&[]),
+            given_light: false,
+            flip: Spring::new(1.0, 0.8, 0.62),
+            art_shown: false,
+            shift: Spring::new(0.0, 0.8, 0.86),
+            arrive: Spring::new(1.0, 1.0, 0.8),
+            rise: Spring::new(0.0, 1.5, 0.8),
+            turn: Spring::new(0.0, 0.42, 1.0),
+            voice: [
+                Spring::new(width * 0.7, 1.1, 1.0),
+                Spring::new(height * 0.4, 1.1, 1.0),
+                Spring::new(0.0, 1.2, 1.0),
+            ],
+            contour: Arc::default(),
+            contour_before: Arc::default(),
+            contour_mix: Spring::new(1.0, 1.1, 0.7),
+            music: None,
+            music_shift: 0.0,
+            beat: 0.0,
+            loud: Spring::new(0.5, 0.6, 1.0),
+            liked: None,
+            like_pop: Spring::new(0.0, 2.6, 0.45),
             playing: false,
+            now: 0.0,
             wall: 0.0,
             backdrop_time: 0.0,
             shown_seconds: (-1, -1),
@@ -501,7 +643,16 @@ impl Scene {
         } else {
             LyricsState::Nothing
         };
+        // The first song is simply there; the next ones slide in.
+        if self.track.is_some() && track.is_some() {
+            self.rise.snap(26.0 * self.scale);
+            self.rise.target = 0.0;
+            self.label_alpha[SLOT_TITLE].snap(0.0);
+            self.label_alpha[SLOT_ARTIST].snap(0.0);
+        }
         self.track = track;
+        self.liked = None;
+        self.set_music(None, 0.0);
         self.song = Song::default();
         self.focus = Focus::None;
         self.anchor = Anchor::Line(0);
@@ -520,6 +671,10 @@ impl Scene {
 
     pub fn duration(&self) -> f64 {
         self.duration
+    }
+
+    pub fn song(&self) -> &Song {
+        &self.song
     }
 
     pub fn set_lyrics(&mut self, payload: &LyricsPayload) {
@@ -546,28 +701,81 @@ impl Scene {
         self.animating = true;
     }
 
-    /// Colours of new cover art; the renderer crossfades to it.
-    pub fn set_art(&mut self, accent: [f32; 3], luma: f32) {
-        self.accent_before = self.mixed_accent();
-        self.luma_before = self.mixed_luma();
-        self.accent = accent;
-        self.luma = luma;
+    /// A new cover: the sleeve turns over to it, and its light comes in.
+    pub fn set_art(&mut self, light: Light) {
+        if self.art_shown {
+            self.flip.snap(0.0);
+            self.flip.target = 1.0;
+        }
+        self.art_shown = true;
+        if !self.given_light {
+            self.change_light(light);
+        }
+        self.animating = true;
+    }
+
+    /// The light the app has worked out for what plays, in place of the cover's own.
+    pub fn set_light(&mut self, light: Light) {
+        if !self.given_light || self.light != light {
+            let first = !self.given_light;
+            self.given_light = true;
+            self.change_light(light);
+            if first {
+                // The room has this light already.
+                self.art_mix.snap(1.0);
+            }
+        }
+    }
+
+    fn change_light(&mut self, light: Light) {
+        self.light_before = self.mixed_light();
+        self.light = light;
         self.art_mix.snap(0.0);
         self.art_mix.target = 1.0;
         self.animating = true;
         self.backdrop_moved = true;
     }
 
-    fn mixed_accent(&self) -> [f32; 3] {
-        let t = self.art_mix.value.clamp(0.0, 1.0);
-        std::array::from_fn(|i| {
-            self.accent_before[i] + (self.accent[i] - self.accent_before[i]) * t
-        })
+    fn mixed_light(&self) -> Light {
+        self.light_before
+            .mix(&self.light, self.art_mix.value.clamp(0.0, 1.0))
     }
 
-    fn mixed_luma(&self) -> f32 {
-        let t = self.art_mix.value.clamp(0.0, 1.0);
-        self.luma_before + (self.luma - self.luma_before) * t
+    /// The song's shape from end to end, 0..1 each: how loud it is, or how much is sung. Empty
+    /// while nothing is known.
+    pub fn set_contour(&mut self, contour: &Arc<Vec<f32>>) {
+        if Arc::ptr_eq(contour, &self.contour) || contour == &self.contour {
+            return;
+        }
+        self.contour_before = std::mem::replace(&mut self.contour, contour.clone());
+        self.contour_mix.snap(0.0);
+        self.contour_mix.target = 1.0;
+        self.animating = true;
+    }
+
+    /// The beat of the song as it was heard, running `shift` seconds later than its words.
+    pub fn set_music(&mut self, music: Option<Arc<Music>>, shift: f32) {
+        self.music = music;
+        self.music_shift = shift;
+    }
+
+    /// Whether the song is in the listener's library; `None` hides the heart.
+    pub fn set_liked(&mut self, liked: Option<bool>) {
+        if self.liked != liked {
+            if self.liked == Some(false) && liked == Some(true) {
+                self.like_pop.velocity = 9.0;
+            }
+            self.liked = liked;
+            self.animating = true;
+        }
+    }
+
+    /// The view was opened: everything comes in.
+    pub fn enter(&mut self) {
+        self.arrive.snap(0.0);
+        self.arrive.target = 1.0;
+        self.entrance = true;
+        self.animating = true;
     }
 
     pub fn set_playing(&mut self, playing: bool) {
@@ -661,6 +869,7 @@ impl Scene {
             Target::Button(Button::Previous) => Some(Action::Previous),
             Target::Button(Button::PlayPause) => Some(Action::PlayPause),
             Target::Button(Button::Next) => Some(Action::Next),
+            Target::Button(Button::Like) => Some(Action::Like),
             Target::Bar(fraction) => Some(Action::Seek(fraction as f64 * self.duration)),
             Target::Line(index) => {
                 self.end_free_scroll();
@@ -697,6 +906,7 @@ impl Scene {
         let l = &self.layout;
         let s = self.scale;
         if self.track.is_some() {
+            let x = x - self.panel_x();
             if self.controls.value > 0.3 {
                 let buttons = [Button::Previous, Button::PlayPause, Button::Next];
                 for (rect, button) in l.buttons.iter().zip(buttons) {
@@ -705,16 +915,22 @@ impl Scene {
                     }
                 }
             }
+            if l.cinema && self.liked.is_some() && l.heart.contains(x, y, 7.0 * s) {
+                return Target::Button(Button::Like);
+            }
             if self.duration > 0.0 && l.bar.contains(x, y, 9.0 * s) {
                 return Target::Bar(((x - l.bar.x) / l.bar.w).clamp(0.0, 1.0));
             }
         }
-        let in_column = x >= l.column_x - 12.0 * s && x <= l.column_x + l.column_w + 12.0 * s;
-        if self.song.synced && in_column && y >= l.fade[0] && y <= l.fade[3] {
+        if self.song.synced && y >= l.fade[0] && y <= l.fade[3] {
+            let wall = self.wall_now();
+            let (side, gap) = (12.0 * s, l.gap * 0.5);
             for (index, view) in self.lines.iter().enumerate() {
-                let middle = view.y.value + view.height * 0.5;
-                let half = view.height * view.scale.value * 0.5 + l.gap * 0.5;
-                if (y - middle).abs() < half && view.opacity.value > 0.05 {
+                let top = view.y.value;
+                let foot = top + view.height * view.scale.value;
+                let from = wall.seen(l.column_x - side, top - gap);
+                let to = wall.seen(l.column_x + l.column_w + side, foot + gap);
+                if view.opacity.value > 0.05 && x >= from[0] && x <= to[0] && y >= from[1] && y < to[1] {
                     return Target::Line(index);
                 }
             }
@@ -722,16 +938,64 @@ impl Scene {
         Target::None
     }
 
+    /// How far right of its place the sleeve's side of the window is.
+    fn panel_x(&self) -> f32 {
+        // The narrow window's header stands still.
+        let from = if self.layout.cinema { 90.0 * self.scale } else { 0.0 };
+        self.shift.value - (1.0 - self.arrive.value) * from
+    }
+
+    /// The wall of words as it stands now.
+    fn wall_now(&self) -> Wall {
+        let l = &self.layout;
+        let h = self.height.max(1.0);
+        let y = if self.song.synced {
+            l.anchor + l.line_height * 0.5
+        } else {
+            h * 0.5
+        };
+        let (x, turn, far, eye) = if l.cinema {
+            (l.column_x + l.column_w * 0.42, self.turn.value, h * 0.92, h * 1.2)
+        } else {
+            (l.column_x + l.column_w * 0.5, self.turn.value * 0.4, h, h * 1.6)
+        };
+        Wall {
+            x,
+            y,
+            turn,
+            far,
+            eye: [x, y],
+            near: 1.0 / eye,
+        }
+    }
+
+    /// Where the voice is on the glass: the middle of the word being sung.
+    fn voice_at(&self, t: f64) -> Option<[f32; 2]> {
+        let Focus::Line(index) = self.focus else {
+            return None;
+        };
+        let line = &self.song.lines[index];
+        let view = self.lines.get(index)?;
+        if t > line.end + 0.5 {
+            return None;
+        }
+        let next = view.spots.partition_point(|(start, _)| *start <= t as f32);
+        let (_, at) = view.spots.get(next.saturating_sub(1))?;
+        Some(self.wall_now().seen(self.layout.column_x + at[0], view.y.value + at[1]))
+    }
+
     // Frames.
 
     /// Advances the scene to `song_t` (seconds into the track) at `wall` (seconds since start).
     pub fn update(&mut self, text: &mut TextEngine, wall: f64, song_t: f64, dt: f32) {
         self.wall = wall;
+        self.now = song_t;
         let dt = dt.clamp(0.0, 0.1);
         self.backdrop_moved = self.playing;
         if self.playing {
             self.backdrop_time += dt as f64;
         }
+        self.listen(song_t, dt);
 
         if let Some((_, until)) = &self.toast {
             if wall > *until {
@@ -774,6 +1038,24 @@ impl Scene {
         self.build_shapes();
     }
 
+    /// Takes in the beat and the loudness of the moment, as they were heard: a beat that is only
+    /// guessed moves nothing.
+    fn listen(&mut self, song_t: f64, dt: f32) {
+        let t = song_t as f32 + self.music_shift;
+        let heard = self
+            .music
+            .as_ref()
+            .filter(|m| self.playing && m.source == Source::Audio);
+        let (hit, loud) = heard.map_or((0.0, 0.5), |m| (m.pulse(t), m.energy_at(t)));
+        // Up at once, down softly, also when the song stops on a beat.
+        self.beat = hit.max(self.beat * (-dt * 10.0).exp());
+        if self.beat < 0.004 {
+            self.beat = 0.0;
+        }
+        self.loud.target = loud;
+        self.loud.step(dt);
+    }
+
     /// How fast frames must come at `song_t`.
     pub fn need(&self, song_t: f64) -> Need {
         if self.animating {
@@ -810,27 +1092,63 @@ impl Scene {
 
     pub fn globals(&self, song_t: f64) -> Globals {
         let l = &self.layout;
-        let luma = self.mixed_luma();
-        let accent = self.mixed_accent();
+        let (w, h) = (self.width.max(1.0), self.height.max(1.0));
+        let light = self.mixed_light();
+        let [chroma, hue] = light.night();
+        let on_plane = |[c, h]: [f32; 2]| {
+            let (sin, cos) = h.to_radians().sin_cos();
+            [c * cos, c * sin]
+        };
+        // The lamps wander, and swell with the song.
+        let t = (self.backdrop_time % 20_000.0) as f32;
+        let loud = 0.9 + 0.2 * self.loud.value;
+        let mut lamps = [[0.0; 4]; 12];
+        for (i, lamp) in light.lamps().iter().enumerate() {
+            let k = i as f32 * 1.9;
+            let above = lamp.at[1] < 0.5;
+            let half = on_plane(lamp.color(0.5, chroma));
+            let full = on_plane(lamp.color(1.0, chroma));
+            let strength = lamp.strength * loud * (0.95 + 0.05 * (t * 0.37 + k).sin())
+                + self.beat * if above { 0.13 } else { 0.05 };
+            lamps[i * 3] = [
+                lamp.at[0] + 0.085 * (t * 0.13 + k).sin(),
+                lamp.at[1] + 0.06 * (t * 0.10 + k * 1.4).cos(),
+                1.0 / lamp.wide[0],
+                1.0 / lamp.wide[1],
+            ];
+            lamps[i * 3 + 1] = [strength, lamp.light, half[0], half[1]];
+            lamps[i * 3 + 2] = [full[0], full[1], if above { 0.16 } else { 0.0 }, 0.0];
+        }
+        let night = on_plane([chroma, hue]);
+        let wall = self.wall_now();
+        let [vx, vy, voice] = &self.voice;
+        let [r, g, b] = light.accent;
         Globals {
-            screen: [
-                self.width,
-                self.height,
-                1.0 / self.width.max(1.0),
-                1.0 / self.height.max(1.0),
-            ],
-            time: [
-                (self.backdrop_time % 20_000.0) as f32,
-                song_t as f32,
-                self.art_mix.value.clamp(0.0, 1.0),
-                self.scale,
-            ],
-            fill: [1.0, 1.0, 1.0, 0.42],
-            glow: [accent[0], accent[1], accent[2], 0.9],
-            bg: [(0.24 + luma * 0.42).clamp(0.22, 0.62), 1.3, 0.38, 1.0],
-            fade: l.fade,
-            text: [l.font * 0.045, l.font * 0.32, 0.0, 0.0],
-            misc: [0.0; 4],
+            screen: [w, h, 1.0 / w, 1.0 / h],
+            time: [t, song_t as f32, 0.0, self.scale],
+            fill: [1.0, 1.0, 1.0, 0.4],
+            glow: [r, g, b, 0.9],
+            bg: [0.14, 0.0, 0.0, 0.0],
+            fade: {
+                // The words give way to the tabs above them while those show.
+                let down = self.controls.value.clamp(0.0, 1.0) * 0.055 * l.height;
+                [l.fade[0] + down, l.fade[1] + down * 0.6, l.fade[2], l.fade[3]]
+            },
+            text: [l.font * 0.075, l.font * 0.3, 0.0, l.font * 0.01],
+            wall: [wall.x, wall.y, wall.turn, wall.far],
+            eye: [wall.eye[0], wall.eye[1], wall.near, self.pivot_x()],
+            night: [NIGHT[0], NIGHT[1], night[0], night[1]],
+            voice: [vx.value / w, vy.value / h, voice.value * loud, 1.0 / 0.34],
+            lamps,
+        }
+    }
+
+    /// Where in the column lines grow from, x.
+    fn pivot_x(&self) -> f32 {
+        if self.center {
+            self.layout.column_w * 0.5
+        } else {
+            0.0
         }
     }
 
@@ -882,11 +1200,6 @@ impl Scene {
 
     fn layout_lyrics(&mut self, text: &mut TextEngine) {
         let l = self.layout.clone();
-        let style = TextStyle {
-            size: l.font,
-            line_height: l.line_height,
-            weight: Weight::BOLD,
-        };
         self.lyric_glyphs.clear();
         let karaoke = self.song.synced;
         let count = self.song.lines.len().min(MAX_LINES - UI_SLOTS);
@@ -894,33 +1207,53 @@ impl Scene {
         if !keep {
             self.lines.clear();
         }
-        text.align_center = self.center;
         for index in 0..count {
             let line = &self.song.lines[index];
-            let block = text.layout(&line.text, style, Some(l.column_w));
-            push_line_glyphs(
-                &mut self.lyric_glyphs,
-                &block,
-                line,
-                (UI_SLOTS + index) as u32,
-                karaoke,
-            );
-            let height = block.height.max(l.line_height);
-            if keep {
-                self.lines[index].height = height;
-            } else {
+            let slot = (UI_SLOTS + index) as u32;
+            let (lead, behind) = voices(&line.text);
+            let small = if lead.text.is_empty() { 0.82 } else { BACKING };
+            let mut height = 0.0;
+            let mut spots = Vec::with_capacity(line.words.len());
+            for (voice, size, weight, flags) in [
+                (lead, 1.0, Weight::BOLD, 0),
+                (behind, small, Weight::SEMIBOLD, FLAG_BACKING),
+            ] {
+                if voice.text.is_empty() {
+                    continue;
+                }
+                let style = TextStyle {
+                    size: (l.font * size * 0.5).round() * 2.0,
+                    line_height: (l.line_height * size).round(),
+                    weight,
+                };
+                let block = text.layout_verse(&voice.text, style, l.column_w, self.center);
+                push_line_glyphs(
+                    &mut self.lyric_glyphs,
+                    &mut spots,
+                    &block,
+                    (line, &voice),
+                    slot,
+                    height,
+                    if karaoke { flags } else { flags | FLAG_STATIC },
+                );
+                height += block.height.max(style.line_height);
+            }
+            spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let height = height.max(l.line_height * BACKING);
+            if !keep {
                 self.lines.push(LineView::new(height));
             }
+            self.lines[index].height = height;
+            self.lines[index].spots = spots;
         }
-        text.align_center = false;
         if !keep || self.interludes.len() != self.song.interludes.len() {
             self.interludes = self
                 .song
                 .interludes
                 .iter()
                 .map(|_| InterludeView {
-                    y: Spring::new(0.0, 1.25, 0.82),
-                    open: Spring::new(0.0, 1.6, 1.0),
+                    y: Spring::new(0.0, 1.35, 0.74),
+                    open: Spring::new(0.0, 1.6, 0.8),
                     release_at: 0.0,
                 })
                 .collect();
@@ -931,10 +1264,11 @@ impl Scene {
     }
 
     fn layout_labels(&mut self, text: &mut TextEngine, mask: u8) {
+        // The title says how tall the sleeve's side is, and so where the rest of it goes.
         if mask & DIRTY_TRACK != 0 {
             self.layout_track(text);
         }
-        if mask & DIRTY_TIMES != 0 {
+        if mask & (DIRTY_TRACK | DIRTY_TIMES) != 0 {
             self.layout_times(text);
         }
         if mask & DIRTY_MESSAGE != 0 {
@@ -954,28 +1288,45 @@ impl Scene {
     }
 
     fn layout_track(&mut self, text: &mut TextEngine) {
-        let l = self.layout.clone();
         let Some(track) = self.track.clone() else {
             self.show(SLOT_TITLE, 0.0);
             self.show(SLOT_ARTIST, 0.0);
             return;
         };
-        let title = TextStyle {
-            size: l.title_size,
-            line_height: (l.title_size * 1.25).round(),
-            weight: Weight::BOLD,
-        };
-        let block = fit_line(text, &track.title, title, l.title.w);
-        self.place_label(SLOT_TITLE, &block, l.title.x, l.title.y);
+        let l = self.layout.clone();
+        let mut room = l.title.w;
+        if l.cinema {
+            let (title, size) = fit_title(text, &track.title, l.title.w, l.title_size);
+            let style = TextStyle {
+                size,
+                line_height: (size * TITLE_LEADING).round(),
+                weight: Weight::BLACK,
+            };
+            let block = text.layout_in(&title, POSTER, style, None);
+            // From the top of its capitals to the foot of its last line.
+            let ink = block.height - size * (TITLE_TOP + 0.15);
+            self.layout.stand(ink.round());
+            let y = self.layout.title.y - size * TITLE_TOP;
+            self.place_label(SLOT_TITLE, &block, l.title.x - size * 0.03, y);
+            room -= l.heart.w + 14.0 * self.scale;
+        } else {
+            let style = TextStyle {
+                size: l.title_size,
+                line_height: (l.title_size * 1.25).round(),
+                weight: Weight::BOLD,
+            };
+            let block = fit_line(text, &track.title, style, room);
+            self.place_label(SLOT_TITLE, &block, l.title.x, l.title.y);
+        }
         self.show(SLOT_TITLE, 1.0);
         let artist = TextStyle {
             size: l.artist_size,
             line_height: (l.artist_size * 1.3).round(),
             weight: Weight::MEDIUM,
         };
-        let block = fit_line(text, &track.artist, artist, l.title.w);
-        self.place_label(SLOT_ARTIST, &block, l.title.x, l.artist_y);
-        self.show(SLOT_ARTIST, 0.7);
+        let block = fit_line(text, &track.artist, artist, room);
+        self.place_label(SLOT_ARTIST, &block, l.title.x, self.layout.artist_y);
+        self.show(SLOT_ARTIST, 0.72);
     }
 
     fn layout_times(&mut self, text: &mut TextEngine) {
@@ -1021,21 +1372,45 @@ impl Scene {
             self.show(SLOT_MESSAGE, 0.0);
             return;
         };
+        let wordless = matches!(
+            self.lyrics,
+            LyricsState::Nothing | LyricsState::Ready(LyricsStatus::Missing)
+        );
         let unsynced = self.lyrics == LyricsState::Ready(LyricsStatus::Unsynced);
-        let size = if unsynced { l.font * 0.4 } else { l.font * 0.8 };
+        // A word on what there is not stays out of the way of the sleeve, which has the window
+        // to itself then.
+        let aside = l.cinema && self.track.is_some() && wordless;
+        let size = if aside {
+            15.0 * s
+        } else if unsynced {
+            l.font * 0.4
+        } else {
+            l.font * 0.7
+        };
         let style = TextStyle {
             size: size.round(),
             line_height: (size * 1.2).round(),
-            weight: Weight::BOLD,
+            weight: if aside { Weight::MEDIUM } else { Weight::BOLD },
         };
         let block = text.layout(message, style, Some(l.column_w));
-        let y = if unsynced {
-            (l.top.max(l.fade[0]) + 20.0 * s).round()
+        let (x, y) = if aside {
+            ((self.width - block.width) * 0.5, self.height - 46.0 * s)
+        } else if self.track.is_none() {
+            ((self.width - block.width) * 0.5, (self.height - block.height) * 0.5)
+        } else if unsynced {
+            (l.column_x, self.unsynced_top() - block.height - l.gap)
         } else {
-            l.anchor
+            (l.column_x, l.anchor)
         };
-        self.place_label(SLOT_MESSAGE, &block, l.column_x, y);
-        self.show(SLOT_MESSAGE, if unsynced { 0.5 } else { 0.55 });
+        self.place_label(SLOT_MESSAGE, &block, x, y);
+        self.show(SLOT_MESSAGE, 0.5);
+    }
+
+    /// Where lyrics without times start, y.
+    fn unsynced_top(&self) -> f32 {
+        let l = &self.layout;
+        let clear = if l.cinema { 60.0 } else { 8.0 } * self.scale;
+        (l.top + clear + l.font * 0.5 + l.gap).round()
     }
 
     fn layout_toast(&mut self, text: &mut TextEngine) {
@@ -1120,7 +1495,11 @@ impl Scene {
         let previous = self.focus;
         self.focus = focus;
         match focus {
-            Focus::Line(index) => self.anchor = Anchor::Line(index),
+            Focus::Line(index) => {
+                self.anchor = Anchor::Line(index);
+                // Every line is seen from a little to another side.
+                self.turn.target = TURNS[index % TURNS.len()];
+            }
             Focus::Interlude(index) => self.anchor = Anchor::Interlude(index),
             Focus::None => {}
         }
@@ -1186,7 +1565,7 @@ impl Scene {
         }
 
         // Stack everything, open interludes taking room before their line.
-        let dot_block = l.dot * 1.6 + l.gap;
+        let dot_block = l.dot * 1.2 + l.gap;
         let mut y = 0.0;
         let mut next = 0;
         for (index, view) in self.lines.iter().enumerate() {
@@ -1196,7 +1575,8 @@ impl Scene {
                 next += 1;
             }
             self.positions[index] = y;
-            y += view.height + l.gap;
+            let size = if self.focus == Focus::Line(index) { 1.0 } else { REST };
+            y += view.height * size + l.gap;
         }
         while next < self.interludes.len() {
             self.interlude_positions[next] = y;
@@ -1211,7 +1591,7 @@ impl Scene {
         let anchor_y = if synced {
             l.anchor
         } else {
-            (l.top.max(l.fade[0]) + l.font * 1.6 + 20.0 * s).round()
+            self.unsynced_top()
         };
         self.scroll_range = if synced {
             (anchor_at - total, anchor_at)
@@ -1236,10 +1616,12 @@ impl Scene {
             let target_y = anchor_y + self.positions[index] - anchor_at + scroll;
             let d = (index as f32 - center).abs();
             if entrance {
-                view.y.snap(target_y + 36.0 * s);
+                // From either side, so that no line crosses another on the way.
+                let from = if (index as f32) < center { -56.0 } else { 110.0 };
+                view.y.snap(target_y + from * s);
                 view.opacity.snap(0.0);
                 view.entering = true;
-                view.release_at = wall + (d.min(10.0) * 0.04) as f64;
+                view.release_at = wall + (d.min(10.0) * 0.05) as f64;
             }
             let released = snap || wall >= view.release_at;
             if released {
@@ -1253,20 +1635,20 @@ impl Scene {
             let active = synced && self.focus == Focus::Line(index);
             let hovered = hover_line == Some(index);
             let (opacity, blur, scale) = if !synced {
-                (if hovered { 1.0 } else { 0.86 }, 0.0, 1.0)
+                (if hovered { 1.0 } else { 0.86 }, 0.0, REST)
             } else if active {
                 (1.0, 0.0, 1.0)
             } else if hovered {
-                (0.75, 0.0, 0.975)
+                (0.85, 0.0, REST * 1.03)
             } else if free {
-                (0.5, 0.0, 0.965)
+                (0.55, 0.0, REST)
             } else {
-                let past = (index as f32) < center;
-                let opacity = if past { 0.3 } else { 0.36 };
+                // What was sung goes first; what comes next can be read ahead.
+                let most = if (index as f32) < center { 0.34 } else { 0.5 };
                 (
-                    opacity,
-                    ((d - 0.5).max(0.0) * 1.35 * s).min(l.max_blur),
-                    0.965,
+                    most * (-0.13 * (d - 1.0).max(0.0)).exp(),
+                    ((d - 1.6).max(0.0) * 0.8 * s).min(l.max_blur),
+                    REST,
                 )
             };
             view.opacity.target = if view.entering {
@@ -1311,6 +1693,9 @@ impl Scene {
                 b: [view.blur.value, view.active.value, view.height, 0.0],
             };
         }
+        if snap {
+            self.turn.snap(self.turn.target);
+        }
         for (index, view) in self.interludes.iter_mut().enumerate() {
             let target_y = anchor_y + self.interlude_positions[index] - anchor_at + scroll;
             if snap || entrance || wall >= view.release_at {
@@ -1332,6 +1717,7 @@ impl Scene {
             Target::Button(Button::PlayPause) => Some(1),
             Target::Button(Button::Next) => Some(2),
             Target::Bar(_) => Some(3),
+            Target::Button(Button::Like) => Some(4),
             _ => None,
         };
         for (index, glow) in self.hover_glow.iter_mut().enumerate() {
@@ -1341,9 +1727,49 @@ impl Scene {
         }
         self.controls.step(dt);
         moving |= !self.controls.settle(0.002);
-        self.art_mix.step(dt);
-        moving |= !self.art_mix.settle(0.002);
+
+        // With no words to stand beside, the sleeve has the window to itself. While the next
+        // song's are still on their way it stays where it is.
+        if let LyricsState::Ready(status) = self.lyrics {
+            self.shift.target = if status == LyricsStatus::Missing {
+                self.layout.alone
+            } else {
+                0.0
+            };
+        }
+        let voice = if self.playing {
+            self.voice_at(self.now)
+        } else {
+            None
+        };
+        if let Some([x, y]) = voice {
+            self.voice[0].target = x;
+            self.voice[1].target = y;
+        }
+        self.voice[2].target = if voice.is_some() { 0.42 } else { 0.0 };
+        for (spring, close) in [
+            (&mut self.art_mix, 0.002),
+            (&mut self.flip, 0.001),
+            (&mut self.shift, 0.1),
+            (&mut self.arrive, 0.001),
+            (&mut self.rise, 0.05),
+            (&mut self.turn, 0.0008),
+            (&mut self.contour_mix, 0.002),
+            (&mut self.like_pop, 0.004),
+        ] {
+            spring.step(dt);
+            moving |= !spring.settle(close);
+        }
+        // The lamp goes after the voice as long as there is one; that alone asks for no frames.
+        for (spring, close) in self.voice.iter_mut().zip([0.5, 0.5, 0.004]) {
+            spring.step(dt);
+            moving |= !spring.settle(close);
+        }
+        moving |= !self.playing && self.beat > 0.0;
+
         let bar_alpha = 0.45 + 0.55 * self.controls.value;
+        let panel = self.panel_x();
+        let arrived = self.arrive.value.clamp(0.0, 1.0);
         let help = self.label_alpha[SLOT_HELP_KEYS].value;
         for slot in 0..UI_SLOTS {
             let alpha = &mut self.label_alpha[slot];
@@ -1357,7 +1783,16 @@ impl Scene {
                 // Under the help panel's shade.
                 opacity *= 1.0 - 0.6 * help;
             }
-            let (x, y) = self.label_pos[slot];
+            let (mut x, mut y) = self.label_pos[slot];
+            if slot <= SLOT_REMAINING {
+                x += panel;
+                opacity *= arrived;
+            }
+            match slot {
+                SLOT_TITLE => y += self.rise.value,
+                SLOT_ARTIST => y += self.rise.value * 1.6,
+                _ => {}
+            }
             self.line_states[slot] = LineState {
                 a: [x, y, 1.0, opacity],
                 b: [0.0, 0.0, self.label_size[slot].1, 1.0],
@@ -1367,97 +1802,21 @@ impl Scene {
     }
 
     fn build_shapes(&mut self) {
-        let l = self.layout.clone();
-        let s = self.scale;
         self.shapes.clear();
-        let controls = self.controls.value;
-        let bar_alpha = 0.45 + 0.55 * controls;
-
         if self.track.is_some() {
-            let radius = l.cover_radius;
-            let (offset, blur, alpha) = if l.cinema {
-                (18.0 * s, 44.0 * s, 0.5)
+            if self.layout.cinema {
+                self.push_sleeve();
+                self.push_contour();
+                self.push_heart();
             } else {
-                (3.0 * s, 10.0 * s, 0.4)
-            };
-            self.shapes.push(ShapeInstance {
-                rect: [l.cover.x, l.cover.y + offset, l.cover.w, l.cover.h],
-                color: [0.0, 0.0, 0.0, alpha],
-                params: [0.0, blur, 0.0, 0.0],
-                kind: [shape::SHADOW, radius, blur * 1.6, 0.0],
-            });
-            self.shapes.push(ShapeInstance {
-                rect: l.cover.arr(),
-                color: [1.0; 4],
-                params: [self.art_mix.value.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
-                kind: [shape::COVER, radius, 1.0, 0.0],
-            });
-            if self.duration > 0.0 {
-                let glow = self.hover_glow[3].value;
-                self.shapes.push(ShapeInstance {
-                    rect: l.bar.arr(),
-                    color: [1.0, 1.0, 1.0, bar_alpha],
-                    params: [self.duration as f32, 0.9, 0.2, glow * 6.0 * s],
-                    kind: [shape::PROGRESS, l.bar.h * 0.5, 8.0 * s, 0.0],
-                });
+                self.push_header();
             }
-            if controls > 0.004 {
-                let icons = [
-                    shape::PREVIOUS,
-                    if self.playing {
-                        shape::PAUSE
-                    } else {
-                        shape::PLAY
-                    },
-                    shape::NEXT,
-                ];
-                for (index, (rect, icon)) in l.buttons.iter().zip(icons).enumerate() {
-                    let glow = self.hover_glow[index].value;
-                    if glow > 0.004 {
-                        let ring = rect.grow(rect.w * 0.42);
-                        self.shapes.push(ShapeInstance {
-                            rect: ring.arr(),
-                            color: [1.0, 1.0, 1.0, 0.13 * glow * controls],
-                            params: [0.0; 4],
-                            kind: [shape::CIRCLE, 0.0, 1.0, 0.0],
-                        });
-                    }
-                    let icon_rect = if index == 1 {
-                        rect.grow(-rect.w * 0.18)
-                    } else {
-                        *rect
-                    };
-                    self.shapes.push(ShapeInstance {
-                        rect: icon_rect.arr(),
-                        color: [1.0, 1.0, 1.0, controls * (0.85 + 0.15 * glow)],
-                        params: [0.0; 4],
-                        kind: [icon, 0.0, 1.0, 0.0],
-                    });
-                }
-            }
+            self.push_transport();
         }
-
         if self.song.synced {
-            let d = l.dot;
-            for (index, view) in self.interludes.iter().enumerate() {
-                let open = view.open.value;
-                if open < 0.01 {
-                    continue;
-                }
-                let interlude = self.song.interludes[index];
-                let y = view.y.value + (l.dot * 1.6 - d) * 0.5;
-                for k in 0..3 {
-                    let x = l.column_x + k as f32 * d * 1.7;
-                    self.shapes.push(ShapeInstance {
-                        rect: [x, y, d, d],
-                        color: [1.0; 4],
-                        params: [interlude.start as f32, interlude.end as f32, k as f32, open],
-                        kind: [shape::DOT, 0.0, d * 0.25, 0.0],
-                    });
-                }
-            }
+            self.push_interludes();
         }
-
+        let s = self.scale;
         self.overlay_from = self.shapes.len();
         let toast = self.label_alpha[SLOT_TOAST].value;
         if toast > 0.004 {
@@ -1498,6 +1857,396 @@ impl Scene {
             });
         }
     }
+
+    /// The cover as a thing in the room: it stands in its own light, sways, and turns over to
+    /// the next song's.
+    fn push_sleeve(&mut self) {
+        let l = &self.layout;
+        let s = self.scale;
+        let shown = self.arrive.value.clamp(0.0, 1.0);
+        let over = self.flip.value * PI;
+        // Past the edge the other side shows: the new cover, the right way round.
+        let (art, turned) = if self.flip.value > 0.5 {
+            (1.0, over - PI)
+        } else {
+            (0.0, over)
+        };
+        let t = self.backdrop_time as f32;
+        let beside = 1.0 - (self.shift.value / l.alone.max(1.0)).clamp(0.0, 1.0);
+        let sway = 0.085 * (t * 0.46).sin() + 0.04 * (t * 0.27 + 1.3).sin();
+        let lean = turned + 0.13 * beside + sway;
+        let facing = lean.cos().abs();
+        let bump = 1.0 + 0.014 * self.beat;
+        let side = l.cover.w * bump;
+        let rect = Rect::new(
+            l.cover.x + self.panel_x() - (side - l.cover.w) * 0.5,
+            l.cover.y - (side - l.cover.h) * 0.5,
+            side,
+            side,
+        );
+        let radius = l.cover_radius;
+        let reach = side * 0.42;
+        self.shapes.push(ShapeInstance {
+            rect: rect.arr(),
+            color: [1.0, 1.0, 1.0, shown * facing * (0.3 + 0.12 * self.loud.value + 0.26 * self.beat)],
+            params: [art, reach, 0.0, 0.0],
+            kind: [shape::HALO, radius, reach * 1.05, 0.0],
+        });
+        let blur = side * 0.13;
+        self.shapes.push(ShapeInstance {
+            rect: [rect.x, rect.y + side * 0.055, rect.w, rect.h],
+            color: [0.0, 0.0, 0.0, 0.62 * shown],
+            params: [0.0, blur, 0.0, 0.0],
+            kind: [shape::SHADOW, radius, blur * 1.6, lean],
+        });
+        let edge = turned.sin().abs();
+        self.shapes.push(ShapeInstance {
+            rect: rect.arr(),
+            color: [1.0, 1.0, 1.0, shown],
+            // Where light glides over it, how much, and how bright it is the way it is turned.
+            params: [art, 0.42 + lean * 3.4, 0.10 + 0.3 * edge, 1.0 - 0.35 * lean.sin().abs()],
+            kind: [shape::COVER, radius, 2.0 * s, lean],
+        });
+    }
+
+    /// The song from end to end, played up to where it is.
+    fn push_contour(&mut self) {
+        if self.duration <= 0.0 {
+            return;
+        }
+        let l = &self.layout;
+        let s = self.scale;
+        let shown = self.arrive.value.clamp(0.0, 1.0) * (0.7 + 0.3 * self.controls.value);
+        let accent = self.mixed_light().accent;
+        let pitch = (5.0 * s).round().max(3.0);
+        let thick = (3.0 * s).round().max(2.0);
+        let n = ((l.bar.w + pitch - thick) / pitch).floor().max(1.0) as usize;
+        let played = (self.now / self.duration).clamp(0.0, 1.0) as f32 * n as f32;
+        let pointed = match self.hover {
+            Target::Bar(at) => at * n as f32,
+            _ => -10.0,
+        };
+        let hover = self.hover_glow[3].value;
+        let x = l.bar.x + self.panel_x();
+        let middle = l.bar.y + l.bar.h * 0.5;
+        for i in 0..n {
+            let k = i as f32;
+            // It changes over from the start of the song to its end.
+            let mix = (self.contour_mix.value * 1.7 - 0.7 * k / n as f32).clamp(0.0, 1.0);
+            let level = lerp(
+                level_of(&self.contour_before, i, n),
+                level_of(&self.contour, i, n),
+                mix,
+            );
+            let (from, to) = (k - played, k + 0.5 - pointed);
+            let lively = 0.5 * self.beat * (-from * from / 30.0).exp() + 0.3 * hover * (-to * to / 14.0).exp();
+            let tall = (thick + (l.bar.h - thick) * level) * (1.0 + lively);
+            let ([r, g, b], alpha) = if k < played.floor() {
+                (accent, 1.0)
+            } else if k == played.floor() {
+                (PAPER, 1.0)
+            } else if k < pointed {
+                (PAPER, 0.24 + 0.3 * hover)
+            } else {
+                (PAPER, 0.24)
+            };
+            self.shapes.push(ShapeInstance {
+                rect: [x + k * pitch, middle - tall * 0.5, thick, tall],
+                color: [r, g, b, alpha * shown],
+                params: [0.0; 4],
+                kind: [shape::RECT, thick * 0.5, 1.0, 0.0],
+            });
+        }
+    }
+
+    fn push_heart(&mut self) {
+        let Some(liked) = self.liked else {
+            return;
+        };
+        let l = &self.layout;
+        let shown = self.arrive.value.clamp(0.0, 1.0);
+        let glow = self.hover_glow[4].value;
+        let size = l.heart.w * (1.0 + 0.5 * self.like_pop.value + 0.08 * glow);
+        let rect = l.heart.grow((size - l.heart.w) * 0.5);
+        let ([r, g, b], alpha) = if liked {
+            (self.mixed_light().accent, 1.0)
+        } else {
+            (PAPER, 0.55 + 0.45 * glow)
+        };
+        self.shapes.push(ShapeInstance {
+            rect: [rect.x + self.panel_x(), rect.y, rect.w, rect.h],
+            color: [r, g, b, alpha * shown],
+            params: [liked as u8 as f32, 1.0 * self.scale, 0.0, 0.0],
+            kind: [shape::HEART, 0.0, 3.0 * self.scale, 0.0],
+        });
+    }
+
+    /// Narrow windows: a small cover at the top and a plain line at the foot.
+    fn push_header(&mut self) {
+        let l = &self.layout;
+        let s = self.scale;
+        let blur = 10.0 * s;
+        self.shapes.push(ShapeInstance {
+            rect: [l.cover.x, l.cover.y + 3.0 * s, l.cover.w, l.cover.h],
+            color: [0.0, 0.0, 0.0, 0.4],
+            params: [0.0, blur, 0.0, 0.0],
+            kind: [shape::SHADOW, l.cover_radius, blur * 1.6, 0.0],
+        });
+        let art = if self.flip.value > 0.5 { 1.0 } else { 0.0 };
+        let turned = (self.flip.value - art) * PI;
+        self.shapes.push(ShapeInstance {
+            rect: l.cover.arr(),
+            color: [1.0; 4],
+            params: [art, 0.5, 0.0, 1.0],
+            kind: [shape::COVER, l.cover_radius, 1.5 * s, turned],
+        });
+        if self.duration > 0.0 {
+            let glow = self.hover_glow[3].value;
+            self.shapes.push(ShapeInstance {
+                rect: l.bar.arr(),
+                color: [1.0, 1.0, 1.0, 0.45 + 0.55 * self.controls.value],
+                params: [self.duration as f32, 0.9, 0.2, glow * 6.0 * s],
+                kind: [shape::PROGRESS, l.bar.h * 0.5, 8.0 * s, 0.0],
+            });
+        }
+    }
+
+    fn push_transport(&mut self) {
+        let shown = self.controls.value * self.arrive.value.clamp(0.0, 1.0);
+        if shown <= 0.004 {
+            return;
+        }
+        let l = &self.layout;
+        let dx = self.panel_x();
+        let play = if self.playing {
+            shape::PAUSE
+        } else {
+            shape::PLAY
+        };
+        for (index, (rect, icon)) in l
+            .buttons
+            .iter()
+            .zip([shape::PREVIOUS, play, shape::NEXT])
+            .enumerate()
+        {
+            let glow = self.hover_glow[index].value;
+            let rect = Rect::new(rect.x + dx, rect.y, rect.w, rect.h);
+            let disc = index == 1 && l.cinema;
+            let ([r, g, b], alpha, icon_rect) = if disc {
+                let disc = rect.grow(rect.w * 0.035 * glow);
+                self.shapes.push(ShapeInstance {
+                    rect: disc.arr(),
+                    color: [PAPER[0], PAPER[1], PAPER[2], shown],
+                    params: [0.0; 4],
+                    kind: [shape::CIRCLE, 0.0, 1.0, 0.0],
+                });
+                (INK, shown, disc.grow(-disc.w * 0.31))
+            } else {
+                let grow = if index == 1 { -0.18 } else { -0.04 };
+                (PAPER, shown * (0.72 + 0.28 * glow), rect.grow(rect.w * (grow + 0.06 * glow)))
+            };
+            self.shapes.push(ShapeInstance {
+                rect: icon_rect.arr(),
+                color: [r, g, b, alpha],
+                params: [0.0; 4],
+                kind: [icon, 0.0, 1.0, 0.0],
+            });
+        }
+    }
+
+    /// While nobody sings: a row of bars on the wall that move with the song and fill up until
+    /// the voice is back.
+    fn push_interludes(&mut self) {
+        const BARS: usize = 11;
+        let l = &self.layout;
+        let wall = self.wall_now();
+        let accent = self.mixed_light().accent;
+        let t = self.now;
+        for (index, view) in self.interludes.iter().enumerate() {
+            let open = view.open.value;
+            if open < 0.01 {
+                continue;
+            }
+            let gap = self.song.interludes[index];
+            let through = ((t - gap.start) / (gap.end - gap.start).max(0.01)).clamp(0.0, 1.0) as f32;
+            let left = (gap.end - t) as f32;
+            let shown = open.min(1.0)
+                * smooth(0.0, 0.45, (t - gap.start) as f32)
+                * smooth(0.02, 0.4, left);
+            let (pitch, thick) = (l.dot * 0.6, l.dot * 0.3);
+            let start = l.column_x
+                + if self.center {
+                    (l.column_w - pitch * BARS as f32) * 0.5
+                } else {
+                    thick * 0.3
+                };
+            let middle = view.y.value + l.dot * 0.6;
+            for k in 0..BARS {
+                let i = k as f32;
+                let swell = 0.5 + 0.5 * ((t * 2.3) as f32 - i * 0.62).sin();
+                let ripple = 0.5 + 0.5 * ((t * 3.7) as f32 + i * 1.37).sin();
+                let song = 0.35 + 0.65 * self.loud.value;
+                let tall = l.dot * (0.26 + song * (0.42 * swell + 0.2 * ripple) + 0.34 * self.beat * ripple);
+                let from = wall.seen(start + i * pitch, middle - tall * 0.5);
+                let to = wall.seen(start + i * pitch + thick, middle + tall * 0.5);
+                let lit = (through * BARS as f32 - i).clamp(0.0, 1.0);
+                // The one that is filling has the light's own colour.
+                let hot = lit * (1.0 - smooth(0.0, 2.6, through * BARS as f32 - i - 1.0));
+                let color: [f32; 3] = std::array::from_fn(|c| lerp(1.0, accent[c], hot));
+                self.shapes.push(ShapeInstance {
+                    rect: [from[0], from[1], to[0] - from[0], to[1] - from[1]],
+                    color: [color[0], color[1], color[2], shown * lerp(0.26, 1.0, lit)],
+                    params: [0.0; 4],
+                    kind: [shape::RECT, thick * 0.5, 1.0, 0.0],
+                });
+            }
+        }
+    }
+}
+
+/// How high bar `i` of `n` stands in a song's shape, 0..1.
+fn level_of(shape: &[f32], i: usize, n: usize) -> f32 {
+    if shape.is_empty() {
+        return 0.0;
+    }
+    let from = i * shape.len() / n;
+    let to = ((i + 1) * shape.len() / n).clamp(from + 1, shape.len().max(from + 1));
+    let part = &shape[from.min(shape.len() - 1)..to.min(shape.len())];
+    part.iter().sum::<f32>() / part.len().max(1) as f32
+}
+
+/// The title as posters have it: in capitals, without who else is on it, which the line below
+/// says.
+fn poster_title(title: &str) -> String {
+    let guests = title.char_indices().find(|&(i, c)| {
+        i > 0
+            && matches!(c, '(' | '[')
+            && ["feat", "ft.", "ft ", "with "].iter().any(|word| {
+                title[i + 1..]
+                    .get(..word.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(word))
+            })
+    });
+    let cut = guests.map_or(title, |(i, _)| &title[..i]).trim();
+    if cut.is_empty() { title } else { cut }.to_uppercase()
+}
+
+/// A title set as large as `width` lets it be, at most `most`: its text, broken in two where
+/// that makes it clearly larger and cut short where even that is too long, and its size.
+fn fit_title(text: &mut TextEngine, title: &str, width: f32, most: f32) -> (String, f32) {
+    let least = most * 0.44;
+    let title = poster_title(title);
+    let mut words: Vec<String> = title.split_whitespace().map(str::to_owned).collect();
+    let mut size_of = |s: &str| {
+        let (_, ems) = text.shape(s, POSTER, false, Weight::BLACK);
+        (width / ems.max(0.05)).min(most)
+    };
+    loop {
+        let whole = words.join(" ");
+        let one = size_of(&whole);
+        let two = (1..words.len())
+            .map(|i| {
+                let (a, b) = (words[..i].join(" "), words[i..].join(" "));
+                (size_of(&a).min(size_of(&b)), format!("{a}\n{b}"))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let (set, size) = match two {
+            Some((size, broken)) if one < most * 0.8 && size > one * 1.12 => (broken, size),
+            _ => (whole, one),
+        };
+        if size >= least {
+            return (set, size.floor());
+        }
+        // Too long: a word less, or when there is only one, a letter less.
+        if words.len() > 1 {
+            words.pop();
+        }
+        let Some(last) = words.last_mut() else {
+            return (set, least);
+        };
+        let had = last.ends_with('…');
+        if had || words_are_one(&set) {
+            last.pop();
+            last.pop();
+        }
+        while last.ends_with([',', '-', '(', '&']) {
+            last.pop();
+        }
+        last.push('…');
+    }
+}
+
+fn words_are_one(set: &str) -> bool {
+    !set.contains([' ', '\n'])
+}
+
+/// One voice of a line: its text, and where each part of that stands in the line's.
+#[derive(Debug, Default, PartialEq)]
+struct Voice {
+    text: String,
+    parts: Vec<(usize, usize)>,
+}
+
+impl Voice {
+    /// Adds a part of the line, with one space where parts meet.
+    fn push(&mut self, part: &str, at: usize) {
+        let mut at = at;
+        let mut part = part;
+        if self.text.is_empty() || self.text.ends_with(char::is_whitespace) {
+            let trimmed = part.trim_start();
+            at += part.len() - trimmed.len();
+            part = trimmed;
+        }
+        if part.trim().is_empty() {
+            return;
+        }
+        if part.starts_with([',', '.', ';', '!', '?']) {
+            self.text.truncate(self.text.trim_end().len());
+        }
+        self.parts.push((self.text.len(), at));
+        self.text.push_str(part);
+    }
+
+    /// Where in the line the byte at `byte` of this voice's text is.
+    fn source(&self, byte: usize) -> usize {
+        let part = self.parts.partition_point(|p| p.0 <= byte).saturating_sub(1);
+        self.parts.get(part).map_or(byte, |(from, at)| byte - from + at)
+    }
+}
+
+/// The lead of a line, and what is sung behind it: the words in brackets, without them.
+fn voices(line: &str) -> (Voice, Voice) {
+    let mut voices = [Voice::default(), Voice::default()];
+    let mut depth = 0;
+    let mut from = 0;
+    for (i, c) in line.char_indices() {
+        let step = match c {
+            '(' | '（' => 1,
+            ')' | '）' if depth > 0 => -1,
+            _ => continue,
+        };
+        voices[(depth > 0) as usize].push(&line[from..i], from);
+        if step > 0 && depth == 0 && !voices[1].text.is_empty() {
+            // One thing after another behind the lead.
+            voices[1].text.push(' ');
+        }
+        depth += step;
+        from = i + c.len_utf8();
+    }
+    voices[(depth > 0) as usize].push(&line[from..], from);
+    for voice in &mut voices {
+        voice.text.truncate(voice.text.trim_end().len());
+    }
+    let [lead, behind] = voices;
+    if lead.text.is_empty() && behind.text.is_empty() {
+        // Nothing but brackets: as it was written.
+        let whole = Voice {
+            text: line.to_owned(),
+            parts: vec![(0, 0)],
+        };
+        return (whole, behind);
+    }
+    (lead, behind)
 }
 
 fn clock_text(seconds: i64, prefix: &str) -> String {
@@ -1539,15 +2288,19 @@ fn fit_line(text: &mut TextEngine, content: &str, style: TextStyle, width: f32) 
     text.layout(&cut(low), style, None)
 }
 
-/// Glyph instances for one lyric line, each tagged with its word's timing and extent.
+/// Glyph instances for one voice of a lyric line, `top` pixels down in it, each tagged with its
+/// word's timing and extent; and in `spots` where each word is.
 fn push_line_glyphs(
     out: &mut Vec<GlyphInstance>,
+    spots: &mut Vec<(f32, [f32; 2])>,
     block: &TextBlock,
-    line: &Line,
+    (line, voice): (&Line, &Voice),
     slot: u32,
-    karaoke: bool,
+    top: f32,
+    flags: u32,
 ) {
     let word_of = |byte: usize| -> Option<usize> {
+        let byte = voice.source(byte);
         let after = line.words.partition_point(|w| w.range.start <= byte);
         let word = line.words.get(after.checked_sub(1)?)?;
         (byte < word.range.end).then_some(after - 1)
@@ -1568,10 +2321,18 @@ fn push_line_glyphs(
             }
         }
     }
+    let middle_of = |visual: u32| {
+        let visual = block.lines[visual as usize];
+        top + visual.top + visual.height * 0.5
+    };
+    for &(word, visual, left, right) in &extents {
+        spots.push((
+            line.words[word].start as f32,
+            [(left + right) * 0.5, middle_of(visual)],
+        ));
+    }
     for glyph in &block.glyphs {
-        let visual = block.lines[glyph.visual_line as usize];
-        let pivot_y = visual.top + visual.height * 0.5;
-        let [x, _, w, _] = glyph.rect;
+        let [x, y, w, h] = glyph.rect;
         let found = word_of(glyph.byte).and_then(|word| {
             extents
                 .iter()
@@ -1595,18 +2356,12 @@ fn push_line_glyphs(
             }
             None => ([0.0; 4], 1.0, x + w * 0.5),
         };
-        let mut flags = 0;
-        if glyph.color {
-            flags |= FLAG_COLOR;
-        }
-        if !karaoke {
-            flags |= FLAG_STATIC;
-        }
+        let flags = if glyph.color { flags | FLAG_COLOR } else { flags };
         out.push(GlyphInstance {
-            rect: glyph.rect,
+            rect: [x, y + top, w, h],
             uv: glyph.uv,
             word: timing,
-            extra: [width, center, glyph.spread, pivot_y],
+            extra: [width, center, glyph.spread, middle_of(glyph.visual_line)],
             meta: [slot, flags, 0, 0],
         });
     }
@@ -1668,7 +2423,9 @@ mod tests {
         assert_eq!(scene.need(14.5), Need::Full, "words are being sung");
         // Paused and settled: no frames at all.
         scene.set_playing(false);
-        run(&mut scene, &mut text, 14.5, 18.0);
+        for frame in 0..240 {
+            scene.update(&mut text, 14.5 + frame as f64 / 60.0, 14.5, 1.0 / 60.0);
+        }
         assert_eq!(scene.need(14.5), Need::Idle);
         assert_eq!(scene.wake_at(), None);
     }
@@ -1744,6 +2501,84 @@ mod tests {
     }
 
     #[test]
+    fn what_is_sung_behind_goes_apart_and_keeps_its_time() {
+        let split = |line: &str| {
+            let (lead, behind) = voices(line);
+            (lead.text, behind.text)
+        };
+        let is = |line: &str, lead: &str, behind: &str| {
+            assert_eq!(split(line), (lead.to_owned(), behind.to_owned()), "{line}");
+        };
+        is("Leave it running (running)", "Leave it running", "running");
+        is("(Turn around) and go (and go), now", "and go, now", "Turn around and go");
+        is("(Ooh, ooh)", "", "Ooh, ooh");
+        is("No brackets at all", "No brackets at all", "");
+        is("Never closed (so what", "Never closed", "so what");
+        is("()", "()", "");
+        // Every byte still knows where in the line it came from.
+        let line = "Leave (yeah) it on";
+        let (lead, behind) = voices(line);
+        for voice in [&lead, &behind] {
+            for (at, c) in voice.text.char_indices() {
+                assert_eq!(line[voice.source(at)..].chars().next(), Some(c));
+            }
+        }
+        assert_eq!(behind.source(0), line.find("yeah").unwrap());
+    }
+
+    #[test]
+    fn titles_fill_the_width_like_posters() {
+        let mut text = TextEngine::new();
+        let mut fit = |title: &str| fit_title(&mut text, title, 400.0, 74.0);
+        assert_eq!(fit("Dune"), ("DUNE".to_owned(), 74.0));
+        assert_eq!(fit("Dune (feat. Somebody Else)").0, "DUNE");
+        let (two, size) = fit("Nobody Drives Home Tonight");
+        assert_eq!(two, "NOBODY DRIVES\nHOME TONIGHT");
+        assert!(size > 60.0, "{size}");
+        let (long, size) = fit(&"A Title Without An End ".repeat(8));
+        assert!(long.ends_with('…') && long.lines().count() == 2, "{long}");
+        assert!(size >= 30.0, "{size}");
+        let (word, _) = fit(&"Oh".repeat(90));
+        assert!(word.ends_with('…'), "{word}");
+    }
+
+    #[test]
+    fn the_sleeve_turns_over_to_the_next_song() {
+        let mut text = TextEngine::new();
+        let mut scene = Scene::new(1600.0, 900.0, 1.0);
+        let shown = |scene: &Scene| {
+            let cover = scene.shapes.iter().find(|s| s.kind[0] == shape::COVER);
+            cover.expect("a sleeve").params[0]
+        };
+        scene.set_track(Some(track()));
+        scene.set_art(Light::of(&[[200, 40, 40]; 16]));
+        run(&mut scene, &mut text, 0.0, 1.0);
+        assert_eq!(shown(&scene), 1.0, "the first cover is simply there");
+        scene.set_track(Some(TrackInfo { id: "u".into(), ..track() }));
+        scene.set_art(Light::of(&[[40, 40, 200]; 16]));
+        run(&mut scene, &mut text, 1.0, 1.1);
+        assert_eq!(shown(&scene), 0.0, "still the old one, turning away");
+        run(&mut scene, &mut text, 1.1, 4.0);
+        assert_eq!(shown(&scene), 1.0);
+        assert!((scene.flip.value - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_song_without_words_has_the_window_to_itself() {
+        let mut text = TextEngine::new();
+        let mut scene = Scene::new(1600.0, 900.0, 1.0);
+        scene.set_track(Some(track()));
+        scene.set_lyrics(&LyricsPayload {
+            track_id: "t".into(),
+            status: LyricsStatus::Missing,
+            lines: Vec::new(),
+        });
+        run(&mut scene, &mut text, 0.0, 3.0);
+        let play = scene.layout.buttons[1];
+        assert_eq!(scene.click(800.0, play.y + play.h * 0.5), Some(Action::PlayPause));
+    }
+
+    #[test]
     fn new_lyrics_rise_in_and_seeks_land_at_once() {
         let mut text = TextEngine::new();
         let mut scene = Scene::new(1600.0, 900.0, 1.0);
@@ -1790,7 +2625,7 @@ mod tests {
                 "{w}x{h} {l:?}"
             );
             assert!(
-                l.font >= 20.0 * s - 1.0 && l.font <= 62.0 * s + 1.0,
+                l.font >= 24.0 * s - 1.0 && l.font <= 104.0 * s + 1.0,
                 "{}",
                 l.font
             );

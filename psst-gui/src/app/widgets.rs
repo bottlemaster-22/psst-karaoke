@@ -99,7 +99,20 @@ fn baseline(galley: &Galley) -> f32 {
 
 /// One line of the poster face standing with its middle at `at`: numerals, short labels.
 pub fn poster_text(painter: &Painter, at: Pos2, align: egui::Align, text: &str, size: f32, color: Color32) -> Rect {
-    let galley = poster_line(painter, text, size, f32::INFINITY, color);
+    poster_clipped(painter, at, align, text, size, f32::INFINITY, color)
+}
+
+/// Like [`poster_text`], cut off with an ellipsis where it would be wider than `width`.
+pub fn poster_clipped(
+    painter: &Painter,
+    at: Pos2,
+    align: egui::Align,
+    text: &str,
+    size: f32,
+    width: f32,
+    color: Color32,
+) -> Rect {
+    let galley = poster_line(painter, text, size, width, color);
     let x = at.x
         - match align {
             egui::Align::Min => 0.0,
@@ -294,18 +307,25 @@ pub fn paint_heart(ui: &Ui, rect: Rect, response: &Response, liked: bool, accent
     paint_icon_button(ui, rect, response, icon, (full > 0.35).then_some(accent), true);
 }
 
+/// The size of the words in [`nav_tab`].
+const TAB: f32 = 21.0;
+
+/// How wide [`nav_tab`] makes a section.
+pub fn nav_tab_width(ui: &Ui, label: &str) -> f32 {
+    measure(ui, &label.to_uppercase(), theme::poster(TAB)).x + 22.0
+}
+
 /// A section in the title bar, set in the poster face, the one you are in marked by the accent.
 pub fn nav_tab(ui: &mut Ui, label: &str, active: bool, accent: Color32) -> Response {
-    const SIZE: f32 = 21.0;
+    let size = vec2(nav_tab_width(ui, label), 34.0);
     let label = label.to_uppercase();
-    let width = measure(ui, &label, theme::poster(SIZE)).x;
-    let (rect, response) = ui.allocate_exact_size(vec2(width + 22.0, 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
     let on = ui.ctx().animate_bool(response.id.with("on"), active);
     let color = theme::mix(theme::TEXT_DIM, theme::TEXT, hover.max(on));
-    let word = poster_text(ui.painter(), rect.center(), egui::Align::Center, &label, SIZE, color);
+    let word = poster_text(ui.painter(), rect.center(), egui::Align::Center, &label, TAB, color);
     if on > 0.0 {
         let half = word.width() * 0.5 * on;
         let y = word.bottom() + 6.0;

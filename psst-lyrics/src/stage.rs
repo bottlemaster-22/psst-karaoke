@@ -1,13 +1,18 @@
 //! The lyrics view as a piece of another window: Psst draws it into its own surface, under
 //! its own interface, and feeds it the playback state directly.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     clock::Clock,
     cover::Cover,
     gpu::{Frame, Renderer},
     ipc::{LyricsPayload, TrackInfo},
+    kinetic::music::Music,
+    light::Light,
     scene::{Action, Need, Scene},
     text::TextEngine,
 };
@@ -88,8 +93,33 @@ impl Stage {
         if self.scene.track_id() != Some(track_id) {
             return;
         }
-        self.scene.set_art(cover.accent, cover.luma);
+        self.scene.set_art(cover.light);
         self.renderer.set_art(cover);
+    }
+
+    /// The light the rest of the window has, in place of the cover's own.
+    pub fn set_light(&mut self, light: Light) {
+        self.scene.set_light(light);
+    }
+
+    /// The song's shape from end to end, 0..1 each; empty while nothing is known.
+    pub fn set_contour(&mut self, contour: &Arc<Vec<f32>>) {
+        self.scene.set_contour(contour);
+    }
+
+    /// The beat as it was heard, running `shift` seconds later than the words.
+    pub fn set_music(&mut self, music: Option<Arc<Music>>, shift: f32) {
+        self.scene.set_music(music, shift);
+    }
+
+    /// Whether the song is in the listener's library; `None` hides the heart.
+    pub fn set_liked(&mut self, liked: Option<bool>) {
+        self.scene.set_liked(liked);
+    }
+
+    /// The view was just opened: everything comes in.
+    pub fn enter(&mut self) {
+        self.scene.enter();
     }
 
     /// The player's position in seconds.

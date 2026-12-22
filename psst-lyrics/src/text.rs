@@ -12,11 +12,18 @@ use crate::{atlas::ShelfPacker, sdf};
 
 /// The bundled family. Scripts it lacks fall back to the system's fonts.
 pub const FAMILY: &str = "Inter Display";
+/// The big narrow face of titles, set in capitals.
+pub const POSTER: &str = "Sofia Sans Extra Condensed";
 
-static FONTS: [&[u8]; 3] = [
-    include_bytes!("../assets/fonts/InterDisplay-Bold.ttf"),
+/// The files of the two faces the app draws with as well.
+pub static DISPLAY_FACE: &[u8] = include_bytes!("../assets/fonts/InterDisplay-Bold.ttf");
+pub static POSTER_FACE: &[u8] = include_bytes!("../assets/fonts/SofiaSansExtraCondensed-Black.ttf");
+
+static FONTS: [&[u8]; 4] = [
+    DISPLAY_FACE,
     include_bytes!("../assets/fonts/InterDisplay-SemiBold.ttf"),
     include_bytes!("../assets/fonts/InterDisplay-Medium.ttf"),
+    POSTER_FACE,
 ];
 
 /// Margin around each glyph tile, in pixels, for text of `size`: room for the blur and the glow.
@@ -61,6 +68,26 @@ pub struct TextBlock {
     pub lines: Vec<VisualLine>,
     pub width: f32,
     pub height: f32,
+}
+
+/// How wide the widest part of a shaped text is that no row can end in: a word, or one character
+/// where words are not set apart.
+fn widest_word(text: &str, buffer: &Buffer) -> f32 {
+    let mut most = 0.0f32;
+    for run in buffer.layout_runs() {
+        let mut word = 0.0;
+        for glyph in run.glyphs {
+            let part = text.get(glyph.start..glyph.end).unwrap_or("");
+            word = match part.chars().next() {
+                None | Some(' ' | '\u{3000}') => 0.0,
+                // A row may end after any of these.
+                Some('\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}') => glyph.w,
+                _ => word + glyph.w,
+            };
+            most = most.max(word);
+        }
+    }
+    most
 }
 
 /// The size outlines are cut at, in pixels to the em: large enough that hinting changes nothing.
@@ -139,8 +166,6 @@ pub struct TextEngine {
     fonts: FontSystem,
     swash: SwashCache,
     pub atlas: Atlas,
-    /// Centre each line within the layout width.
-    pub align_center: bool,
 }
 
 impl Default for TextEngine {
@@ -167,42 +192,73 @@ impl TextEngine {
             fonts: FontSystem::new_with_locale_and_db(locale, db),
             swash: SwashCache::new(),
             atlas: Atlas::new(1024),
-            align_center: false,
         }
     }
 
     /// Shapes and wraps `text` to `width`, rasterizing any glyphs the atlas lacks.
     pub fn layout(&mut self, text: &str, style: TextStyle, width: Option<f32>) -> TextBlock {
-        self.layout_in(text, FAMILY, false, style, width)
+        self.layout_in(text, FAMILY, style, width)
     }
 
     /// Like [`layout`](Self::layout), in another loaded family.
-    pub fn layout_in(
-        &mut self,
-        text: &str,
-        family: &str,
-        italic: bool,
-        style: TextStyle,
-        width: Option<f32>,
-    ) -> TextBlock {
-        let metrics = Metrics::new(style.size, style.line_height);
-        let mut buffer = Buffer::new(&mut self.fonts, metrics);
+    pub fn layout_in(&mut self, text: &str, family: &str, style: TextStyle, width: Option<f32>) -> TextBlock {
+        let attrs = Attrs::new().family(Family::Name(family)).weight(style.weight);
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, style.line_height));
         buffer.set_size(width, None);
         buffer.set_wrap(Wrap::WordOrGlyph);
-        let mut attrs = Attrs::new()
-            .family(Family::Name(family))
-            .weight(style.weight);
-        if italic {
-            attrs = attrs.style(cosmic_text::Style::Italic);
-        }
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
-        if self.align_center {
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        self.block(&buffer, style)
+    }
+
+    /// Words to sing, set large: a little tighter, and in rows of about one length, so that no
+    /// word is left alone on the last.
+    pub fn layout_verse(&mut self, text: &str, style: TextStyle, width: f32, center: bool) -> TextBlock {
+        let attrs = Attrs::new()
+            .family(Family::Name(FAMILY))
+            .weight(style.weight)
+            .letter_spacing(-0.018);
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, style.line_height));
+        buffer.set_size(Some(width), None);
+        buffer.set_wrap(Wrap::WordOrGlyph);
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        if center {
             for line in buffer.lines.iter_mut() {
                 line.set_align(Some(cosmic_text::Align::Center));
             }
         }
         buffer.shape_until_scroll(&mut self.fonts, false);
+        let rows = buffer.layout_runs().count();
+        let mut narrow = width;
+        if rows > 1 {
+            // The narrowest that needs no more rows. A word is never broken for it.
+            let mut low = widest_word(text, &buffer).max(width * 0.45);
+            while narrow - low > width * 0.015 {
+                let middle = (low + narrow) * 0.5;
+                buffer.set_size(Some(middle), None);
+                buffer.shape_until_scroll(&mut self.fonts, false);
+                if buffer.layout_runs().count() <= rows {
+                    narrow = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            buffer.set_size(Some(narrow), None);
+            buffer.shape_until_scroll(&mut self.fonts, false);
+        }
+        let mut block = self.block(&buffer, style);
+        if center {
+            let dx = (width - narrow) * 0.5;
+            for glyph in &mut block.glyphs {
+                glyph.rect[0] += dx;
+                glyph.advance = glyph.advance.map(|x| x + dx);
+            }
+        }
+        block
+    }
 
+    /// The glyphs of a shaped buffer.
+    fn block(&mut self, buffer: &Buffer, style: TextStyle) -> TextBlock {
         let pad = tile_pad(style.size);
         let spread = pad as f32;
         let glow_sigma = style.size * 0.1;
@@ -404,5 +460,34 @@ mod tests {
             .take_while(|g| g.visual_line == 0)
             .count();
         assert!(first_line_glyphs > 0 && first_line_glyphs < block.glyphs.len());
+    }
+
+    #[test]
+    fn verses_leave_no_word_alone() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle {
+            size: 48.0,
+            line_height: 56.0,
+            weight: Weight::BOLD,
+        };
+        let text = "Waiting on a borrowed sun";
+        let mut widest = |text: &str| engine.layout_verse(text, style, 10_000.0, false).width;
+        // Just too narrow for all of it on one row.
+        let width = widest(text) - 10.0;
+        let whole = widest("borrowed");
+        let block = engine.layout_verse(text, style, width, false);
+        assert_eq!(block.lines.len(), 2);
+        let row = |k: u32| {
+            let of = block.glyphs.iter().filter(|g| g.visual_line == k);
+            of.fold(0.0f32, |w, g| w.max(g.advance[1]))
+        };
+        assert!(row(1) > whole, "more than the last word is on the last row");
+        // Centred, both rows are about the middle.
+        let block = engine.layout_verse(text, style, width, true);
+        for k in 0..2 {
+            let of = block.glyphs.iter().filter(|g| g.visual_line == k);
+            let (a, b) = of.fold((f32::MAX, 0.0f32), |(a, b), g| (a.min(g.advance[0]), b.max(g.advance[1])));
+            assert!(((a + b) * 0.5 - width * 0.5).abs() < 8.0, "{a} {b} of {width}");
+        }
     }
 }

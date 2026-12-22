@@ -122,7 +122,7 @@ pub fn cover_colour(cover: &Cover) -> CoverColour {
         .mips
         .iter()
         .find(|m| m.width() <= 64)
-        .unwrap_or(&cover.backdrop);
+        .unwrap_or(&cover.soft);
     let mut wheel = [0.0f32; 36];
     let mut total = 0.0f32;
     let mut count = 0usize;

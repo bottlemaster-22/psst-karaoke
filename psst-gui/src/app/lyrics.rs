@@ -10,22 +10,22 @@ use std::{
 
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, PointerButton, Rect, Sense,
-    Shape, Stroke, StrokeKind, Ui, ViewportCommand,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, ViewportCommand,
 };
 use psst_lyrics::{
     kinetic::{
         self,
-        music::{Music, Source, ENERGY_STEP},
+        music::{Music, Source},
         Backstage, Film, Kinetic,
     },
     Cover, LyricsPayload, Photo, Song, Stage, StageAction, TextEngine, TrackInfo,
 };
 
-use super::{chrome, jobs::Jobs, playback::Player, widgets, App};
+use super::{chrome, jobs::Jobs, playback::Player, player_bar, widgets, App};
 use crate::{
     data::{config::LyricsMode, Config, Track},
     dynamic::{self, Dynamic},
-    icons::{self, Icon},
+    icons::Icon,
     shell::Gpu,
     theme,
     webapi::WebApi,
@@ -184,6 +184,7 @@ impl Lyrics {
         if let Some(kinetic) = &mut self.kinetic {
             kinetic.set_offsets_ms(self.offset_ms, song_ms);
         }
+        self.give_heard();
     }
 
     /// The beat heard live of song `key`.
@@ -203,27 +204,49 @@ impl Lyrics {
         position.as_secs_f64() - self.offset_ms as f64 / 1000.0
     }
 
-    /// The song from start to end in [`CONTOUR`] steps, 0..1 each: how loud it is where Psst
-    /// has heard it, and how much is sung elsewhere. Empty when nothing is known.
+    /// The song's shape from start to end, 0..1 each: how loud it is where Psst has heard it,
+    /// and how much is sung elsewhere. Empty when nothing is known.
     pub fn contour(&self) -> &Arc<Vec<f32>> {
         &self.contour
     }
 
     fn shape(&mut self) {
         let duration = self.track.as_ref().map_or(0.0, |t| t.duration.as_secs_f32());
+        self.contour = Arc::new(psst_lyrics::contour(
+            duration,
+            self.heard().filter(|m| !m.energy.is_empty()),
+            self.song.as_deref(),
+        ));
+        self.give_heard();
+    }
+
+    /// The song as Psst has heard it: while it plays now, or when its film was made.
+    fn heard(&self) -> Option<&Music> {
         let live = match (&self.live, &self.key) {
             (Some((key, music)), Some(own)) if key == own => Some(music.as_ref()),
             _ => None,
         };
-        let filmed = match &self.film {
+        live.or(match &self.film {
             FilmState::Ready(film, _) if film.music.source == Source::Audio => Some(&film.music),
             _ => None,
+        })
+    }
+
+    /// Gives Simple lyrics the song's shape and its beat.
+    fn give_heard(&mut self) {
+        if self.stage.is_none() {
+            return;
+        }
+        let music = match (&self.live, &self.key) {
+            (Some((key, music)), Some(own)) if key == own => Some(music.clone()),
+            _ => self.heard().map(|m| Arc::new(m.clone())),
         };
-        self.contour = Arc::new(contour(
-            duration,
-            live.or(filmed).filter(|m| !m.energy.is_empty()),
-            self.song.as_deref(),
-        ));
+        // The song's own offset moves its words and not its beat.
+        let shift = self.song_offset_ms as f32 / 1000.0;
+        if let Some(stage) = &mut self.stage {
+            stage.set_contour(&self.contour);
+            stage.set_music(music, shift);
+        }
     }
 
     fn give_live(&mut self) {
@@ -400,7 +423,13 @@ impl Lyrics {
     }
 
     pub fn open(&mut self, view: LyricsView, _player: &Player, _dynamic: &Dynamic, jobs: &Jobs) {
+        let before = self.effective();
         self.view = Some(view);
+        if self.effective() != before {
+            if let Some(stage) = &mut self.stage {
+                stage.enter();
+            }
+        }
         self.active_at = Instant::now();
         self.synced = None;
         self.warm_up(jobs);
@@ -515,7 +544,9 @@ impl Lyrics {
                     if let (Some(cover), Some(key)) = (&self.cover, &self.key) {
                         stage.set_cover(key, cover);
                     }
+                    stage.enter();
                     self.stage = Some(stage);
+                    self.give_heard();
                     self.synced = None;
                 }
                 self.sync(player, false);
@@ -607,52 +638,6 @@ impl Lyrics {
     }
 }
 
-/// How many steps [`Lyrics::contour`] has.
-pub const CONTOUR: usize = 256;
-
-fn contour(duration: f32, heard: Option<&Music>, song: Option<&Song>) -> Vec<f32> {
-    let song = song.filter(|song| song.synced);
-    if duration <= 0.0 || (heard.is_none() && song.is_none()) {
-        return Vec::new();
-    }
-    let step = duration / CONTOUR as f32;
-    // How much is sung: the share of each step with a word in it, and how quick the words are.
-    let mut sung = vec![0.0f32; CONTOUR];
-    for word in song.iter().flat_map(|s| &s.lines).flat_map(|l| &l.words) {
-        let (a, b) = (word.start as f32 / step, (word.end as f32 / step).max(word.start as f32 / step));
-        let quick = (0.34 / (word.end - word.start).max(0.12) as f32).clamp(0.55, 1.5);
-        for (i, v) in sung.iter_mut().enumerate().take(b as usize + 1).skip(a as usize) {
-            *v += (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0) * quick;
-        }
-    }
-    let most = sung.iter().copied().fold(0.0f32, f32::max).max(0.01);
-    let mut out: Vec<f32> = sung.iter().map(|v| 0.1 + 0.8 * (v / most).powf(0.8)).collect();
-
-    if let Some(music) = heard {
-        // The loudest of each step, against the song's own quiet and loud.
-        let loud: Vec<f32> = (0..CONTOUR)
-            .map(|i| {
-                let a = (i as f32 * step / ENERGY_STEP) as usize;
-                let b = (((i + 1) as f32 * step / ENERGY_STEP) as usize).max(a + 1);
-                let part = music.energy.get(a..b.min(music.energy.len())).unwrap_or(&[]);
-                part.iter().map(|&v| v as f32).sum::<f32>() / part.len().max(1) as f32
-            })
-            .collect();
-        let mut known: Vec<f32> = loud.iter().copied().filter(|&v| v > 0.0).collect();
-        known.sort_by(f32::total_cmp);
-        if let (Some(&low), Some(&high)) = (
-            known.get(known.len() / 12),
-            known.get(known.len().saturating_sub(1 + known.len() / 40)),
-        ) {
-            for (v, loud) in out.iter_mut().zip(loud).filter(|(_, loud)| *loud > 0.0) {
-                let t = ((loud - low) / (high - low).max(1.0)).clamp(0.0, 1.0);
-                *v = 0.16 + 0.84 * t.powf(1.25);
-            }
-        }
-    }
-    out
-}
-
 const BAR_H: f32 = 56.0;
 
 /// The lyrics view and its controls, over the whole window.
@@ -699,6 +684,9 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
     let background = ui.interact(screen, Id::unique("lyrics-bg"), Sense::click());
     if let Some(stage) = &mut app.lyrics.stage {
         stage.set_controls_visible(active && effective == LyricsView::Simple);
+        stage.set_light(app.playing_look.light());
+        let track = app.player.now_track();
+        stage.set_liked(track.map(|track| app.lib.is_liked(&track.id)));
     }
     match effective {
         LyricsView::Simple => simple_input(app, ui, &background, pointer, scroll, ppp),
@@ -738,9 +726,11 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
     }
 
     if shown > 0.01 {
-        top_bar(app, ui, screen, shown, fullscreen);
+        let mut over = ui.new_child(UiBuilder::new().max_rect(screen));
+        over.set_opacity(shown);
+        top_bar(app, &mut over, screen, fullscreen);
         if effective == LyricsView::Dynamic {
-            transport(app, ui, screen, shown);
+            transport(app, &mut over, screen);
         }
     }
     if app.lyrics.view == Some(LyricsView::Dynamic) && !app.lyrics.film_ready() {
@@ -798,16 +788,20 @@ fn simple_input(
         }
         StageAction::Next => app.player.next(),
         StageAction::Previous => app.player.previous(),
+        StageAction::Like => {
+            if let Some(track) = app.player.now_track() {
+                app.lib.toggle_like(std::slice::from_ref(&track), &app.jobs);
+            }
+        }
     }
 }
 
-fn top_bar(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32, fullscreen: bool) {
+fn top_bar(app: &mut App, ui: &mut Ui, screen: Rect, fullscreen: bool) {
     let bar = Rect::from_min_size(screen.min, vec2(screen.width(), BAR_H));
-    let painter = ui.painter().clone();
     // A soft shade so the controls read over any frame.
-    painter.add(super::pages::gradient(
-        Rect::from_min_size(screen.min, vec2(screen.width(), BAR_H + 56.0)),
-        Color32::from_black_alpha((120.0 * shown) as u8),
+    ui.painter().add(super::pages::gradient(
+        Rect::from_min_size(screen.min, vec2(screen.width(), BAR_H + 64.0)),
+        Color32::from_black_alpha(140),
         Color32::TRANSPARENT,
     ));
 
@@ -826,25 +820,14 @@ fn top_bar(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32, fullscreen: boo
 
     // Close, at the left.
     let close =
-        Rect::from_center_size(pos2(screen.left() + 30.0, bar.center().y), vec2(36.0, 36.0));
-    let response = ui
-        .interact(close, Id::unique("lyrics-close"), Sense::click())
-        .on_hover_text("Close lyrics  (Esc)");
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("h"), response.hovered(), 0.1);
-    painter.circle_filled(
-        close.center(),
-        18.0,
-        Color32::from_white_alpha(((14.0 + 22.0 * hover) * shown) as u8),
-    );
-    icons::paint(
-        &painter,
-        Rect::from_center_size(close.center(), vec2(18.0, 18.0)),
-        Icon::ChevronDown,
-        Color32::WHITE.gamma_multiply(shown),
-    );
-    if response.clicked() {
+        Rect::from_center_size(pos2(screen.left() + 30.0, bar.center().y), vec2(38.0, 38.0));
+    let response = ui.interact(close, Id::unique("lyrics-close"), Sense::click());
+    widgets::paint_icon_button(ui, close, &response, Icon::ChevronDown, Some(theme::TEXT), true);
+    if response
+        .on_hover_text("Close lyrics  (Esc)")
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+    {
         if fullscreen {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Fullscreen(false));
@@ -853,60 +836,22 @@ fn top_bar(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32, fullscreen: boo
         return;
     }
 
-    // Simple · Dynamic, in the middle.
+    // Simple and Dynamic, in the middle, as the sections are in the title bar.
     let chosen = app.lyrics.view.unwrap_or(LyricsView::Simple);
-    let font = theme::semibold(12.5);
-    let labels = [
-        (LyricsView::Simple, "Simple"),
-        (LyricsView::Dynamic, "Dynamic"),
-    ];
-    let widths: Vec<f32> = labels
-        .iter()
-        .map(|(_, label)| widgets::measure(ui, label, font.clone()).x + 28.0)
-        .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 6.0;
-    let pill = Rect::from_center_size(pos2(screen.center().x, bar.center().y), vec2(total, 32.0));
-    painter.rect(
-        pill,
-        CornerRadius::same(16),
-        Color32::from_black_alpha((110.0 * shown) as u8),
-        Stroke::new(1.0, Color32::from_white_alpha((26.0 * shown) as u8)),
-        StrokeKind::Inside,
+    let tabs = [(LyricsView::Simple, "Simple"), (LyricsView::Dynamic, "Dynamic")];
+    let gap = 4.0;
+    let width = gap + tabs.iter().map(|(_, label)| widgets::nav_tab_width(ui, label)).sum::<f32>();
+    let mut nav = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_center_size(bar.center(), vec2(width, bar.height())))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let mut x = pill.left() + 3.0;
-    for ((view, label), width) in labels.iter().zip(widths) {
-        let rect = Rect::from_min_size(pos2(x, pill.top() + 3.0), vec2(width, pill.height() - 6.0));
-        let response = ui.interact(rect, Id::unique(("lyrics-mode", label)), Sense::click());
-        let on = chosen == *view;
-        if on {
-            painter.rect_filled(
-                rect,
-                CornerRadius::same(13),
-                Color32::WHITE.gamma_multiply(shown),
-            );
-        } else if response.hovered() {
-            painter.rect_filled(
-                rect,
-                CornerRadius::same(13),
-                Color32::from_white_alpha((20.0 * shown) as u8),
-            );
+    nav.spacing_mut().item_spacing.x = gap;
+    for (view, label) in tabs {
+        let on = chosen == view;
+        if widgets::nav_tab(&mut nav, label, on, app.accent).clicked() && !on {
+            switch(app, view);
         }
-        let color = if on {
-            Color32::from_rgb(0x10, 0x10, 0x12)
-        } else {
-            Color32::WHITE
-        };
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            *label,
-            font.clone(),
-            color.gamma_multiply(shown),
-        );
-        if response.clicked() && !on {
-            switch(app, *view);
-        }
-        x += width;
     }
 
     // Window buttons, at the right.
@@ -946,194 +891,92 @@ fn switch(app: &mut App, view: LyricsView) {
     app.save_soon();
 }
 
-/// Dynamic Lyrics' own transport: the film has none of its own.
-fn transport(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
-    let height = 104.0;
-    let area = Rect::from_min_max(pos2(screen.left(), screen.bottom() - height), screen.max);
-    let painter = ui.painter().clone();
-    painter.add(super::pages::gradient(
-        Rect::from_min_max(pos2(screen.left(), area.top() - 60.0), screen.max),
-        Color32::TRANSPARENT,
-        Color32::from_black_alpha((170.0 * shown) as u8),
-    ));
-    let white = Color32::WHITE.gamma_multiply(shown);
-    let dim = Color32::from_white_alpha((170.0 * shown) as u8);
-
-    // Progress, along the bottom.
+/// Dynamic Lyrics' own transport: the film has none of its own. It is laid out as the player is.
+fn transport(app: &mut App, ui: &mut Ui, screen: Rect) {
     let margin = 32.0;
-    let line_y = area.bottom() - 30.0;
-    let track = Rect::from_min_max(
-        pos2(area.left() + margin, line_y - 8.0),
-        pos2(area.right() - margin, line_y + 8.0),
+    let foot = Rect::from_min_max(
+        pos2(screen.left() + margin, screen.bottom() - 124.0),
+        pos2(screen.right() - margin, screen.bottom() - 20.0),
     );
-    let response = ui.interact(
-        track,
-        Id::unique("lyrics-progress"),
-        Sense::click_and_drag(),
-    );
-    let duration = app.player.duration().as_secs_f64();
-    let mut position = app.player.position().as_secs_f64();
-    if let (Some(at), true) = (
-        response.interact_pointer_pos(),
-        response.is_pointer_button_down_on(),
-    ) {
-        let fraction = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
-        position = fraction * duration;
-        ui.data_mut(|d| d.insert_temp(Id::unique("lyrics-scrub"), position));
-    }
-    if response.drag_stopped() || response.clicked() {
-        if let Some(target) = ui.data_mut(|d| d.remove_temp::<f64>(Id::unique("lyrics-scrub"))) {
-            app.player.seek(Duration::from_secs_f64(target));
-            app.lyrics.seeked(target);
-        }
-    }
-    let hover = ui.ctx().animate_bool_with_time(
-        response.id.with("h"),
-        response.hovered() || response.dragged(),
-        0.1,
-    );
-    let thickness = 3.0 + 2.0 * hover;
-    if app.player.is_playing() && shown > 0.0 && !response.dragged() {
-        widgets::repaint_progress(ui, position, duration, track.width());
-    }
-    let fraction = if duration > 0.0 {
-        (position / duration).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    let rail = Rect::from_min_max(
-        pos2(track.left(), line_y - thickness * 0.5),
-        pos2(track.right(), line_y + thickness * 0.5),
-    );
-    painter.rect_filled(
-        rail,
-        CornerRadius::same(3),
-        Color32::from_white_alpha((50.0 * shown) as u8),
-    );
-    let filled = Rect::from_min_max(
-        rail.min,
-        pos2(
-            rail.left() + widgets::progress_fill(ui, rail.width(), fraction),
-            rail.bottom(),
-        ),
-    );
-    painter.rect_filled(filled, CornerRadius::same(3), white);
-    if hover > 0.0 {
-        painter.circle_filled(pos2(filled.right(), line_y), 6.0 * hover, white);
-    }
-    let time_font = theme::medium(11.5);
-    painter.text(
-        pos2(track.left(), line_y + 16.0),
-        Align2::LEFT_CENTER,
-        widgets::duration(Duration::from_secs_f64(position)),
-        time_font.clone(),
-        dim,
-    );
-    painter.text(
-        pos2(track.right(), line_y + 16.0),
-        Align2::RIGHT_CENTER,
-        format!(
-            "-{}",
-            widgets::duration(Duration::from_secs_f64((duration - position).max(0.0)))
-        ),
-        time_font,
-        dim,
-    );
+    ui.painter().add(super::pages::gradient(
+        Rect::from_min_max(pos2(screen.left(), foot.top() - 90.0), screen.max),
+        Color32::TRANSPARENT,
+        Color32::from_black_alpha(205),
+    ));
 
-    // The song, at the left.
-    let row_y = line_y - 34.0;
-    if let Some(track_now) = app.player.now_track() {
-        let art =
-            Rect::from_center_size(pos2(area.left() + margin + 22.0, row_y), vec2(44.0, 44.0));
-        let url = track_now
+    // The song, along the bottom.
+    let line = Rect::from_min_max(pos2(foot.left(), foot.bottom() - 32.0), foot.max);
+    if let Some(at) = player_bar::seek_line(app, ui, line, Color32::from_white_alpha(66)) {
+        app.lyrics.seeked(at.as_secs_f64());
+    }
+
+    let row = Rect::from_min_max(foot.min, pos2(foot.right(), line.top() - 14.0));
+    let mid = row.center().y;
+    let clear = 96.0;
+    if let Some(track) = app.player.now_track() {
+        // Its cover, name and artists, and the heart.
+        let art = Rect::from_min_size(row.min, vec2(row.height(), row.height()));
+        let url = track
             .album
             .as_ref()
-            .and_then(|a| a.image(88.0, 88.0))
+            .and_then(|a| a.image(128.0, 128.0))
             .map(|i| i.url.to_string());
-        widgets::paint_cover(app, ui, art, url.as_deref(), 4.0);
-        if shown < 1.0 {
-            // Fade the artwork with the rest.
-            painter.rect_filled(
-                art,
-                CornerRadius::same(4),
-                Color32::from_black_alpha(((1.0 - shown) * 255.0) as u8),
-            );
+        widgets::paint_cover(app, ui, art, url.as_deref(), 8.0);
+        let x = art.right() + 14.0;
+        let width = (screen.center().x - clear - x - 44.0).max(60.0);
+        let title = widgets::poster_clipped(
+            ui.painter(),
+            pos2(x, mid - 11.0),
+            egui::Align::Min,
+            &track.name.to_uppercase(),
+            25.0,
+            width,
+            theme::TEXT,
+        );
+        let artist = widgets::text_clipped(
+            ui,
+            pos2(x, mid + 5.0),
+            &track.artist_names(),
+            theme::medium(13.0),
+            theme::TEXT_DIM,
+            width,
+        );
+        let heart = Rect::from_center_size(
+            pos2(title.right().max(artist.right()) + 26.0, mid),
+            vec2(34.0, 34.0),
+        );
+        let liked = app.lib.is_liked(&track.id);
+        let response = ui.interact(heart, Id::unique("lyrics-heart"), Sense::click());
+        widgets::paint_heart(ui, heart, &response, liked, app.accent);
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            app.lib.toggle_like(std::slice::from_ref(&track), &app.jobs);
         }
-        let text_x = art.right() + 12.0;
-        let width = (screen.width() * 0.3).max(160.0);
-        widgets::text_clipped(
-            ui,
-            pos2(text_x, row_y - 18.0),
-            &track_now.name,
-            theme::semibold(14.0),
-            white,
-            width,
-        );
-        widgets::text_clipped(
-            ui,
-            pos2(text_x, row_y + 2.0),
-            &track_now.artist_names(),
-            theme::body(12.5),
-            dim,
-            width,
-        );
     }
 
     // Previous, play, next, in the middle.
-    let centre = pos2(screen.center().x, row_y);
-    let buttons = [
-        (Icon::Previous, centre.x - 52.0, 18.0, "previous"),
-        (
-            if app.player.is_playing() {
-                Icon::Pause
-            } else {
-                Icon::Play
-            },
-            centre.x,
-            22.0,
-            "play",
-        ),
-        (Icon::Next, centre.x + 52.0, 18.0, "next"),
-    ];
-    for (icon, x, size, id) in buttons {
-        let rect = Rect::from_center_size(pos2(x, centre.y), vec2(44.0, 44.0));
-        let response = ui.interact(rect, Id::unique(("lyrics-transport", id)), Sense::click());
-        let hover = ui
-            .ctx()
-            .animate_bool_with_time(response.id.with("h"), response.hovered(), 0.1);
-        if id == "play" {
-            painter.circle_filled(rect.center(), 22.0, white);
-            icons::paint(
-                &painter,
-                Rect::from_center_size(rect.center(), vec2(size, size)),
-                icon,
-                Color32::from_rgb(0x10, 0x10, 0x12).gamma_multiply(shown),
-            );
-        } else {
-            if hover > 0.0 {
-                painter.circle_filled(
-                    rect.center(),
-                    20.0,
-                    Color32::from_white_alpha((24.0 * hover * shown) as u8),
-                );
-            }
-            icons::paint(
-                &painter,
-                Rect::from_center_size(rect.center(), vec2(size, size)),
-                icon,
-                white,
-            );
-        }
-        if response.clicked() {
-            match id {
-                "previous" => app.player.previous(),
-                "next" => app.player.next(),
-                _ => {
-                    app.player.toggle(&app.config);
-                    app.lyrics.toggled();
-                }
+    let centre = pos2(screen.center().x, mid);
+    for (icon, dx, tip) in [(Icon::Previous, -54.0, "Previous"), (Icon::Next, 54.0, "Next")] {
+        let rect = Rect::from_center_size(centre + vec2(dx, 0.0), vec2(42.0, 42.0));
+        let response = ui.interact(rect, Id::unique(("lyrics-transport", tip)), Sense::click());
+        widgets::paint_icon_button(ui, rect, &response, icon, Some(theme::TEXT), true);
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            match icon {
+                Icon::Previous => app.player.previous(),
+                _ => app.player.next(),
             }
         }
+    }
+    let disc = Rect::from_center_size(centre, vec2(50.0, 50.0));
+    let response = ui.interact(disc, Id::unique("lyrics-play"), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    let press = if response.is_pointer_button_down_on() { 0.93 } else { 1.0 };
+    let size = disc.width() * (1.0 + 0.06 * hover) * press;
+    widgets::play_disc(ui, centre, size, app.player.is_playing(), theme::TEXT, 1.0);
+    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        app.player.toggle(&app.config);
+        app.lyrics.toggled();
     }
 
     // Timing, at the right: the song's own lyric offset.
@@ -1142,43 +985,35 @@ fn transport(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
         0 => "Timing".to_string(),
         ms => format!("{:+.1} s", ms as f32 / 1000.0),
     };
-    let right = area.right() - margin;
-    let font = theme::medium(12.0);
-    let plus = Rect::from_center_size(pos2(right - 14.0, row_y), vec2(28.0, 28.0));
-    let text_w = widgets::measure(ui, &label, font.clone()).x;
-    let minus = Rect::from_center_size(pos2(plus.left() - text_w - 26.0, row_y), vec2(28.0, 28.0));
-    painter.text(
-        pos2((minus.right() + plus.left()) * 0.5, row_y),
+    let font = theme::medium(12.5);
+    let later = Rect::from_center_size(pos2(row.right() - 15.0, mid), vec2(30.0, 30.0));
+    let text_w = widgets::measure(ui, &label, font.clone()).x.max(44.0);
+    let earlier = Rect::from_center_size(pos2(later.left() - text_w - 31.0, mid), vec2(30.0, 30.0));
+    ui.painter().text(
+        pos2((earlier.right() + later.left()) * 0.5, mid),
         Align2::CENTER_CENTER,
         &label,
         font,
-        dim,
+        theme::TEXT_DIM,
     );
-    for (rect, delta, id, tip) in [
-        (minus, -100, "earlier", "Lyrics earlier  ( [ )"),
-        (plus, 100, "later", "Lyrics later  ( ] )"),
+    for (rect, delta, tip) in [
+        (earlier, -100, "Lyrics earlier  ( [ )"),
+        (later, 100, "Lyrics later  ( ] )"),
     ] {
         let response = ui
-            .interact(rect, Id::unique(("lyrics-timing", id)), Sense::click())
-            .on_hover_text(tip);
+            .interact(rect, Id::unique(("lyrics-timing", delta)), Sense::click())
+            .on_hover_text(tip)
+            .on_hover_cursor(CursorIcon::PointingHand);
         let hover = ui
             .ctx()
-            .animate_bool_with_time(response.id.with("h"), response.hovered(), 0.1);
-        painter.circle_filled(
-            rect.center(),
-            14.0,
-            Color32::from_white_alpha(((14.0 + 20.0 * hover) * shown) as u8),
-        );
+            .animate_bool(response.id.with("h"), response.hovered());
         let c = rect.center();
-        painter.line_segment(
-            [c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)],
-            Stroke::new(1.6, white),
-        );
+        let painter = ui.painter();
+        painter.circle_filled(c, 15.0, theme::mix(theme::SURFACE_HI, theme::BORDER, hover));
+        let stroke = Stroke::new(1.6, theme::TEXT);
+        painter.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
         if delta > 0 {
-            painter.line_segment(
-                [c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)],
-                Stroke::new(1.6, white),
-            );
+            painter.line_segment([c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)], stroke);
         }
         if response.clicked() {
             app.nudge_lyrics(delta);
@@ -1282,54 +1117,5 @@ fn unavailable(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
             app.dynamic
                 .enqueue_forced(vec![track], &app.jobs, &app.config);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use psst_lyrics::{LyricLine, LyricsStatus};
-
-    use super::*;
-
-    fn song() -> Song {
-        let line = |start_ms: u64, text: &str| LyricLine {
-            start_ms,
-            end_ms: 0,
-            text: text.into(),
-            words: Vec::new(),
-        };
-        Song::build(
-            LyricsStatus::Synced,
-            &[line(20_000, "one two three four"), line(24_000, "five six"), line(60_000, "seven")],
-            100.0,
-        )
-    }
-
-    #[test]
-    fn the_shape_follows_the_words() {
-        let shape = contour(100.0, None, Some(&song()));
-        assert_eq!(shape.len(), CONTOUR);
-        let at = |t: f32| shape[(t / 100.0 * CONTOUR as f32) as usize];
-        assert!(at(21.0) > 0.4, "sung: {}", at(21.0));
-        assert!(at(5.0) < 0.2, "before the words: {}", at(5.0));
-        assert!(at(45.0) < 0.2, "between them: {}", at(45.0));
-    }
-
-    #[test]
-    fn the_shape_follows_what_was_heard() {
-        // Heard for the first half only, loud in its second quarter.
-        let mut music = Music { source: Source::Audio, ..Music::default() };
-        music.energy = (0..1000)
-            .map(|i| match i {
-                0..=249 => 60,
-                250..=499 => 220,
-                _ => 0,
-            })
-            .collect();
-        let shape = contour(100.0, Some(&music), Some(&song()));
-        let at = |t: f32| shape[(t / 100.0 * CONTOUR as f32) as usize];
-        assert!(at(10.0) < 0.3 && at(40.0) > 0.9, "{} {}", at(10.0), at(40.0));
-        assert!(at(60.5) > 0.3, "not heard there yet, so the words stand in: {}", at(60.5));
-        assert!(contour(100.0, None, None).is_empty());
     }
 }

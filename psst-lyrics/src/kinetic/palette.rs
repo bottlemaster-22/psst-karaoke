@@ -179,7 +179,7 @@ pub fn read(cover: &Cover) -> CoverColours {
         .mips
         .iter()
         .find(|m| m.width() <= 64)
-        .unwrap_or(&cover.backdrop);
+        .unwrap_or(&cover.soft);
     let pixels: Vec<Lab> = image
         .pixels()
         .map(|p| oklab([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]))

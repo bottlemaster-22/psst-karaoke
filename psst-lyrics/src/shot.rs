@@ -6,6 +6,7 @@ use std::{path::PathBuf, sync::Arc, time::Instant};
 use crate::{
     cover, demo,
     gpu::{Frame, Renderer},
+    ipc::{LyricsPayload, TrackInfo},
     kinetic::{self, Kinetic},
     scene::Scene,
     text::TextEngine,
@@ -25,6 +26,20 @@ pub struct Shot {
     pub pointer: Option<(f32, f32)>,
     /// Hide the transport controls, as after the mouse rests.
     pub idle: bool,
+    /// Lines in the middle of their column.
+    pub center: bool,
+    /// A song folder as Psst keeps it, in place of a demo track; no words are printed.
+    pub song: Option<PathBuf>,
+    /// A steady beat at this tempo, as if heard, when the song folder has none.
+    pub bpm: Option<f32>,
+    /// Song times to show in one sheet, in order, instead of the frame at `at`.
+    pub times: Vec<f64>,
+    /// Frames across the sheet.
+    pub columns: u32,
+    /// The other demo song comes on this many seconds in.
+    pub change: Option<f64>,
+    /// The view is opened at this song time.
+    pub open: Option<f64>,
 }
 
 impl Default for Shot {
@@ -39,6 +54,13 @@ impl Default for Shot {
             help: false,
             pointer: None,
             idle: false,
+            center: false,
+            song: None,
+            bpm: None,
+            times: Vec::new(),
+            columns: 2,
+            change: None,
+            open: None,
         }
     }
 }
@@ -99,12 +121,29 @@ fn setup(shot: &Shot) -> Result<Offscreen, String> {
     let text = TextEngine::new();
     let mut scene = Scene::new(shot.width as f32, shot.height as f32, shot.scale);
 
-    let track = &demo::tracks()[shot.track % 2];
-    scene.set_track(Some(track.info.clone()));
-    scene.set_lyrics(&track.lyrics());
-    let art = cover::from_image(demo::cover(shot.track));
+    let (info, lyrics, art, heard) = match &shot.song {
+        Some(dir) => kept_song(dir)?,
+        None => {
+            let track = &demo::tracks()[shot.track % 2];
+            let art = cover::from_image(demo::cover(shot.track));
+            (track.info.clone(), track.lyrics(), art, None)
+        }
+    };
+    let duration = info.duration_ms as f32 / 1000.0;
+    let music = heard.or_else(|| {
+        let mut music = steady_beat(shot.bpm?, duration).hear(duration).0;
+        music.source = kinetic::music::Source::Audio;
+        Some(music)
+    });
+    scene.set_text_style(1.0, shot.center);
+    scene.set_track(Some(info));
+    scene.set_lyrics(&lyrics);
+    let shape = crate::contour(duration, music.as_ref().filter(|m| !m.energy.is_empty()), Some(scene.song()));
+    scene.set_contour(&Arc::new(shape));
+    scene.set_music(music.map(Arc::new), 0.0);
+    scene.set_liked(Some(shot.track.is_multiple_of(2)));
     renderer.set_art(&art);
-    scene.set_art(art.accent, art.luma);
+    scene.set_art(art.light);
     scene.set_playing(true);
     Ok(Offscreen {
         renderer,
@@ -116,6 +155,19 @@ fn setup(shot: &Shot) -> Result<Offscreen, String> {
 }
 
 impl Offscreen {
+    /// Another demo song comes on.
+    fn play(&mut self, track: usize) {
+        let song = &demo::tracks()[track % 2];
+        let art = cover::from_image(demo::cover(track));
+        self.scene.set_track(Some(song.info.clone()));
+        self.scene.set_lyrics(&song.lyrics());
+        let duration = song.info.duration_ms as f32 / 1000.0;
+        let shape = crate::contour(duration, None, Some(self.scene.song()));
+        self.scene.set_contour(&Arc::new(shape));
+        self.renderer.set_art(&art);
+        self.scene.set_art(art.light);
+    }
+
     fn step(&mut self, wall: f64, song_t: f64, dt: f32) {
         self.scene.update(&mut self.text, wall, song_t, dt);
         self.renderer.sync_atlas(&mut self.text.atlas);
@@ -151,39 +203,92 @@ impl Offscreen {
     }
 }
 
-/// Plays the demo up to `shot.at` and saves that frame as a PNG.
+/// A song Psst kept: what it is, its words, its cover, and what was heard of it.
+#[allow(clippy::type_complexity)]
+fn kept_song(
+    dir: &std::path::Path,
+) -> Result<(TrackInfo, LyricsPayload, cover::Cover, Option<kinetic::music::Music>), String> {
+    let read = |name: &str| std::fs::read(dir.join(name)).map_err(|err| format!("cannot read {name}: {err}"));
+    let lyrics: LyricsPayload =
+        serde_json::from_slice(&read("lyrics.json")?).map_err(|err| format!("lyrics.json: {err}"))?;
+    let film: kinetic::Film = serde_json::from_slice(&read("film.json")?).map_err(|err| format!("film.json: {err}"))?;
+    let art = read("cover.jpg").map(|b| crate::stage::decode_cover(&b)).unwrap_or_else(|_| cover::placeholder());
+    let heard = read("heard.bin")
+        .ok()
+        .and_then(|b| kinetic::hearing::Heard::load(&mut b.as_slice()).ok())
+        .and_then(|heard| heard.hear(film.duration));
+    let info = TrackInfo {
+        id: lyrics.track_id.clone(),
+        title: film.title,
+        artist: film.artist,
+        album: film.album,
+        duration_ms: (film.duration * 1000.0) as u64,
+    };
+    Ok((info, lyrics, art, heard.map(|h| h.music)))
+}
+
+/// Plays the song up to `shot.at`, or to each of `shot.times`, and saves what is seen as a PNG.
 pub fn screenshot(shot: &Shot, out: &PathBuf) -> Result<(), String> {
     let mut offscreen = setup(shot)?;
-    // Play the seconds before, so everything has settled the way it would on screen.
-    let fps = 60.0;
-    let start = (shot.at - 5.0).max(0.0);
-    let mut t = start;
+    let times = if shot.times.is_empty() {
+        vec![shot.at]
+    } else {
+        shot.times.clone()
+    };
+    let columns = shot.columns.clamp(1, times.len() as u32);
+    let rows = (times.len() as u32).div_ceil(columns);
+    let mut sheet = image::RgbaImage::new(shot.width * columns, shot.height * rows);
+    let step = 1.0 / 60.0;
+    let mut wall = 0.0;
+    let mut t = f64::NEG_INFINITY;
     let mut first = true;
-    while t < shot.at {
-        if shot.help && first {
-            offscreen.scene.toggle_help();
+    let mut change = shot.change;
+    let mut open = shot.open;
+    for (index, &at) in times.iter().enumerate() {
+        // Play the seconds before, so everything has settled the way it would on screen.
+        if at < t || at - t > 5.0 {
+            t = (at - 5.0).max(0.0);
         }
-        if let Some((x, y)) = shot.pointer {
-            offscreen.scene.pointer_moved(x, y);
+        let mut frame = 0u64;
+        while t < at {
+            if shot.help && first {
+                offscreen.scene.toggle_help();
+            }
+            if let Some((x, y)) = shot.pointer {
+                offscreen.scene.pointer_moved(x, y);
+            }
+            if shot.idle && wall > 0.2 {
+                offscreen.scene.set_controls_visible(false);
+            }
+            if shot.paused && t > at - 1.0 {
+                offscreen.scene.set_playing(false);
+            }
+            if change.is_some_and(|change| t >= change) {
+                change = None;
+                offscreen.play(shot.track + 1);
+            }
+            if open.is_some_and(|open| t >= open) {
+                open = None;
+                offscreen.scene.enter();
+            }
+            offscreen.step(wall, t, step as f32);
+            first = false;
+            frame += 1;
+            t += step;
+            wall += step;
+            // Let the GPU catch up now and then, as vsync would.
+            if frame.is_multiple_of(60) {
+                offscreen.draw(t);
+            }
         }
-        if shot.idle && t > start + 0.2 {
-            offscreen.scene.set_controls_visible(false);
-        }
-        if shot.paused && t > shot.at - 1.0 {
-            offscreen.scene.set_playing(false);
-        }
-        offscreen.step(t, t, (1.0 / fps) as f32);
-        // Draw now and then, as a window would, so the backdrop crossfade happens.
-        if first || (((t - start) * fps).round() as u64).is_multiple_of(30) {
-            offscreen.draw(t);
-        }
-        first = false;
-        t += 1.0 / fps;
+        offscreen.step(wall, at, step as f32);
+        offscreen.draw(at);
+        t = at;
+        let image = offscreen.read_back(shot.width, shot.height)?;
+        let (x, y) = (index as u32 % columns * shot.width, index as u32 / columns * shot.height);
+        image::imageops::replace(&mut sheet, &image, x as i64, y as i64);
     }
-    offscreen.step(shot.at, shot.at, (1.0 / fps) as f32);
-    offscreen.draw(shot.at);
-    let image = offscreen.read_back(shot.width, shot.height)?;
-    image
+    sheet
         .save(out)
         .map_err(|err| format!("cannot save {}: {err}", out.display()))?;
     Ok(())

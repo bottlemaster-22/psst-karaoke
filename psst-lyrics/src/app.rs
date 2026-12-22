@@ -382,7 +382,7 @@ impl App {
         if self.scene.track_id() != Some(track_id.as_str()) {
             return;
         }
-        self.scene.set_art(cover.accent, cover.luma);
+        self.scene.set_art(cover.light);
         match &mut self.gfx {
             Some(gfx) => gfx.renderer.set_art(&cover),
             None => self.pending_art = Some(cover),
@@ -441,6 +441,8 @@ impl App {
             Action::PlayPause => self.play_pause(),
             Action::Next => self.skip(1),
             Action::Previous => self.skip(-1),
+            // This window has no library to save to, and shows no heart.
+            Action::Like => {}
         }
     }
 

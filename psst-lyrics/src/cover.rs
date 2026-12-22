@@ -1,21 +1,23 @@
-//! Cover art: a mip chain for the sharp cover, a small soft copy that the background shader
-//! stirs into the moving backdrop, and colours picked from the art.
+//! Cover art: a mip chain for the sharp cover, the light it throws into the room, and what
+//! Dynamic Lyrics read its mood from.
 
 use image::{imageops, imageops::FilterType, Rgba, RgbaImage};
 
-/// Side of the backdrop texture. The shader blurs it further by sampling it bilinearly.
-pub const BACKDROP_SIZE: u32 = 64;
+use crate::light::Light;
+
 const MAX_SIZE: u32 = 640;
+/// Side of the soft copy.
+const SOFT_SIZE: u32 = 64;
 
 #[derive(Clone)]
 pub struct Cover {
     /// The cover, largest first, each half the size of the one before.
     pub mips: Vec<RgbaImage>,
-    pub backdrop: RgbaImage,
-    /// A light colour from the art, for the glow on held notes.
-    pub accent: [f32; 3],
-    /// Average brightness, 0 to 1: bright art gets a darker backdrop so white text stays legible.
+    /// A small soft copy, for what its colours are like on the whole.
+    pub soft: RgbaImage,
+    /// Average brightness, 0 to 1.
     pub luma: f32,
+    pub light: Light,
 }
 
 pub fn decode(bytes: &[u8]) -> Option<Cover> {
@@ -39,9 +41,7 @@ pub fn from_image(image: RgbaImage) -> Cover {
     if side > MAX_SIZE {
         image = imageops::resize(&image, MAX_SIZE, MAX_SIZE, FilterType::Triangle);
     }
-    let small = imageops::resize(&image, BACKDROP_SIZE, BACKDROP_SIZE, FilterType::Triangle);
-    let backdrop = box_blur(&small, 2, 2);
-    let (accent, luma) = colors(&small);
+    let small = imageops::resize(&image, SOFT_SIZE, SOFT_SIZE, FilterType::Triangle);
 
     let mut mips = vec![image];
     while mips.last().is_some_and(|m| m.width() > 16) {
@@ -49,11 +49,12 @@ pub fn from_image(image: RgbaImage) -> Cover {
         let (w, h) = ((last.width() / 2).max(1), (last.height() / 2).max(1));
         mips.push(imageops::resize(last, w, h, FilterType::Triangle));
     }
+    let pixels: Vec<[u8; 3]> = small.pixels().map(|p| [p[0], p[1], p[2]]).collect();
     Cover {
         mips,
-        backdrop,
-        accent,
-        luma,
+        soft: box_blur(&small, 2, 2),
+        luma: luma(&small),
+        light: Light::of(&pixels),
     }
 }
 
@@ -84,7 +85,7 @@ pub fn photo(image: &RgbaImage) -> Photo {
         mips.push(imageops::resize(last, side, side, FilterType::Triangle));
     }
     let small = mips.iter().find(|m| m.width() <= 32).unwrap_or(&mips[0]);
-    let (_, luma) = colors(small);
+    let luma = luma(small);
     Photo { mips, aspect, luma }
 }
 
@@ -138,10 +139,9 @@ pub fn keep_photo(bytes: &[u8]) -> Option<KeptPhoto> {
         let p = small.get_pixel(x, y).0;
         Rgba([p[0], p[1], p[2], 255])
     });
-    let (_, luma) = colors(&rgba);
     Some(KeptPhoto {
         jpeg,
-        luma,
+        luma: luma(&rgba),
         aspect: w as f32 / h as f32,
     })
 }
@@ -214,49 +214,13 @@ fn box_blur(image: &RgbaImage, radius: i32, passes: usize) -> RgbaImage {
     })
 }
 
-/// A light accent colour (the most vivid part of the art) and the average brightness.
-fn colors(image: &RgbaImage) -> ([f32; 3], f32) {
-    let mut scored: Vec<(f32, [f32; 3])> =
-        Vec::with_capacity((image.width() * image.height()) as usize);
-    let mut luma_sum = 0.0;
-    for p in image.pixels() {
-        let rgb = [
-            p[0] as f32 / 255.0,
-            p[1] as f32 / 255.0,
-            p[2] as f32 / 255.0,
-        ];
-        luma_sum += 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-        let max = rgb[0].max(rgb[1]).max(rgb[2]);
-        let min = rgb[0].min(rgb[1]).min(rgb[2]);
-        let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
-        scored.push((saturation * (max + 0.15), rgb));
-    }
-    let luma = luma_sum / scored.len().max(1) as f32;
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let top = &scored[..(scored.len() / 5).max(1)];
-    let mut rgb = [0.0f32; 3];
-    for (_, c) in top {
-        for i in 0..3 {
-            rgb[i] += c[i];
-        }
-    }
-    for value in &mut rgb {
-        *value /= top.len() as f32;
-    }
-    // Brighten to a glow: keep the hue, cap the saturation.
-    let max = rgb[0].max(rgb[1]).max(rgb[2]).max(1e-3);
-    let min = rgb[0].min(rgb[1]).min(rgb[2]);
-    let saturation = ((max - min) / max).clamp(0.0, 0.6);
-    let mut accent = [0.0; 3];
-    for i in 0..3 {
-        let hue = if max - min > 1e-3 {
-            (rgb[i] - min) / (max - min)
-        } else {
-            1.0
-        };
-        accent[i] = 1.0 - saturation * (1.0 - hue);
-    }
-    (accent, luma)
+/// Average brightness, 0 to 1.
+fn luma(image: &RgbaImage) -> f32 {
+    let sum: f32 = image
+        .pixels()
+        .map(|p| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32)
+        .sum();
+    sum / 255.0 / (image.width() * image.height()).max(1) as f32
 }
 
 #[cfg(test)]
@@ -264,32 +228,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn makes_a_square_mip_chain_and_a_backdrop() {
-        let image = RgbaImage::from_fn(900, 700, |x, _| Rgba([(x % 256) as u8, 40, 200, 255]));
+    fn makes_a_square_mip_chain_and_a_light() {
+        let image = RgbaImage::from_fn(900, 700, |x, _| Rgba([(x % 90) as u8, 40, 200, 255]));
         let cover = from_image(image);
         assert_eq!(cover.mips[0].dimensions(), (640, 640));
         for pair in cover.mips.windows(2) {
             assert_eq!(pair[1].width(), (pair[0].width() / 2).max(1));
         }
         assert!(cover.mips.last().unwrap().width() <= 16);
-        assert_eq!(cover.backdrop.dimensions(), (BACKDROP_SIZE, BACKDROP_SIZE));
-        // Blue art gives a bluish, light accent.
-        assert!(cover.accent[2] >= cover.accent[1], "{:?}", cover.accent);
-        assert!(
-            cover.accent.iter().all(|c| *c > 0.35 && *c <= 1.0),
-            "{:?}",
-            cover.accent
-        );
-        assert!(cover.luma > 0.0 && cover.luma < 1.0);
+        let [r, g, b] = cover.light.accent;
+        assert!(b > r && b > g, "blue art, blue light: {:?}", cover.light);
     }
 
     #[test]
-    fn gray_art_gives_a_white_accent() {
-        let cover = from_image(RgbaImage::from_pixel(64, 64, Rgba([120, 120, 120, 255])));
-        assert!(
-            cover.accent.iter().all(|c| (*c - 1.0).abs() < 1e-3),
-            "{:?}",
-            cover.accent
-        );
+    fn brightness_is_that_of_the_whole_picture() {
+        let half = RgbaImage::from_fn(64, 64, |x, _| if x < 32 { Rgba([255; 4]) } else { Rgba([0, 0, 0, 255]) });
+        assert!((luma(&half) - 0.5).abs() < 0.01);
     }
 }

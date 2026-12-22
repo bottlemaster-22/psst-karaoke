@@ -9,6 +9,8 @@ use egui::{
     pos2, Color32, ColorImage, Context, Mesh, Painter, Rect, Shape, TextureHandle, TextureOptions,
 };
 
+use psst_lyrics::light::{self, lerp, smooth, NIGHT};
+
 use super::images::THUMB;
 use crate::theme::{self, Look};
 
@@ -128,28 +130,18 @@ fn sheet(texture: &TextureHandle, screen: Rect, rect: Rect, alpha: [f32; 2]) -> 
 /// little light.
 pub fn shade(color: Color32, l: f32, strength: f32) -> Color32 {
     let [_, chroma, hue] = theme::to_oklch(color);
-    theme::oklch(l, chroma * strength, theme::dim_hue(hue, smooth(0.16, 0.5, l)))
-}
-
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
+    theme::oklch(l, chroma * strength, light::dim_hue(hue, smooth(0.16, 0.5, l)))
 }
 
 /// The light: a night in the look's shadow colour, with lamps outside the window in the look's
-/// two colours. Two hang above it and two are low, so that the foot of the page is not a hole.
-/// The picture's own light and dark bend their shapes.
+/// two colours. The picture's own light and dark bend their shapes.
 fn compose(look: Look, thumb: Option<&[[u8; 3]]>) -> ColorImage {
     let n = THUMB;
     let field: Vec<f32> = match thumb.filter(|t| t.len() == n * n) {
         Some(pixels) => {
             let mut field: Vec<f32> = pixels
                 .iter()
-                .map(|p| theme::to_oklab(p.map(|v| v as f32 / 255.0))[0])
+                .map(|p| light::to_oklab(p.map(|v| v as f32 / 255.0))[0])
                 .collect();
             for radius in [3, 3, 2] {
                 field = blur(&field, n, radius);
@@ -160,21 +152,9 @@ fn compose(look: Look, thumb: Option<&[[u8; 3]]>) -> ColorImage {
         None => vec![0.0; n * n],
     };
 
-    let [_, _, night_hue] = theme::to_oklch(look.deep);
-    let night_chroma = theme::to_oklch(look.deep)[1];
-    // A grey picture gets a darker room with a paler light: grey at half light is only dull.
-    let lamp = |color: Color32, light: f32| {
-        let [_, c, h] = theme::to_oklch(color);
-        let full = smooth(0.02, 0.1, c);
-        (lerp(light * 0.72, light, full), c * lerp(0.25, 1.0, full), h)
-    };
-    let (first, second) = (look.accent, look.second);
-    let lamps = [
-        (lamp(first, 0.49), [0.08, -0.16], [0.60, 0.74], 1.0),
-        (lamp(second, 0.46), [1.02, -0.14], [0.44, 0.66], 0.95),
-        (lamp(second, 0.38), [1.06, 1.12], [0.50, 0.42], 0.80),
-        (lamp(first, 0.33), [-0.06, 1.16], [0.36, 0.32], 0.70),
-    ];
+    let throws = look.light();
+    let [night_chroma, night_hue] = throws.night();
+    let lamps = throws.lamps();
     let turn = night_hue.to_radians();
     let [w, h] = SIZE;
     let mut pixels = Vec::with_capacity(w * h);
@@ -187,8 +167,8 @@ fn compose(look: Look, thumb: Option<&[[u8; 3]]>) -> ColorImage {
                 u + 0.045 * (v * 5.3 + turn).sin() + 0.02 * (v * 11.0 + u * 5.0).sin(),
                 v + 0.05 * (u * 4.4 + turn * 1.7).sin() + 0.02 * (u * 9.0 - v * 4.0).cos(),
             );
-            let night = lerp(0.175, 0.125, smooth(0.0, 0.8, v));
-            let mut light = night;
+            let night = lerp(NIGHT[0], NIGHT[1], smooth(0.0, 0.8, v));
+            let mut bright = night;
             let (mut a, mut b, mut sum) = (0.0, 0.0, 0.0);
             let mut add = |weight: f32, chroma: f32, hue: f32| {
                 let (sin, cos) = hue.to_radians().sin_cos();
@@ -197,20 +177,16 @@ fn compose(look: Look, thumb: Option<&[[u8; 3]]>) -> ColorImage {
                 sum += weight;
             };
             add(0.012, night_chroma, night_hue);
-            for ((peak, chroma, hue), at, wide, strength) in lamps {
-                let (dx, dy) = ((pu - at[0]) / wide[0], (pv - at[1]) / wide[1]);
-                let lit = strength * (1.0 + 0.22 * bend) * (-(dx * dx + dy * dy)).exp();
-                light += (peak - night) * lit;
+            for lamp in &lamps {
+                let (dx, dy) = ((pu - lamp.at[0]) / lamp.wide[0], (pv - lamp.at[1]) / lamp.wide[1]);
+                let lit = lamp.strength * (1.0 + 0.22 * bend) * (-(dx * dx + dy * dy)).exp();
+                bright += (lamp.light - night) * lit;
                 // The stronger lamp keeps its colour: an even mix of two is mud.
-                add(
-                    lit * lit,
-                    lerp(night_chroma, chroma * 0.92, lit.powf(0.6)),
-                    theme::dim_hue(hue, lit.powf(0.8)),
-                );
+                let [chroma, hue] = lamp.color(lit, night_chroma);
+                add(lit * lit, chroma, hue);
             }
             let (a, b) = (a / sum, b / sum);
-            let light = light.min(0.49);
-            let rgb = theme::shown(light, a.hypot(b), b.atan2(a).to_degrees());
+            let rgb = light::shown(bright.min(0.49), a.hypot(b), b.atan2(a).to_degrees());
             // Rounded with a little noise, or the long dark slopes would show their steps.
             let noise = grain(x, y);
             let to = |v: f32| (v * 255.0 + noise).clamp(0.0, 255.0) as u8;
