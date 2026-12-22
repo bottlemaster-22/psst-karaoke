@@ -380,6 +380,26 @@ impl App {
 
     /// The most frames a second the lyrics draw at; fewer while another window, such as a
     /// game, has the focus.
+    /// What is on screen, for the log: the kind of page and nothing of what is on it.
+    pub fn place(&self) -> &'static str {
+        match self.lyrics.effective() {
+            Some(lyrics::LyricsView::Simple) => return "Simple lyrics",
+            Some(lyrics::LyricsView::Dynamic) => return "Dynamic lyrics",
+            None => {}
+        }
+        match &self.route {
+            Route::Home => "Home",
+            Route::Search(_) => "Search",
+            Route::Library(_) => "Library",
+            Route::Liked => "Liked Songs",
+            Route::Playlist(_) => "a playlist",
+            Route::Album(_) => "an album",
+            Route::Artist(_) => "an artist",
+            Route::Queue => "Queue",
+            Route::Settings(_) => "Settings",
+        }
+    }
+
     pub fn fps_cap(&self, display_hz: f64, focused: bool) -> f64 {
         let hz = self.config.fps_cap.hz(display_hz);
         if focused {

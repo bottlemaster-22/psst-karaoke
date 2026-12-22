@@ -148,7 +148,7 @@ struct Running {
     /// The window's contents must be drawn again whatever the interface paints: after a
     /// resize, a lost surface, or coming back into view.
     must_draw: bool,
-    /// Frame accounting, while Settings shows it or PSST_FRAME_STATS is set.
+    /// Frame accounting: for the log, for PSST_FRAME_STATS and for Settings.
     perf: Option<Perf>,
     timer: Option<psst_lyrics::GpuTimer>,
     perf_env: bool,
@@ -503,11 +503,7 @@ impl Running {
             self.wake(Wake::App);
             self.egui_dirty = true;
         }
-        if let (Some(perf), Some(timer)) = (&mut self.perf, &mut self.timer) {
-            let frames = timer.collect(&self.gpu.device);
-            self.app.lyrics.timed(&frames);
-            perf.gpu(frames);
-        }
+        self.collect();
         if self.minimized {
             return false;
         }
@@ -759,36 +755,48 @@ impl Running {
         }
     }
 
-    /// Starts or stops frame accounting as Settings asks, and hands out each second's report.
-    /// Gives when to look again.
-    fn measure(&mut self) -> Option<Instant> {
-        let wanted = self.perf_env || self.app.config.show_frame_cost;
-        if !wanted {
-            self.perf = None;
-            self.timer = None;
-            self.app.perf = None;
-            return None;
+    /// Takes in what the last frames cost the graphics card.
+    fn collect(&mut self) {
+        if let (Some(perf), Some(timer)) = (&mut self.perf, &mut self.timer) {
+            let frames = timer.collect(&self.gpu.device);
+            if !frames.is_empty() {
+                self.app.lyrics.timed(&frames);
+                perf.gpu(frames, timer.parts());
+            }
         }
+    }
+
+    /// Sums up the second that just ended, for the log, and for Settings where it is shown.
+    /// Gives when to look again: only there, for the log alone is not worth waking up.
+    fn measure(&mut self) -> Option<Instant> {
+        let shown = self.app.config.show_frame_cost;
+        let loud = self.perf_env || shown;
         if self.perf.is_none() {
             self.perf = Some(Perf::new(self.perf_env));
             self.timer = psst_lyrics::GpuTimer::new(&self.gpu.device, &self.gpu.queue);
         }
-        let perf = self.perf.as_mut()?;
-        if let Some(timer) = &mut self.timer {
-            let frames = timer.collect(&self.gpu.device);
-            self.app.lyrics.timed(&frames);
-            perf.gpu(frames);
+        if !shown {
+            self.app.perf = None;
         }
-        if let Some(report) = perf.tick(self.timer.is_some()) {
-            self.app.perf = Some(report);
-            if self.app.config.show_frame_cost {
+        let perf = self.perf.as_mut()?;
+        perf.quiet = !loud;
+        if !loud && (perf.idle() || perf.next_report() > Instant::now()) {
+            return None;
+        }
+        self.collect();
+        let perf = self.perf.as_mut()?;
+        let (app, size, refresh) = (&self.app, self.window.inner_size(), self.refresh_hz);
+        let place = || format!("{} at {}×{}, {refresh:.0} Hz", app.place(), size.width, size.height);
+        if let Some(report) = perf.tick(self.timer.is_some(), place) {
+            self.app.perf = shown.then_some(report);
+            if shown {
                 // The numbers on screen change once a second.
                 perf.wake(Wake::App);
                 self.egui_dirty = true;
                 self.window.request_redraw();
             }
         }
-        Some(perf.next_report())
+        loud.then(|| perf.next_report())
     }
 
     /// The soonest the next frame may start, under the frame cap: a whole number of the

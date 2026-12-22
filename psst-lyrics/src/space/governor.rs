@@ -92,7 +92,9 @@ impl Load {
 
 /// Watches over one stage.
 pub struct Governor {
+    /// Its own, made once nobody else times the frames.
     timer: Option<GpuTimer>,
+    queue: wgpu::Queue,
     load: Load,
     /// Held at one step, whatever it costs.
     pinned: Option<usize>,
@@ -100,10 +102,11 @@ pub struct Governor {
 
 impl Governor {
     /// `PSST_DETAIL` holds it at one step: 0 is the finest.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(queue: &wgpu::Queue) -> Self {
         let pinned = std::env::var("PSST_DETAIL").ok().and_then(|v| v.parse::<usize>().ok());
         Self {
-            timer: GpuTimer::new(device, queue),
+            timer: None,
+            queue: queue.clone(),
             load: Load::new(LAST.load(Ordering::Relaxed), Instant::now()),
             pinned: pinned.map(|s| s.min(DETAILS.len() - 1)),
         }
@@ -127,7 +130,11 @@ impl Governor {
                 self.load.note(now, ms);
             }
         }
+        let was = self.load.step;
         let step = self.load.decide(now);
+        if step != was {
+            log::info!("Dynamic Lyrics: drawing at step {step} of {}, was {was}", DETAILS.len() - 1);
+        }
         LAST.store(step, Ordering::Relaxed);
         step
     }
@@ -140,9 +147,15 @@ impl Governor {
         }
     }
 
-    /// The timer to time the next frame with.
-    pub fn timer(&self) -> Option<&GpuTimer> {
-        self.timer.as_ref().filter(|_| self.pinned.is_none())
+    /// The timer to time the next frame with, when nobody else does.
+    pub fn timer(&mut self, device: &wgpu::Device) -> Option<&GpuTimer> {
+        if self.pinned.is_some() {
+            return None;
+        }
+        if self.timer.is_none() {
+            self.timer = GpuTimer::new(device, &self.queue);
+        }
+        self.timer.as_ref()
     }
 
     /// The frame timed with [`Self::timer`] is recorded.

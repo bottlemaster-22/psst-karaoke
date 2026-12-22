@@ -94,7 +94,7 @@ impl Kinetic {
     pub fn guard(&mut self, step: Option<usize>) {
         let governor = self
             .governor
-            .get_or_insert_with(|| Governor::new(self.engine.device(), self.engine.queue()));
+            .get_or_insert_with(|| Governor::new(self.engine.queue()));
         governor.pin(step);
     }
 
@@ -284,7 +284,8 @@ impl Kinetic {
         self.build_frame();
         match (timer, &mut governor) {
             (None, Some(governor)) => {
-                self.draw_frame(encoder, target, governor.timer());
+                let device = self.engine.device().clone();
+                self.draw_frame(encoder, target, governor.timer(&device));
                 governor.resolve(encoder);
             }
             _ => self.draw_frame(encoder, target, timer),
