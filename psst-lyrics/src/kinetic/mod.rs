@@ -262,11 +262,16 @@ impl Kinetic {
 
     /// Draws the frame for the current song time into `target`, clearing it.
     pub fn render(&mut self, target: &wgpu::TextureView) {
-        self.render_timed(target, None);
+        let mut encoder = self.engine.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("lyrics stage"),
+        });
+        self.record(&mut encoder, target, None);
+        self.engine.queue().submit(Some(encoder.finish()));
     }
 
-    /// [`Self::render`], timing its passes on the GPU with `timer`.
-    pub fn render_timed(&mut self, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
+    /// Records with `encoder` what draws the frame for the current song time into `target`,
+    /// clearing it. `timer` times its passes on the GPU.
+    pub fn record(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
         let mut governor = self.governor.take();
         if let Some(governor) = &mut governor {
             let step = governor.step(self.engine.device());
@@ -275,10 +280,10 @@ impl Kinetic {
         self.build_frame();
         match (timer, &mut governor) {
             (None, Some(governor)) => {
-                self.draw_frame(target, governor.timer());
-                governor.sent(self.engine.device(), self.engine.queue());
+                self.draw_frame(encoder, target, governor.timer());
+                governor.resolve(encoder);
             }
-            _ => self.draw_frame(target, timer),
+            _ => self.draw_frame(encoder, target, timer),
         }
         self.governor = governor;
     }
@@ -295,11 +300,11 @@ impl Kinetic {
         }
     }
 
-    /// The GPU half: uploads what changed and records and submits the passes.
-    pub(crate) fn draw_frame(&mut self, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
+    /// The GPU half: records what is uploaded and the passes.
+    pub(crate) fn draw_frame(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
         let screen = (self.width, self.height);
-        if self.film.is_none() || !self.show.draw(&mut self.engine, target, screen, timer) {
-            self.engine.blank(target, [0.0037, 0.0037, 0.004]);
+        if self.film.is_none() || !self.show.draw(&mut self.engine, encoder, target, screen, timer) {
+            self.engine.blank(encoder, target, [0.0037, 0.0037, 0.004]);
         }
     }
 

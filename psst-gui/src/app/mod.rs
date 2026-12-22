@@ -29,7 +29,7 @@ use winit::window::Window;
 use crate::{
     data::{config::Accent, AlbumLink, ArtistLink, Config, PlaylistLink, SpotifyUrl, Track},
     dynamic::Dynamic,
-    shell::Gpu,
+    shell::{Canvas, Gpu},
     theme::{self, Look},
     webapi::WebApi,
 };
@@ -392,15 +392,14 @@ impl App {
     }
 
     /// Draws the lyrics under the interface when they have the window. True when it drew.
-    pub fn render_stage(
+    pub fn record_stage(
         &mut self,
-        view: &wgpu::TextureView,
-        size: [u32; 2],
-        scale: f32,
+        encoder: &mut wgpu::CommandEncoder,
+        canvas: &Canvas,
         timer: Option<&psst_lyrics::GpuTimer>,
     ) -> bool {
         self.lyrics
-            .render(&self.gpu, view, size, scale, &self.player, timer)
+            .record(&self.gpu, encoder, canvas, &self.player, timer)
     }
 
     pub fn exiting(&mut self, window: &Window) {

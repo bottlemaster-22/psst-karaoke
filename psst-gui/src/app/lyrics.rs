@@ -26,7 +26,7 @@ use crate::{
     data::{config::LyricsMode, Config, Track},
     dynamic::{self, Dynamic},
     icons::Icon,
-    shell::Gpu,
+    shell::{Canvas, Gpu},
     theme,
     webapi::WebApi,
 };
@@ -506,20 +506,19 @@ impl Lyrics {
         }
     }
 
-    /// Draws the lyrics into the window. False when there is nothing to draw yet.
-    pub fn render(
+    /// Records what draws the lyrics into the window. False when there is nothing to draw yet.
+    pub fn record(
         &mut self,
         gpu: &Gpu,
-        view: &wgpu::TextureView,
-        size: [u32; 2],
-        scale: f32,
+        encoder: &mut wgpu::CommandEncoder,
+        canvas: &Canvas,
         player: &Player,
         timer: Option<&psst_lyrics::GpuTimer>,
     ) -> bool {
         let Some(effective) = self.effective() else {
             return false;
         };
-        let [w, h] = size;
+        let Canvas { view, size: [w, h], scale } = *canvas;
         match effective {
             LyricsView::Simple => {
                 if self.stage.is_none() {
@@ -552,7 +551,7 @@ impl Lyrics {
                 self.sync(player, false);
                 let stage = self.stage.as_mut().unwrap();
                 stage.resize(w, h, scale);
-                stage.render_timed(view, timer);
+                stage.record(encoder, view, timer);
                 true
             }
             LyricsView::Dynamic => {
@@ -576,7 +575,7 @@ impl Lyrics {
                 kinetic.resize(w, h);
                 self.give_live();
                 self.sync(player, false);
-                self.kinetic.as_mut().unwrap().render_timed(view, timer);
+                self.kinetic.as_mut().unwrap().record(encoder, view, timer);
                 true
             }
         }

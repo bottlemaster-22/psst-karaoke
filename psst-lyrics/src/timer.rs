@@ -94,36 +94,28 @@ impl GpuTimer {
         })
     }
 
-    /// Ends the frame: copies its timestamps out with `encoder`, which must be the frame's last
-    /// submission. Gives the slot to pass to [`Self::submitted`], or `None` when this frame goes
-    /// untimed because every readback is still busy.
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<usize> {
-        let index = self.next;
-        let slot = &mut self.slots[index];
+    /// Ends the frame: copies its timestamps out with `encoder`, after the last pass it times,
+    /// and asks for them back once that is submitted, as it then must be. The frame goes
+    /// untimed when every readback is still busy.
+    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let slot = &mut self.slots[self.next];
         let passes = self.passes.get_mut();
         if passes.is_empty() || slot.state.load(Ordering::Acquire) != FREE {
             passes.clear();
-            return None;
+            return;
         }
         let used = passes.len() as u32 * 2;
+        let size = used as u64 * 8;
         encoder.resolve_query_set(&self.set, 0..used, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &slot.buffer, 0, used as u64 * 8);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &slot.buffer, 0, size);
         slot.passes.clear();
         slot.passes.append(passes);
-        self.next = (index + 1) % RING;
-        Some(index)
-    }
-
-    /// Once the encoder given to [`Self::resolve`] is submitted: asks for its timestamps.
-    pub fn submitted(&self, index: usize) {
-        let slot = &self.slots[index];
         slot.state.store(MAPPING, Ordering::Release);
         let state = slot.state.clone();
-        slot.buffer
-            .slice(..slot.passes.len() as u64 * 16)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                state.store(if result.is_ok() { READY } else { FREE }, Ordering::Release);
-            });
+        encoder.map_buffer_on_submit(&slot.buffer, wgpu::MapMode::Read, ..size, move |result| {
+            state.store(if result.is_ok() { READY } else { FREE }, Ordering::Release);
+        });
+        self.next = (self.next + 1) % RING;
     }
 
     /// GPU milliseconds of each frame whose timings came back since the last call.

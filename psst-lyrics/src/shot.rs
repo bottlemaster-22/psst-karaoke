@@ -190,7 +190,7 @@ impl Offscreen {
             overlay_from: self.scene.overlay_from(),
             redraw_backdrop: self.scene.backdrop_moved(),
         };
-        self.renderer.render(&self.view, &frame, None);
+        self.renderer.render(&self.view, &frame);
     }
 
     fn read_back(&self, width: u32, height: u32) -> Result<image::RgbaImage, String> {
@@ -955,6 +955,12 @@ pub fn film_audit(shot: &FilmShot) -> Result<String, String> {
     Ok(player.audit().join("\n"))
 }
 
+fn submit(device: &wgpu::Device, queue: &wgpu::Queue, record: impl FnOnce(&mut wgpu::CommandEncoder)) {
+    let mut encoder = device.create_command_encoder(&Default::default());
+    record(&mut encoder);
+    queue.submit(Some(encoder.finish()));
+}
+
 /// What each pass of a song's film costs the graphics card, over `frames` moments of it.
 pub fn film_cost(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let (device, queue) = gpu()?;
@@ -975,16 +981,13 @@ pub fn film_cost(shot: &FilmShot, frames: usize) -> Result<String, String> {
     for n in 0..frames {
         player.sync((n as f64 + 0.37) / frames as f64 * end, false);
         player.build_frame();
-        player.draw_frame(&view, None);
+        submit(&device, &queue, |encoder| player.draw_frame(encoder, &view, None));
         let mut best: Option<(f32, Vec<(&'static str, f32)>)> = None;
         for _ in 0..5 {
-            player.draw_frame(&view, Some(&timer));
-            let mut encoder = device.create_command_encoder(&Default::default());
-            let slot = timer.resolve(&mut encoder);
-            queue.submit(Some(encoder.finish()));
-            if let Some(slot) = slot {
-                timer.submitted(slot);
-            }
+            submit(&device, &queue, |encoder| {
+                player.draw_frame(encoder, &view, Some(&timer));
+                timer.resolve(encoder);
+            });
             device.poll(wgpu::PollType::wait_indefinitely()).map_err(|err| err.to_string())?;
             let sum: f32 = timer.collect(&device).iter().sum();
             let own = timer.parts();
@@ -1059,7 +1062,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
         None => demo_film(shot)?,
     };
     let (_texture, view) = target(&device, shot.width, shot.height);
-    let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue, FORMAT), shot.width, shot.height);
+    let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue.clone(), FORMAT), shot.width, shot.height);
     let start = film.shots.get(1).map_or(0.0, |s| s.start as f64);
     let end = film.duration as f64;
     player.set_film(Some(Arc::new(film)), &photos);
@@ -1100,7 +1103,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
         let started = Instant::now();
         player.build_frame();
         let laid = Instant::now();
-        player.draw_frame(&view, None);
+        submit(&device, &queue, |encoder| player.draw_frame(encoder, &view, None));
         samples.push(started.elapsed().as_secs_f64() * 1e6);
         built.push(laid.duration_since(started).as_secs_f64() * 1e6);
         bodies = bodies.max(player.bodies());

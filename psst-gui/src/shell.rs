@@ -37,6 +37,13 @@ pub struct Gpu {
     pub adapter: String,
 }
 
+/// What a frame is drawn on: the window's picture, its size in pixels and its scale.
+pub struct Canvas<'a> {
+    pub view: &'a wgpu::TextureView,
+    pub size: [u32; 2],
+    pub scale: f32,
+}
+
 pub fn run(config: Config) -> Result<(), String> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
@@ -78,6 +85,8 @@ struct Running {
     app: App,
     /// The last tessellated interface, drawn again while only the lyrics move.
     jobs: Vec<egui::ClippedPrimitive>,
+    /// `jobs` changed since the graphics card was last sent them.
+    unsent: bool,
     screen: egui_wgpu::ScreenDescriptor,
     egui_due: Option<Instant>,
     egui_dirty: bool,
@@ -415,6 +424,7 @@ impl Running {
             info,
             app,
             jobs: Vec::new(),
+            unsent: false,
             screen: egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [size.width.max(1), size.height.max(1)],
                 pixels_per_point: 1.0,
@@ -520,6 +530,7 @@ impl Running {
                     .tessellate(output.shapes.clone(), output.pixels_per_point);
                 self.shown_shapes = output.shapes;
                 self.screen = screen;
+                self.unsent = true;
             }
         }
         if close {
@@ -580,21 +591,27 @@ impl Running {
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.apply_textures(&textures);
 
-        // The lyrics draw first, into the whole window; the interface goes on top.
-        let staged = self.app.render_stage(
-            &view,
-            [size.width, size.height],
-            self.window.scale_factor() as f32,
-            self.timer.as_ref(),
-        );
+        // The lyrics draw first, into the whole window; the interface goes on top. It all goes
+        // to the graphics card in one piece: every submission costs the driver about as much
+        // as what is in it.
         let mut encoder = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("interface"),
+                label: Some("frame"),
             });
+        let staged = self.app.record_stage(
+            &mut encoder,
+            &Canvas {
+                view: &view,
+                size: [size.width, size.height],
+                scale: self.window.scale_factor() as f32,
+            },
+            self.timer.as_ref(),
+        );
         let mut buffers = Vec::new();
-        if run_ui || staged {
+        // While only the lyrics move, what the card has of the interface still holds.
+        if std::mem::take(&mut self.unsent) {
             buffers = self.renderer.update_buffers(
                 &self.gpu.device,
                 &self.gpu.queue,
@@ -634,14 +651,13 @@ impl Running {
             let mut pass = pass.forget_lifetime();
             self.renderer.render(&mut pass, &self.jobs, &self.screen);
         }
-        let timed = self.timer.as_mut().and_then(|t| t.resolve(&mut encoder));
+        if let Some(timer) = &mut self.timer {
+            timer.resolve(&mut encoder);
+        }
         buffers.push(encoder.finish());
         // Psst's own work ends here; submitting and presenting belong to the driver.
         let prepared = started.elapsed().saturating_sub(waited);
         self.gpu.queue.submit(buffers);
-        if let (Some(timer), Some(slot)) = (&self.timer, timed) {
-            timer.submitted(slot);
-        }
         self.window.pre_present_notify();
         self.gpu.queue.present(texture);
         self.free_textures(&textures);

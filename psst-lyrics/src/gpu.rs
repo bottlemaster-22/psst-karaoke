@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::{cover::Cover, text::Atlas};
+use crate::{cover::Cover, text::Atlas, upload::Uploads};
 
 /// Line slots in the uniform array; the first [`UI_SLOTS`] hold labels.
 pub const MAX_LINES: usize = 512;
@@ -16,6 +16,9 @@ pub const UI_SLOTS: usize = 8;
 const BACKDROP_DIVISOR: u32 = 5;
 /// Finer than the screen's own steps, or long dark slopes would show them.
 const BACKDROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+
+/// What a frame writes at most: the globals, every line's state and a few hundred shapes.
+const WRITES: u64 = 64 * 1024;
 
 pub const FLAG_COLOR: u32 = 1;
 pub const FLAG_STATIC: u32 = 2;
@@ -131,6 +134,7 @@ pub struct Renderer {
     glyph_layout: wgpu::BindGroupLayout,
 
     groups: Option<Groups>,
+    uploads: Uploads,
 }
 
 /// Glyph instances that change only when the text does.
@@ -417,6 +421,7 @@ impl Renderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         );
 
+        let uploads = Uploads::new(&device, WRITES);
         Self {
             device,
             queue,
@@ -446,6 +451,7 @@ impl Renderer {
             shape_layout,
             glyph_layout,
             groups: None,
+            uploads,
         }
     }
 
@@ -528,21 +534,28 @@ impl Renderer {
         self.label_glyphs.set(&self.device, &self.queue, glyphs);
     }
 
-    pub fn render(
+    /// Draws `frame` into `target`.
+    pub fn render(&mut self, target: &wgpu::TextureView, frame: &Frame) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("lyrics frame"),
+        });
+        self.record(&mut encoder, target, frame, None);
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    /// Records with `encoder` what draws `frame` into `target`, its passes timed with `timer`.
+    pub fn record(
         &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         frame: &Frame,
         timer: Option<&crate::GpuTimer>,
     ) {
         let mut globals = frame.globals;
         globals.text[2] = if self.srgb_output { 1.0 } else { 0.0 };
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        self.uploads.put(encoder, &self.globals, 0, bytemuck::bytes_of(&globals));
         let lines = &frame.lines[..frame.lines.len().min(MAX_LINES)];
-        if !lines.is_empty() {
-            self.queue
-                .write_buffer(&self.lines, 0, bytemuck::cast_slice(lines));
-        }
+        self.uploads.put(encoder, &self.lines, 0, bytemuck::cast_slice(lines));
         if frame.shapes.len() > self.shape_capacity {
             self.shape_capacity = frame.shapes.len().next_power_of_two();
             self.shapes = instance_buffer(
@@ -552,20 +565,13 @@ impl Renderer {
                 std::mem::size_of::<ShapeInstance>(),
             );
         }
-        if !frame.shapes.is_empty() {
-            self.queue
-                .write_buffer(&self.shapes, 0, bytemuck::cast_slice(frame.shapes));
-        }
+        self.uploads.put(encoder, &self.shapes, 0, bytemuck::cast_slice(frame.shapes));
+        self.uploads.seal(encoder);
         if self.groups.is_none() {
             self.groups = Some(self.create_groups());
         }
         let groups = self.groups.as_ref().unwrap();
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("lyrics frame"),
-            });
         if frame.redraw_backdrop || !self.backdrop_valid {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("lyrics backdrop"),
@@ -632,7 +638,6 @@ impl Renderer {
             draw_shapes(&mut pass, overlay..shapes);
             draw_glyphs(&mut pass, &self.label_glyphs);
         }
-        self.queue.submit(Some(encoder.finish()));
     }
 
     fn create_groups(&self) -> Groups {

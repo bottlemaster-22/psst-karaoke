@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
 use super::mesh::{Mesh, Vertex};
-use crate::cover::Photo;
+use crate::{cover::Photo, upload::Uploads};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -19,6 +19,8 @@ const NEAR: f32 = 0.08;
 const TOGETHER: usize = 8;
 /// How far a coarser cut of a shape may stray from it, in pixels.
 const STRAY: f32 = 0.5;
+/// What a busy frame writes: some two thousand bodies, in bytes.
+const WRITES: u64 = 256 * 1024;
 
 /// One body, placed: the rows of its matrix, its two colours, what it is made of, what is
 /// happening to it, and how it moves by itself. The shader says what each number means.
@@ -526,6 +528,7 @@ pub struct Engine {
     sent: (usize, usize),
     bodies: wgpu::Buffer,
     capacity: usize,
+    uploads: Uploads,
     /// Which of [`DETAILS`] it is drawn at.
     step: usize,
 }
@@ -928,6 +931,7 @@ impl Engine {
             sent: (0, 0),
             bodies,
             capacity,
+            uploads: Uploads::new(&device, WRITES),
             step: 0,
             post_layout,
             world_layout,
@@ -951,6 +955,7 @@ impl Engine {
         self.sent = (0, 0);
         self.bodies = body_buffer(&self.device, 1024);
         self.capacity = 1024;
+        self.uploads = Uploads::new(&self.device, WRITES);
     }
 
     /// Keeps a mesh for drawing.
@@ -1324,10 +1329,7 @@ impl Engine {
     }
 
     /// Fills `target` with one colour, linear.
-    pub fn blank(&self, target: &wgpu::TextureView, c: [f32; 3]) {
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("lyrics stage"),
-        });
+    pub fn blank(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, c: [f32; 3]) {
         let c = if self.srgb_output {
             c
         } else {
@@ -1339,12 +1341,11 @@ impl Engine {
             b: c[2] as f64,
             a: 1.0,
         };
-        drop(begin(&mut encoder, "stage, empty", Some((target, None, Some(color))), None, None));
-        self.queue.submit(Some(encoder.finish()));
+        drop(begin(encoder, "stage, empty", Some((target, None, Some(color))), None, None));
     }
 
-    /// Draws `frame` into `target`, a view `screen` pixels in size.
-    pub fn render(&mut self, target: &wgpu::TextureView, screen: (u32, u32), frame: &Frame, timer: Option<&crate::GpuTimer>) {
+    /// Records with `encoder` what draws `frame` into `target`, a view `screen` pixels in size.
+    pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, screen: (u32, u32), frame: &Frame, timer: Option<&crate::GpuTimer>) {
         self.make_targets(screen);
         self.send_meshes();
         let bodies = &frame.list.bodies;
@@ -1352,18 +1353,16 @@ impl Engine {
             self.capacity = bodies.len().next_power_of_two();
             self.bodies = body_buffer(&self.device, self.capacity);
         }
-        if !bodies.is_empty() {
-            self.queue.write_buffer(&self.bodies, 0, bytemuck::cast_slice(bodies));
-        }
+        self.uploads.put(encoder, &self.bodies, 0, bytemuck::cast_slice(bodies));
         let Some(t) = &self.targets else { return };
         let detail = self.detail();
         let aspect = screen.0 as f32 / screen.1.max(1) as f32;
         let (g, m) = self.globals_of(frame, aspect, t.size);
         let (shadows, mirrored) = self.passes(frame, &g);
         let [lamp, floor, eye] = self.views(&g, &m, &frame.camera, t.size);
-        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        self.uploads.put(encoder, &self.globals, 0, bytemuck::bytes_of(&g));
         if mirrored {
-            self.queue.write_buffer(&self.globals, SLOT, bytemuck::bytes_of(&m));
+            self.uploads.put(encoder, &self.globals, SLOT, bytemuck::bytes_of(&m));
         }
         let mut post = frame.post;
         post.prev = frame.before.matrix(aspect).to_cols_array_2d();
@@ -1378,7 +1377,8 @@ impl Engine {
         }
         let glows = post.bloom[1] > 0.0;
         let lens = post.lens[1] > 0.0;
-        self.queue.write_buffer(&self.post, 0, bytemuck::bytes_of(&post));
+        self.uploads.put(encoder, &self.post, 0, bytemuck::bytes_of(&post));
+        self.uploads.seal(encoder);
         if self.world_group.is_none() {
             self.world_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("stage world"),
@@ -1423,11 +1423,8 @@ impl Engine {
                 pass.draw_indexed(span.first..span.first + span.count, span.base, bodies);
             });
         };
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("lyrics stage"),
-        });
         if shadows {
-            let mut pass = begin(&mut encoder, "shadows", None, Some((&self.shadow_map, 1.0, true)), timer);
+            let mut pass = begin(encoder, "shadows", None, Some((&self.shadow_map, 1.0, true)), timer);
             pass.set_pipeline(&self.shadow_pipe);
             pass.set_bind_group(0, &self.globals_group, &[0]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
@@ -1437,7 +1434,7 @@ impl Engine {
         if mirrored {
             {
                 let clear = Some(wgpu::Color::TRANSPARENT);
-                let mut pass = begin(&mut encoder, "mirror", Some((&t.mirror, None, clear)), Some((&t.mirror_depth, 0.0, false)), timer);
+                let mut pass = begin(encoder, "mirror", Some((&t.mirror, None, clear)), Some((&t.mirror_depth, 0.0, false)), timer);
                 pass.set_bind_group(0, &self.globals_group, &[SLOT as u32]);
                 pass.set_bind_group(1, world, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
@@ -1447,7 +1444,7 @@ impl Engine {
                 pass.set_pipeline(&self.coarse.clear);
                 draw(&mut pass, &floor, |how| how.mirrored && how.clear);
             }
-            let mut pass = begin(&mut encoder, "mirror", Some((&t.mirror_soft, None, None)), None, timer);
+            let mut pass = begin(encoder, "mirror", Some((&t.mirror_soft, None, None)), None, timer);
             pass.set_pipeline(&self.soft_pipe);
             pass.set_bind_group(0, &t.soft_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1459,7 +1456,7 @@ impl Engine {
                 None => (&t.scene, None),
             };
             let clear = Some(wgpu::Color::BLACK);
-            let mut pass = begin(&mut encoder, "picture", Some((view, resolve, clear)), Some((&t.depth, 0.0, false)), timer);
+            let mut pass = begin(encoder, "picture", Some((view, resolve, clear)), Some((&t.depth, 0.0, false)), timer);
             pass.set_bind_group(0, &self.globals_group, &[0]);
             pass.set_bind_group(1, world, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
@@ -1482,14 +1479,14 @@ impl Engine {
             }
         }
         if lens {
-            let mut pass = begin(&mut encoder, "lens", Some((&t.lens, None, None)), None, timer);
+            let mut pass = begin(encoder, "lens", Some((&t.lens, None, None)), None, timer);
             pass.set_pipeline(&self.lens_pipe);
             pass.set_bind_group(0, &t.scene_group, &[]);
             pass.draw(0..3, 0..1);
         }
         if glows {
             for n in 0..GLOWS {
-                let mut pass = begin(&mut encoder, "glow", Some((&t.glows[n], None, None)), None, timer);
+                let mut pass = begin(encoder, "glow", Some((&t.glows[n], None, None)), None, timer);
                 let (pipe, group) = if n == 0 {
                     (&self.bright_pipe, &t.scene_group)
                 } else {
@@ -1500,19 +1497,18 @@ impl Engine {
                 pass.draw(0..3, 0..1);
             }
             for n in (0..GLOWS - 1).rev() {
-                let mut pass = begin_over(&mut encoder, "glow", &t.glows[n], timer);
+                let mut pass = begin_over(encoder, "glow", &t.glows[n], timer);
                 pass.set_pipeline(&self.up_pipe);
                 pass.set_bind_group(0, &t.up_groups[n], &[]);
                 pass.draw(0..3, 0..1);
             }
         }
         {
-            let mut pass = begin(&mut encoder, "film", Some((target, None, None)), None, timer);
+            let mut pass = begin(encoder, "film", Some((target, None, None)), None, timer);
             pass.set_pipeline(&self.final_pipe);
             pass.set_bind_group(0, &t.final_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit(Some(encoder.finish()));
     }
 }
 

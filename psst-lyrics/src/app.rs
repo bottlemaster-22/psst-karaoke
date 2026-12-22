@@ -736,7 +736,7 @@ impl App {
                 // Draw this one, then match the surface again.
                 let view = texture.texture.create_view(&Default::default());
                 gfx.renderer
-                    .render(&view, &frame_of(&self.scene, song_t), None);
+                    .render(&view, &frame_of(&self.scene, song_t));
                 gfx.window.pre_present_notify();
                 gfx.renderer.queue().present(texture);
                 gfx.surface.configure(gfx.renderer.device(), &gfx.config);
@@ -772,7 +772,7 @@ impl App {
         self.surface_hidden = false;
         let view = texture.texture.create_view(&Default::default());
         gfx.renderer
-            .render(&view, &frame_of(&self.scene, song_t), None);
+            .render(&view, &frame_of(&self.scene, song_t));
         gfx.window.pre_present_notify();
         gfx.renderer.queue().present(texture);
         self.after_present();

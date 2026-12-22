@@ -145,19 +145,10 @@ impl Governor {
         self.timer.as_ref().filter(|_| self.pinned.is_none())
     }
 
-    /// The frame timed with [`Self::timer`] has been submitted.
-    pub fn sent(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.pinned.is_some() {
-            return;
-        }
-        let Some(timer) = &mut self.timer else { return };
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("stage timing"),
-        });
-        let slot = timer.resolve(&mut encoder);
-        queue.submit(Some(encoder.finish()));
-        if let Some(slot) = slot {
-            timer.submitted(slot);
+    /// The frame timed with [`Self::timer`] is recorded.
+    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if let (Some(timer), None) = (&mut self.timer, self.pinned) {
+            timer.resolve(encoder);
         }
     }
 }

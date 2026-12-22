@@ -785,10 +785,10 @@ impl Show {
         })
     }
 
-    /// Draws the frame laid out last. Returns whether there was one.
-    pub fn draw(&self, engine: &mut Engine, target: &wgpu::TextureView, screen: (u32, u32), timer: Option<&GpuTimer>) -> bool {
+    /// Records what draws the frame laid out last. Returns whether there was one.
+    pub fn draw(&self, engine: &mut Engine, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, screen: (u32, u32), timer: Option<&GpuTimer>) -> bool {
         let Some(frame) = self.frame() else { return false };
-        engine.render(target, screen, &frame, timer);
+        engine.render(encoder, target, screen, &frame, timer);
         true
     }
 
