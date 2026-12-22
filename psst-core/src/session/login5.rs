@@ -246,8 +246,13 @@ impl Login5 {
     pub fn get_access_token(&self, session: &SessionService) -> Result<Token, Error> {
         let mut cur_token = self.auth_token.lock();
 
-        let login_creds = session.config.lock().as_ref().unwrap().login_creds.clone();
-        let auth_data = login_creds.auth_data.clone();
+        let Some(login_creds) = session.config.lock().as_ref().map(|c| c.login_creds.clone()) else {
+            return Err(Login5Error::InvalidState(
+                "Tried to acquire access token before logging in".to_string(),
+            )
+            .into());
+        };
+        let auth_data = login_creds.auth_data;
         if auth_data.is_empty() {
             return Err(Login5Error::InvalidState(
                 "Tried to acquire access token without stored credentials".to_string(),
@@ -264,11 +269,19 @@ impl Login5 {
             log::debug!("Auth token expired");
         }
 
+        // Credentials that come straight from an OAuth login have no username yet.
+        let Some(username) = login_creds.username else {
+            return Err(Login5Error::InvalidState(
+                "Tried to acquire access token without a username".to_string(),
+            )
+            .into());
+        };
+
         log::debug!("Requesting new auth token");
 
         // Conversion from psst protocol structs to librespot protocol structs
         let method = Login_method::StoredCredential(StoredCredential {
-            username: login_creds.username.clone().unwrap(),
+            username,
             data: auth_data,
             ..Default::default()
         });
@@ -279,5 +292,23 @@ impl Login5 {
 
         *cur_token = Some(new_token.clone());
         Ok(new_token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::Credentials;
+    use crate::session::SessionConfig;
+
+    #[test]
+    fn asking_for_a_token_before_logging_in_is_an_error() {
+        let login5 = Login5::new(None, None);
+        assert!(login5.get_access_token(&SessionService::empty()).is_err());
+        let fresh = SessionService::with_config(SessionConfig {
+            login_creds: Credentials::from_access_token("token".to_string()),
+            proxy_url: None,
+        });
+        assert!(login5.get_access_token(&fresh).is_err());
     }
 }
