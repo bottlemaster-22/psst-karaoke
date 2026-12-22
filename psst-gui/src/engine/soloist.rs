@@ -89,6 +89,8 @@ enum Ctl {
 struct Shared {
     port: Option<u16>,
     logged_in: bool,
+    /// Why nobody is signed in to it, when its log said so. It is ready to be found before.
+    signed_out: Option<Note>,
     /// Soloist's Connect device id, from its ready line.
     device: Option<String>,
     shutting_down: bool,
@@ -296,6 +298,7 @@ fn supervise(
             let mut s = shared.lock();
             s.port = None;
             s.logged_in = false;
+            s.signed_out = None;
             s.device = None;
             s.restart = false;
         }
@@ -398,15 +401,20 @@ fn supervise(
                     shared.lock().port = Some(port);
                 }
                 LogEvent::WaitingForLogin => {
+                    shared.lock().signed_out = Some(Note::NeedsPairing);
                     trace(&shared, "waiting to be picked once from a Spotify app");
                     emit(EngineEvent::Soloist(Note::NeedsPairing));
                 }
                 LogEvent::LoginAttempt => told_refusal = false,
-                LogEvent::LoggedIn => verdict = None,
+                LogEvent::LoggedIn => {
+                    verdict = None;
+                    shared.lock().signed_out = None;
+                }
                 // Soloist keeps waiting after a refusal, so say so now rather than when it
                 // exits: otherwise the app only shows Spotify's "Connecting…" forever.
                 LogEvent::LoginFailed => {
                     verdict = Some(Note::LoginFailed);
+                    shared.lock().signed_out = Some(Note::LoginFailed);
                     if !std::mem::replace(&mut told_refusal, true) {
                         trace(&shared, "Spotify refused to sign Soloist in with this key");
                         emit(EngineEvent::Soloist(Note::LoginFailed));
@@ -627,6 +635,9 @@ fn control_loop(
                     Err(RunError::NotYet) => keep.push(command),
                     Err(RunError::Failed(message)) => {
                         trace(&shared, &message);
+                        if matches!(command, Command::Load { .. } | Command::Resume) {
+                            emit(EngineEvent::NotStarted);
+                        }
                         emit(EngineEvent::Failed {
                             item: None,
                             message,
@@ -649,12 +660,17 @@ fn control_loop(
                 misses += 1;
                 retry_at =
                     Some(Instant::now() + Duration::from_millis(500 * u64::from(misses.min(6))));
-                let logged_in = shared.lock().logged_in;
-                if !logged_in && !told_pairing {
+                let signed_out = {
+                    let s = shared.lock();
+                    let waits = || (!s.logged_in).then_some(Note::NeedsPairing);
+                    s.signed_out.clone().or_else(waits)
+                };
+                let signed_in = signed_out.is_none();
+                if let Some(note) = signed_out.filter(|_| !told_pairing) {
                     told_pairing = true;
-                    emit(EngineEvent::Soloist(Note::NeedsPairing));
+                    emit(EngineEvent::Soloist(note));
                 }
-                if logged_in && misses == 10 {
+                if signed_in && misses == 10 {
                     trace(&shared, "Spotify still can't find Soloist's device");
                     emit(EngineEvent::Failed {
                         item: None,
@@ -708,7 +724,11 @@ fn control_loop(
                             EngineEvent::Failed { message, .. } => trace(&shared, message),
                             // In case its log said nothing Psst could read.
                             EngineEvent::Soloist(Note::Ready) => {
-                                let was_in = std::mem::replace(&mut shared.lock().logged_in, true);
+                                let was_in = {
+                                    let mut s = shared.lock();
+                                    s.signed_out = None;
+                                    std::mem::replace(&mut s.logged_in, true)
+                                };
                                 if !was_in {
                                     restarted = settle_prefs(&shared, &child, &data, &emit);
                                 }
@@ -1136,7 +1156,7 @@ fn remote(api: &WebApi, command: &Command, shared: &Mutex<Shared>) -> Result<(),
         }
         Err(err) => match err.status() {
             Some(code) if code == 429 || code >= 500 => Err(RunError::NotYet),
-            Some(code) => Err(RunError::Failed(refused(what, code, err.reason()))),
+            Some(code) => Err(RunError::Failed(refused(what, code, &err))),
             None => Err(RunError::Failed(format!("Couldn't reach Spotify to {what}: {err}"))),
         },
     }
@@ -1272,22 +1292,22 @@ fn run(
             );
             Err(RunError::NotYet)
         }
-        Some(code) => Err(RunError::Failed(refused(what, code, err.reason()))),
+        Some(code) => Err(RunError::Failed(refused(what, code, &err))),
         None => Err(RunError::Failed(format!(
             "Couldn't reach Spotify to {what}: {err}"
         ))),
     }
 }
 
-/// Says why Spotify turned a command down, with what to check when it gave no reason.
-fn refused(what: &str, code: u16, reason: Option<&str>) -> String {
-    match (code, reason) {
-        (_, Some(reason)) => format!("Spotify refused to {what} on Soloist: {reason}."),
-        (403, None) => format!(
-            "Spotify refused to {what} on Soloist (HTTP 403). Soloist may not be signed in yet: \
-             see Settings → Playback."
-        ),
-        (code, None) => format!("Spotify refused to {what} on Soloist (HTTP {code})."),
+/// Says why Spotify turned a command down.
+fn refused(what: &str, code: u16, err: &Error) -> String {
+    match err {
+        // Not about this command, nor about Soloist.
+        Error::Barred(barred) => barred.why().to_string(),
+        err => match err.reason() {
+            Some(reason) => format!("Spotify refused to {what} on Soloist: {reason}."),
+            None => format!("Spotify refused to {what} on Soloist (HTTP {code}) and didn't say why."),
+        },
     }
 }
 
@@ -1732,9 +1752,17 @@ mod tests {
             parse_line("07:54:45.632 W [/f:571  ] login failed while API key is configured"),
             Some(LogEvent::LoginFailed)
         );
-        assert!(refused("start playback", 403, Some("this Spotify account needs Premium"))
-            .ends_with("needs Premium."));
-        assert!(refused("start playback", 403, None).contains("Settings → Playback"));
+    }
+
+    #[test]
+    fn a_refusal_gives_spotifys_reason() {
+        use crate::error::Barred;
+        let premium = Error::Refused(403, "this Spotify account needs Premium".into());
+        assert!(refused("start playback", 403, &premium).ends_with("Soloist: this Spotify account needs Premium."));
+        assert!(refused("start playback", 403, &Error::WebApiStatus(403)).contains("(HTTP 403)"));
+        // The account is turned away whatever it asks for: Soloist has nothing to do with it.
+        let barred = refused("start playback", 403, &Error::Barred(Barred::NotListed));
+        assert!(barred.contains("user list") && !barred.contains("Soloist"), "{barred}");
     }
 
     #[test]

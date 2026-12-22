@@ -35,12 +35,16 @@ pub struct HomeState {
 }
 
 pub fn page(app: &mut App, ui: &mut Ui) {
-    stage(app, ui);
+    match app.barred {
+        Some(barred) => super::barred::notice(app, ui, barred),
+        None => stage(app, ui),
+    }
     quick_grid(app, ui);
     ui.add_space(38.0);
 
-    // With nothing playing, the greeting says so.
-    if let Some(why) = app.lib.trouble().filter(|_| app.player.now().is_some()) {
+    // With nothing playing the greeting says so, and the notice says more.
+    let said = app.barred.is_some() || app.player.now().is_none();
+    if let Some(why) = app.lib.trouble().filter(|_| !said) {
         if widgets::failed(ui, why) {
             app.lib.load_all(&app.jobs);
         }

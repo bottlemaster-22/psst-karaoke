@@ -35,6 +35,8 @@ pub enum EngineEvent {
         playing: bool,
     },
     Stopped,
+    /// What was to play does not: the start was refused.
+    NotStarted,
     Failed {
         item: Option<ItemId>,
         message: String,

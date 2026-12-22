@@ -9,7 +9,7 @@ Contributions are welcome!
 
 **Note:** A Spotify Premium account is required.
 
-> **ℹ️ As of February 2026, Spotify [changed developer access](https://developer.spotify.com/blog/2026-02-06-update-on-developer-access-and-platform-security), and Psst now requires your own Spotify Developer Client ID for Web API features (search, library, playlists).** Register an app at the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) (redirect URI: `http://127.0.0.1:8888/login` and enable Web API), then enter its Client ID on Psst's sign-in screen.
+> **ℹ️ As of February 2026, Spotify [changed developer access](https://developer.spotify.com/blog/2026-02-06-update-on-developer-access-and-platform-security), and Psst now requires your own Spotify Developer Client ID for Web API features (search, library, playlists).** Register an app at the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) (redirect URI: `http://127.0.0.1:8888/login` and enable Web API), then enter its Client ID on Psst's sign-in screen. Friends can use the same Client ID once you have added each one's Spotify email under **Settings → User Management** of that app (up to five people); until then Spotify turns them away and nothing plays.
 
 [![Build](https://github.com/bottlemaster-22/psst-karaoke/actions/workflows/build.yml/badge.svg)](https://github.com/bottlemaster-22/psst-karaoke/actions)
 

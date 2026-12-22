@@ -1616,6 +1616,10 @@ fn storage(app: &mut App, ui: &mut Ui) {
 
 fn account(app: &mut App, ui: &mut Ui) {
     title(ui, "Account", "");
+    if let Some(barred) = app.barred {
+        status_line(ui, theme::DANGER, barred.why());
+        ui.add_space(10.0);
+    }
     let profile = app.lib.profile.ready().cloned();
     let name = profile
         .as_ref()

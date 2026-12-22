@@ -42,7 +42,7 @@ use crate::{
         MixedView, Page, Playlist, PublicUser, SearchResults, SearchTopic, SpotifyUrl, Track,
         TrackId, TrackLyrics, UserProfile,
     },
-    error::Error,
+    error::{Barred, Error},
 };
 
 use super::{cache::WebApiCache, local::LocalTrackManager};
@@ -61,6 +61,8 @@ pub struct WebApi {
     library_form: AtomicUsize,
     /// Until when Spotify asked this app to stop calling the Web API.
     cooldown: Mutex<Option<std::time::Instant>>,
+    /// Why Spotify turns this account away, while it does.
+    barred: Mutex<Option<Barred>>,
     webapi_token: Mutex<Option<WebApiToken>>,
     webapi_client_id: Mutex<Option<String>>,
     // First-party session credentials, used for `api-partner.spotify.com`
@@ -94,6 +96,7 @@ impl WebApi {
             paginated_limit: AtomicUsize::new(paginated_limit),
             library_form: AtomicUsize::new(0),
             cooldown: Mutex::new(None),
+            barred: Mutex::new(None),
             webapi_token: Mutex::new(None),
             webapi_client_id: Mutex::new(None),
             session: Mutex::new(None),
@@ -131,6 +134,30 @@ impl WebApi {
     pub fn set_webapi_credentials(&self, client_id: Option<String>, token: Option<WebApiToken>) {
         *self.webapi_client_id.lock() = client_id;
         *self.webapi_token.lock() = token;
+        *self.barred.lock() = None;
+    }
+
+    /// Why Spotify turns this account away from everything, if it did when last asked.
+    pub fn barred(&self) -> Option<Barred> {
+        *self.barred.lock()
+    }
+
+    #[cfg(feature = "demo")]
+    pub fn set_barred(&self, barred: Option<Barred>) {
+        *self.barred.lock() = barred;
+    }
+
+    /// Notes what the Web API said to a request it turned down, in the log, and whether it
+    /// turns the whole account away.
+    fn turned_down(&self, what: &str, status: u16, body: &str) -> Option<Barred> {
+        let said: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let said: String = said.chars().take(200).collect();
+        log::info!("Spotify answered {status} to {what}: {said}");
+        let barred = Barred::read(body).filter(|_| status == 403);
+        if barred.is_some() {
+            *self.barred.lock() = barred;
+        }
+        barred
     }
 
     pub fn set_token_sink(&self, sink: TokenSink) {
@@ -295,7 +322,17 @@ impl WebApi {
                 }
             }
             if !status.is_success() {
-                return Err(Error::WebApiStatus(status.as_u16()));
+                let code = status.as_u16();
+                if quota {
+                    let body = response.into_body().read_to_string().unwrap_or_default();
+                    if let Some(barred) = self.turned_down(&request.path, code, &body) {
+                        return Err(Error::Barred(barred));
+                    }
+                }
+                return Err(Error::WebApiStatus(code));
+            }
+            if quota {
+                *self.barred.lock() = None;
             }
             return Ok(response);
         }
@@ -343,14 +380,16 @@ impl WebApi {
         }
         if !(200..300).contains(&status) {
             let text = response.body_mut().read_to_string().unwrap_or_default();
+            let what = path.split('?').next().unwrap_or_default();
+            if let Some(barred) = self.turned_down(&format!("{method} player{what}"), status, &text) {
+                return Err(Error::Barred(barred));
+            }
             return Err(match refusal(&text) {
-                Some(reason) => {
-                    log::info!("Spotify refused {method} /me/player{path} ({status}): {reason}");
-                    Error::Refused(status, reason)
-                }
+                Some(reason) => Error::Refused(status, reason),
                 None => Error::WebApiStatus(status),
             });
         }
+        *self.barred.lock() = None;
         let text = response
             .body_mut()
             .read_to_string()
@@ -1718,7 +1757,8 @@ impl WebApi {
                     self.library_form.store(k, Ordering::Relaxed);
                     return Ok(());
                 }
-                // Signed out, or asked to wait: another form won't help.
+                // Signed out, asked to wait or turned away: another form won't help.
+                Err(err @ Error::Barred(_)) => return Err(err),
                 Err(err) if matches!(err.status(), Some(401 | 429)) => return Err(err),
                 Err(err) => last = err,
             }
@@ -1759,12 +1799,14 @@ impl WebApi {
             return Ok(());
         }
         let text = response.body_mut().read_to_string().unwrap_or_default();
-        let how = if query.is_some() { "query" } else { "body" };
-        log::info!(
-            "library {} {path} ({how}) answered {status}: {}",
+        let what = format!(
+            "library {} {path} ({})",
             if save { "PUT" } else { "DELETE" },
-            text.chars().take(200).collect::<String>()
+            if query.is_some() { "query" } else { "body" },
         );
+        if let Some(barred) = self.turned_down(&what, status, &text) {
+            return Err(Error::Barred(barred));
+        }
         Err(match refusal(&text) {
             Some(reason) => Error::Refused(status, reason),
             None => Error::WebApiStatus(status),
@@ -2068,7 +2110,9 @@ impl WebApi {
     pub fn get_playlist(&self, id: &str) -> Result<Playlist, Error> {
         let request = &RequestBuilder::new(format!("v1/playlists/{id}"), Method::Get, None);
         match self.load(request) {
-            Err(Error::WebApiStatus(403 | 404)) => Ok(self.fetch_playlist(id, 0, 1)?.to_playlist()),
+            Err(err) if matches!(err.status(), Some(403 | 404)) => {
+                Ok(self.fetch_playlist(id, 0, 1)?.to_playlist())
+            }
             result => result,
         }
     }
@@ -2098,7 +2142,9 @@ impl WebApi {
             .query("additional_types", "track");
 
         let result: Vector<PlaylistItem> = match self.load_all_pages(request) {
-            Err(Error::WebApiStatus(403 | 404)) => return self.fetch_playlist_tracks(id),
+            Err(err) if matches!(err.status(), Some(403 | 404)) => {
+                return self.fetch_playlist_tracks(id)
+            }
             result => result?,
         };
 
@@ -2383,9 +2429,14 @@ enum Method {
     Get,
 }
 
-/// Spotify's reason in an error body (`{"error": {"message", "reason"}}`), in plain words.
+/// Spotify's reason in an error body (`{"error": {"message", "reason"}}`), in plain words. Some
+/// answers are only a sentence, which says it as it is.
 fn refusal(body: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        let said = body.trim().trim_end_matches('.');
+        let sentence = !said.is_empty() && said.len() < 200 && !said.contains(['<', '\n']);
+        return sentence.then(|| said.to_string());
+    };
     let error = &value["error"];
     let message = error["message"].as_str().unwrap_or_default().trim();
     let said = match error["reason"].as_str().unwrap_or_default() {
@@ -2508,6 +2559,11 @@ mod tests {
             refusal(other).as_deref(),
             Some("Player command failed: Restriction violated")
         );
+        assert_eq!(
+            refusal("Too many devices for this account.").as_deref(),
+            Some("Too many devices for this account")
+        );
+        assert_eq!(refusal("<html><title>403 Forbidden</title></html>"), None);
         assert_eq!(refusal(""), None);
         assert_eq!(refusal(r#"{"error":{"status":403}}"#), None);
     }

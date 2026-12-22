@@ -29,6 +29,7 @@ use winit::window::Window;
 use crate::{
     data::{config::Accent, AlbumLink, ArtistLink, Config, PlaylistLink, SpotifyUrl, Track},
     dynamic::Dynamic,
+    error::{Barred, Error},
     shell::{Canvas, Gpu},
     theme::{self, Look},
     webapi::WebApi,
@@ -92,6 +93,12 @@ pub struct App {
     pub search_input: String,
     pub focus_search: bool,
     pub lib: Library,
+    /// Why Spotify turns this account away, while it does.
+    pub barred: Option<Barred>,
+    /// Spotify is being asked whether it still does.
+    pub checking: bool,
+    /// When everything was last asked for again because it no longer did.
+    let_in: Option<Instant>,
     pub player: playback::Player,
     pub lyrics: lyrics::Lyrics,
     pub dynamic: Dynamic,
@@ -179,6 +186,9 @@ impl App {
             search_input: String::new(),
             focus_search: false,
             lib: Library::default(),
+            barred: None,
+            checking: false,
+            let_in: None,
             dynamic,
             listener: crate::listen::Listener::start(),
             voice,
@@ -232,6 +242,7 @@ impl App {
             self.config.webapi_client_id_value().map(String::from),
             self.config.webapi_token_value().cloned(),
         );
+        self.barred = None;
         if let Some(username) = self.config.username().map(String::from) {
             self.jobs.spawn(move || {
                 WebApi::global().load_local_tracks(&username);
@@ -242,6 +253,44 @@ impl App {
         self.player
             .attach(&self.session, &self.config, &self.jobs, &self.window);
         self.player.restore(&self.config, &self.jobs);
+    }
+
+    /// Asks Spotify whether it lets this account in by now.
+    pub fn check_access(&mut self) {
+        if std::mem::replace(&mut self.checking, true) {
+            return;
+        }
+        self.jobs.spawn(move || {
+            let answer = WebApi::global().get_user_profile();
+            Box::new(move |app: &mut App| {
+                app.checking = false;
+                match answer {
+                    Ok(_) => app.toast("Spotify lets this account in"),
+                    Err(Error::Barred(_)) => app.toast_error(
+                        "Spotify still turns this account away. After it was added that can take \
+                         a while.",
+                    ),
+                    Err(err) => app.toast_error(library::describe(&err)),
+                }
+            })
+        });
+    }
+
+    /// Follows whether Spotify turns the account away. True when that changed.
+    fn follow_access(&mut self) -> bool {
+        let barred = WebApi::global().barred();
+        if self.barred == barred {
+            return false;
+        }
+        self.barred = barred;
+        // Let in: what it would not give before is asked for again. Not over and over, should
+        // Spotify be in two minds for a while.
+        let lately = self.let_in.is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+        if barred.is_none() && self.signed_in && !lately {
+            self.let_in = Some(Instant::now());
+            self.lib.load_all(&self.jobs);
+        }
+        true
     }
 
     pub fn sign_out(&mut self) {
@@ -279,6 +328,7 @@ impl App {
                 Err(_) => break,
             }
         }
+        changed |= self.follow_access();
         changed |= self.player.pump(&self.jobs, &self.config);
         for (text, error) in self.player.take_messages() {
             self.push_toast(text, error);
@@ -507,6 +557,7 @@ impl App {
     pub fn job_failed(&mut self) {
         self.lib.unstick();
         self.lyrics.unstick();
+        self.checking = false;
         self.toast_error("Something went wrong in the background. Try that again.");
     }
 

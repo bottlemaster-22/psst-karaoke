@@ -27,6 +27,8 @@ use crate::{
         ArtistStats, Copyright, DatePrecision, Image, MixedView, Playlist, PlaylistLink,
         PublicUser, SearchResults, Track, TrackId, TrackLines, TrackLyrics, UserProfile,
     },
+    error::Barred,
+    webapi::WebApi,
 };
 
 pub fn active() -> bool {
@@ -539,6 +541,17 @@ pub fn fill(app: &mut App) {
                 "offline-album" => Route::Album(w.albums[1].link()),
                 _ => Route::Home,
             }
+        }
+        // Spotify turns the account away.
+        "barred" | "barred-owner" | "barred-account" => {
+            let barred = if route == "barred-owner" { Barred::OwnerWithoutPremium } else { Barred::NotListed };
+            WebApi::global().set_barred(Some(barred));
+            let why = || barred.why().to_string();
+            app.lib.profile = Load::Failed(why());
+            app.lib.playlists = Load::Failed(why());
+            app.lib.liked = Load::Failed(why());
+            app.lib.top_tracks = Load::Failed(why());
+            if route == "barred-account" { Route::Settings(SettingsTab::Account) } else { Route::Home }
         }
         "search-none" => {
             let query = "qwertyuiop".to_string();

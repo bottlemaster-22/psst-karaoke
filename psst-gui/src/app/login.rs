@@ -17,6 +17,7 @@ use crate::{
 
 const PORT: u16 = 8888;
 pub const REDIRECT: &str = "http://127.0.0.1:8888/login";
+pub const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 
 #[derive(Default)]
 pub struct Login {
@@ -207,7 +208,7 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
     }
     ui.add_space(8.0);
     if widgets::link(ui, "Open the Spotify dashboard", app.accent, 12.5).clicked() {
-        let _ = open::that_in_background("https://developer.spotify.com/dashboard");
+        let _ = open::that_in_background(DASHBOARD);
     }
     ui.add_space(24.0);
 
@@ -234,6 +235,15 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
         }
     }
     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new(
+            "A friend's works too, once they have added your Spotify email to their app, under \
+             Settings and User Management.",
+        )
+        .font(theme::body(12.5))
+        .color(theme::TEXT_FAINT),
+    );
     ui.add_space(24.0);
 
     step_title(ui, "3", "Sign in");
@@ -300,7 +310,7 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
     );
 }
 
-fn step_title(ui: &mut Ui, number: &str, title: &str) {
+pub(super) fn step_title(ui: &mut Ui, number: &str, title: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let at = rect.left_center();
     let number = widgets::poster_text(ui.painter(), at, egui::Align::Min, number, 30.0, theme::TEXT_FAINT);

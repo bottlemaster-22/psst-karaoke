@@ -225,8 +225,10 @@ pub struct Player {
     playing: bool,
     anchor: (Duration, Instant),
     steered: Steered<Report>,
-    /// The song from last time, shown paused until played.
+    /// The song from last time, shown paused until played, or one that would not start.
     restored: Option<Duration>,
+    /// Where the song last started was to begin.
+    began: Duration,
     /// When the song before was asked for, until the engine says which that is.
     back: Option<Instant>,
 
@@ -276,6 +278,7 @@ impl Player {
             anchor: (Duration::ZERO, Instant::now()),
             steered: Steered::default(),
             restored: None,
+            began: Duration::ZERO,
             back: None,
             volume: config.volume.clamp(0.0, 1.0),
             turned: Steered::default(),
@@ -550,6 +553,7 @@ impl Player {
                 self.loading = false;
                 self.anchor = (Duration::ZERO, Instant::now());
             }
+            EngineEvent::NotStarted => self.not_started(),
             EngineEvent::Failed {
                 item,
                 message,
@@ -584,6 +588,19 @@ impl Player {
             }
             EngineEvent::Soloist(note) => self.soloist_note(note),
         }
+    }
+
+    /// What was to play does not: no clock runs for it, and playing tries again from there.
+    fn not_started(&mut self) {
+        if !self.playing {
+            return;
+        }
+        let at = if self.loading { self.began } else { self.position() };
+        self.playing = false;
+        self.loading = false;
+        self.anchor = (at, Instant::now());
+        self.steered = Steered::default();
+        self.restored = (!self.queue.is_empty()).then_some(at);
     }
 
     fn hear(&mut self, report: Report) {
@@ -637,6 +654,10 @@ impl Player {
     }
 
     fn soloist_note(&mut self, note: Note) {
+        // Nothing plays until someone has signed Soloist in. What was asked for waits there.
+        if matches!(note, Note::NeedsPairing | Note::LoginFailed) {
+            self.not_started();
+        }
         match &note {
             Note::Quality(quality) => {
                 self.soloist.quality = quality.label();
@@ -833,6 +854,7 @@ impl Player {
         self.scrobbled = false;
         self.loading = true;
         self.playing = true;
+        self.began = start;
         self.anchor = (start, Instant::now());
         self.steered.touch();
         self.became_current(track);
@@ -868,6 +890,7 @@ impl Player {
         self.scrobbled = false;
         self.loading = true;
         self.playing = true;
+        self.began = Duration::ZERO;
         self.anchor = (Duration::ZERO, Instant::now());
         self.run(Command::Load {
             items: Vec::new(),
@@ -1222,6 +1245,34 @@ mod tests {
         player.playing = true;
         player.anchor = (Duration::from_secs(secs), Instant::now());
         player
+    }
+
+    fn jobs() -> Jobs {
+        Jobs::new(egui::Context::default()).0
+    }
+
+    /// Spotify refuses the song: no clock runs for it, and the next click asks for it again.
+    #[test]
+    fn a_refused_start_is_not_playing() {
+        let mut player = listening(&[1, 2, 3]);
+        let queue = player.queue.clone();
+        let from = Duration::from_secs(42);
+        player.play_from(queue, 1, Origin::None, from, &Config::default());
+        assert!(player.is_playing());
+        // It took a while to say no.
+        player.anchor.1 -= Duration::from_secs(4);
+        assert!(player.position() > from);
+        player.apply(EngineEvent::NotStarted, &jobs());
+        assert!(!player.is_playing() && !player.loading);
+        assert_eq!(player.position(), from);
+        assert_eq!((player.index, player.queue.len()), (1, 3));
+        player.resume(&Config::default());
+        assert!(player.is_playing() && player.loading, "it is asked for again");
+        assert_eq!(player.anchor.0, from);
+        // A song that plays goes on when no one is asked to sign in.
+        player.follow((from, Instant::now(), true));
+        player.apply(EngineEvent::Soloist(Note::Ready), &jobs());
+        assert!(player.is_playing());
     }
 
     /// As if the hand had rested for a second.

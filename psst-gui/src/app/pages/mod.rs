@@ -1,6 +1,7 @@
 //! The pages under the title bar, and the pieces they share: headers, cards, shelves, grids.
 
 mod artist;
+mod barred;
 mod collection;
 mod home;
 mod library;
