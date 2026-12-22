@@ -228,6 +228,8 @@ impl Layout {
     pub fn compute_scaled(width: f32, height: f32, s: f32, text: f32, foot: Foot) -> Layout {
         let (w, h) = (width.max(1.0), height.max(1.0));
         let cinema = wide(w, h, s);
+        // A window larger than full HD shows the same picture larger.
+        let s = if cinema { (w / 1920.0).min(h / 1080.0).clamp(s, 1.4 * s) } else { s };
         let mut l = Layout {
             cinema,
             card: cinema || foot.whole <= 0.0,
@@ -237,14 +239,17 @@ impl Layout {
             ..Layout::default()
         };
         if l.cinema {
-            let panel = (w * 0.41).clamp(320.0 * s, 760.0 * s);
+            // On a very wide screen sleeve and words stay together, in its middle.
+            let room = w.min(h * 1.9);
+            let left = (w - room) * 0.5;
+            let panel = (room * 0.41).clamp(320.0 * s, 760.0 * s);
             // The tallest it gets: under two lines of title, clear of the title bar.
             let cover = (panel - 92.0 * s)
                 .min((h - 252.0 * s) / 1.33)
                 .min(h * 0.52)
                 .max(120.0 * s)
                 .round();
-            let x = ((panel - cover) * 0.5 + 10.0 * s).round();
+            let x = (left + (panel - cover) * 0.5 + 10.0 * s).round();
             l.cover = Rect::new(x, 0.0, cover, cover);
             l.cover_radius = 10.0 * s;
             l.title_size = (cover * 0.185).min(92.0 * s).round();
@@ -262,8 +267,8 @@ impl Layout {
             let heart = 22.0 * s;
             l.heart = Rect::new(x + cover - heart, 0.0, heart, heart);
             l.alone = (w * 0.5 - middle).round();
-            l.column_x = (panel + 26.0 * s).round();
-            l.column_w = (w - l.column_x - 56.0 * s).max(120.0 * s);
+            l.column_x = (left + panel + 26.0 * s).round();
+            l.column_w = (left + room - l.column_x - 56.0 * s).max(120.0 * s);
             l.anchor = (h * 0.37).round();
             l.top = 0.0;
             l.fade = [h * 0.03, h * 0.19, h * 0.7, h * 0.95];
@@ -2542,7 +2547,7 @@ mod tests {
     #[test]
     fn the_words_end_above_the_player_in_every_window() {
         for s in [1.0f32, 1.25, 1.5, 2.0] {
-            for (w, h) in [(900.0, 580.0), (900.0, 1000.0), (960.0, 1040.0), (1320.0, 860.0), (2560.0, 1440.0)] {
+            for (w, h) in [(900.0, 580.0), (900.0, 1000.0), (960.0, 1040.0), (1320.0, 860.0), (2560.0, 1440.0), (3840.0, 2160.0), (3440.0, 1440.0)] {
                 let (w, h) = (w * s, h * s);
                 let l = Layout::compute_scaled(w, h, s, 1.0, foot(s));
                 assert_eq!(l.card, wide(w, h, s), "{w}×{h}: one of the two says what plays");
@@ -2555,6 +2560,21 @@ mod tests {
                 assert!(l.cover.y >= 0.0 && l.cover.y + l.cover.h < l.floor, "{w}×{h}");
             }
         }
+    }
+
+    #[test]
+    fn a_large_window_shows_the_same_picture_larger() {
+        let small = Layout::compute(1920.0, 1080.0, 1.0);
+        let large = Layout::compute(2560.0, 1440.0, 1.0);
+        let grown = |a: f32, b: f32| (b / a - 4.0 / 3.0).abs() < 0.04;
+        assert!(grown(small.cover.w, large.cover.w));
+        assert!(grown(small.font, large.font), "{} {}", small.font, large.font);
+        assert!(grown(small.column_x, large.column_x));
+        assert!(grown(small.title_size, large.title_size));
+        // Twice as wide, it stands in the middle.
+        let wide = Layout::compute(5120.0, 1440.0, 1.0);
+        let aside = wide.column_x + wide.column_w - 2560.0;
+        assert!((aside - (2560.0 - wide.cover.x)).abs() < 160.0, "{aside}");
     }
 
     #[test]
