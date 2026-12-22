@@ -131,8 +131,8 @@ pub struct Style {
     pub edge: Finish,
     /// How deep letters are, in heights of a capital.
     pub deep: f32,
-    /// Whether words show faintly before they are sung.
-    pub ghost: f32,
+    /// How dark the air is made behind words, where what is behind them is busy.
+    pub shade: f32,
     pub come: Come,
     pub key_come: Come,
 }
@@ -288,7 +288,6 @@ impl Stager<'_> {
             fx: w.fx,
             life: None,
             strong,
-            ghost: self.style.ghost,
             bend: 0.0,
             trail: (0, Vec3::ZERO),
             away: Vec3::ZERO,
@@ -757,6 +756,12 @@ impl Stager<'_> {
             if self.covered && matches!(staging, Staging::Poster | Staging::Echo | Staging::Stairs | Staging::Tower | Staging::Heavy) {
                 self.cover(&mut st);
             }
+            if matches!(staging, Staging::Poster | Staging::Echo | Staging::Align | Staging::Quiet) {
+                self.widen(&mut st);
+            }
+            if self.apart.is_none() {
+                self.hush(&mut st, staging);
+            }
         }
         if st.points.is_empty() {
             st.points = vec![Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)];
@@ -768,6 +773,7 @@ impl Stager<'_> {
         if let Some((paint, _)) = self.apart {
             self.set_apart(&mut st, staging, &paint);
         }
+        self.linger(&mut st, staging);
         st
     }
 
@@ -1426,7 +1432,6 @@ impl Stager<'_> {
         let mut p = self.piece(self.key, word, size, Mat4::from_translation(Vec3::new(0.0, foot + h * 0.5, 0.0)), false);
         p.come = Come::Slam;
         p.deep = deep;
-        p.ghost = 0.0;
         let key_points = p.corners();
         st.pieces.push(p);
         if !before.is_empty() {
@@ -1515,7 +1520,6 @@ impl Stager<'_> {
                 p.go = Go::Blast;
                 p.off = until;
                 p.seed = seed;
-                p.ghost = 0.0;
                 p.fx = Fx::None;
                 st.pieces.push(p);
                 st.knocks.push(Knock {
@@ -1586,7 +1590,6 @@ impl Stager<'_> {
             fx: Fx::None,
             life: None,
             strong: false,
-            ghost: 0.0,
             bend: 0.0,
             trail: (0, Vec3::ZERO),
             away: Vec3::ZERO,
@@ -1722,7 +1725,6 @@ impl Stager<'_> {
             fx: Fx::None,
             life: Some(lexicon::life(icon)),
             strong: false,
-            ghost: 0.0,
             bend: 0.0,
             trail: (0, Vec3::ZERO),
             away: Vec3::ZERO,
@@ -1800,7 +1802,6 @@ impl Stager<'_> {
                     fx: Fx::None,
                     life: None,
                     strong: false,
-                    ghost: 0.0,
                     bend: 0.0,
                     trail: (0, Vec3::ZERO),
                     away: Vec3::ZERO,

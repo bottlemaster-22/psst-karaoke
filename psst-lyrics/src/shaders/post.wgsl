@@ -142,8 +142,14 @@ fn fs_lens(in: Full) -> @location(0) vec4<f32> {
 // Bright light rolls off toward white instead of clipping; everything below stays as it was.
 fn film(c: vec3<f32>) -> vec3<f32> {
     let knee = 0.78;
-    let over = max(c - knee, vec3<f32>(0.0));
-    return min(c, vec3<f32>(knee)) + (1.0 - knee) * (1.0 - exp(-over / (1.0 - knee)));
+    let m = max(c.r, max(c.g, c.b));
+    if (m <= knee) {
+        return c;
+    }
+    // All of it comes down together, so that a red light stays red; only what is far beyond
+    // the screen goes pale.
+    let top = knee + (1.0 - knee) * (1.0 - exp(-(m - knee) / (1.0 - knee)));
+    return mix(c * (top / m), vec3<f32>(top), clamp((m - 2.2) / 9.0, 0.0, 0.55));
 }
 
 fn encode(c: vec3<f32>) -> vec3<f32> {

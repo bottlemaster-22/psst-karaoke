@@ -20,7 +20,7 @@ use crate::{
         film::{Film, Fx, Mood},
         palette,
     },
-    space::{Body, How, Stuff},
+    space::{Air, Body, How, Stuff},
 };
 
 /// A ground and what reads on it. Colours are linear.
@@ -156,7 +156,7 @@ pub fn style(own: Style, p: &Paint, other: &Paint, hard: bool, seed: u32) -> Sty
         step: Finish { keep: 0.6, ..cut(mul(p.ground, 0.72), p.ground) },
         edge: cut(p.ink, p.ground),
         deep: 0.75,
-        ghost: 0.0,
+        shade: 0.0,
         come: if hard { come(511, &[Come::Hit, Come::Pop, Come::Drop, Come::Flip]) } else { come(511, &[Come::Rise, Come::Pop, Come::Turn]) },
         key_come: if hard { come(512, &[Come::Slam, Come::Hit, Come::Slam]) } else { Come::Pop },
         ..own
@@ -304,6 +304,157 @@ impl Stager<'_> {
                 cut,
                 ..Look::new(sung + 0.42, if cut { 0.0 } else { 0.32 }, all)
             });
+        }
+    }
+
+    /// The first moment from `t` on that lies on a bar, or else on a beat, within `most`.
+    fn next_beat(&self, t: f32, most: f32) -> f32 {
+        let music = &self.film.music;
+        let bar = music.downbeats.iter().filter_map(|&d| music.beats.get(d as usize)).copied().find(|b| *b >= t);
+        let beat = music.beats.get(music.beats.partition_point(|b| *b < t)).copied();
+        bar.filter(|b| *b <= t + most).or(beat.filter(|b| *b <= t + most)).unwrap_or(t)
+    }
+
+    /// A last look that takes in the whole line opens with it instead: on what has been sung,
+    /// and wider as the rest comes.
+    pub fn widen(&mut self, st: &mut Station) {
+        let Some(last) = st.looks.last().cloned() else { return };
+        if last.cut || last.points != (0..st.points.len()) {
+            return;
+        }
+        let mut words: Vec<(f32, [Vec3; 4])> = st.words().map(|p| (p.sung, p.corners())).collect();
+        words.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let there = last.at + last.dur;
+        let by = |t: f32| words.iter().take_while(|w| w.0 <= t).count();
+        let mut shown = by(there + 0.3).max(1);
+        if words.len() < shown + 2 {
+            return;
+        }
+        let whole: Vec<Vec3> = st.points.clone();
+        st.looks.pop();
+        let (mut at, mut dur) = (last.at, last.dur);
+        loop {
+            let a = st.points.len();
+            if shown < words.len() {
+                let on: Vec<Vec3> = words[..shown].iter().flat_map(|w| w.1).collect();
+                let middle = on.iter().copied().sum::<Vec3>() / on.len() as f32;
+                st.points.extend(on);
+                // Not so close that a small word fills the picture.
+                st.points.extend(whole.iter().map(|c| middle.lerp(*c, 0.42)));
+            } else {
+                st.points.extend(whole.iter().copied());
+            }
+            st.looks.push(Look { at, dur, points: a..st.points.len(), ..last.clone() });
+            if shown >= words.len() {
+                return;
+            }
+            let next = words[shown].0;
+            (at, dur) = ((next - 0.24).max(at + dur), 0.36);
+            shown = by(next + 0.42);
+        }
+    }
+
+    /// Darker air behind the words, where what is behind them is as loud as they are.
+    pub fn hush(&self, st: &mut Station, staging: Staging) {
+        let flat = matches!(staging, Staging::Poster | Staging::Align | Staging::Echo | Staging::Quiet | Staging::Heavy);
+        if self.style.shade <= 0.0 || !flat {
+            return;
+        }
+        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+        for p in st.words() {
+            for c in p.corners() {
+                lo = lo.min(c - Vec3::Z * p.trail.0 as f32 * p.trail.1.z.abs());
+                hi = hi.max(c);
+            }
+        }
+        if lo.x > hi.x {
+            return;
+        }
+        let mut body = Body::new(Mat4::IDENTITY);
+        body.color = [0.001, 0.001, 0.0015, self.style.shade];
+        body.mat = [Air::Glow as u32 as f32, 0.0, 0.0, 0.0];
+        let (size, mid) = (hi - lo, (lo + hi) * 0.5);
+        st.props.push(Prop {
+            mesh: self.kit.quad,
+            how: How::CLEAR,
+            body,
+            place: Mat4::from_translation(Vec3::new(mid.x, mid.y, lo.z - 1.3)) * Mat4::from_scale(Vec3::new(size.x * 1.7 + 4.0, size.y * 1.8 + 4.0, 1.0)),
+            on: st.first() - 0.3,
+            off: f32::MAX,
+            come: Come::Fade,
+            go: Go::Dust,
+            seed: 0,
+        });
+    }
+
+    /// What goes on while a line that has been sung stays: other cameras on it, bar by bar, or
+    /// for a quiet one slow moves; and on a ground of its own the line again in other colours.
+    pub fn linger(&mut self, st: &mut Station, staging: Staging) {
+        use Staging::*;
+        if !matches!(staging, Poster | Echo | Align | Stairs | Tower | Heavy | Burst | Tiles | Portrait | Quiet) || !st.levels.is_empty() {
+            return;
+        }
+        let soft = matches!(self.film.look, crate::kinetic::film::Look::Dream | crate::kinetic::film::Look::Editorial | crate::kinetic::film::Look::Film);
+        let loud = self.shot.energy > 0.4 && !soft && staging != Quiet;
+        let moved = st.looks.last().map_or(st.start, |l| l.at + l.dur);
+        let mut t = (st.read() + 0.45).max(moved + 0.5);
+        // What is still there by then.
+        let words: Vec<Piece> = st.pieces.iter().filter(|p| p.of != usize::MAX && p.life.is_none() && p.off > st.end).cloned().collect();
+        if words.is_empty() {
+            return;
+        }
+        let largest = |a: &&Piece, b: &&Piece| (a.strong, a.radius()).partial_cmp(&(b.strong, b.radius())).unwrap_or(std::cmp::Ordering::Equal);
+        let key: Vec<Vec3> = words.iter().max_by(largest).map(|p| p.corners().to_vec()).unwrap_or_default();
+        let all: Vec<Vec3> = words.iter().flat_map(|p| p.corners()).collect();
+        let mean = st.angle[0].mix(st.angle[1], 0.5);
+        let mut last = usize::MAX;
+        let mut shift = Vec3::ZERO;
+        for k in 0..6u32 {
+            let at = if loud { self.next_beat(t, 1.0) } else { t };
+            if st.end - at < if loud { 0.7 } else { 1.5 } {
+                break;
+            }
+            // The line again, in the other colours, all of it at once.
+            if let (Some((_, other)), true, true) = (self.apart, loud && !self.steady, k % 2 == 0) {
+                shift = Vec3::X * (420.0 + 160.0 * k as f32);
+                let from = st.pieces.len();
+                for p in &words {
+                    let mut p = p.clone();
+                    let loudest = p.strong || p.finish.face == self.style.key.face;
+                    p.of = usize::MAX;
+                    p.place = Mat4::from_translation(shift) * p.place;
+                    let colours = if k % 4 == 0 { other } else { self.apart.map_or(other, |a| a.0) };
+                    p.finish = cut(if loudest { colours.key } else { colours.ink }, colours.ground);
+                    (p.on, p.sung, p.off) = (at - 0.02, at, f32::MAX);
+                    p.come = Come::Hit;
+                    p.fx = Fx::None;
+                    p.trail = (0, Vec3::ZERO);
+                    st.pieces.push(p);
+                }
+                let colours = if k % 4 == 0 { other } else { self.apart.map_or(other, |a| a.0) };
+                let mid = all.iter().copied().sum::<Vec3>() / all.len() as f32 + shift;
+                let back = st.pieces[from..].iter().flat_map(|p| p.corners().map(|c| c.z - p.deep)).fold(f32::MAX, f32::min);
+                self.wall(st, mid.truncate().extend(back - 1.0), 0.0, Vec2::new(120.0, 70.0), Stuff::Matte, colours.ground, colours.ground);
+            }
+            let close = k % 2 == 1 && words.len() > 1;
+            let mut take = (self.r(660 + k) * TAKES.len() as f32) as usize % TAKES.len();
+            if take == last {
+                take = (take + 2) % TAKES.len();
+            }
+            last = take;
+            let (yaw, pitch, roll, lens, zoom) = TAKES[take];
+            let much = if loud { 1.0 } else { 0.4 };
+            let a = st.points.len();
+            st.points.extend(if close { &key } else { &all }.iter().map(|c| *c + shift));
+            st.looks.push(Look {
+                zoom: if close { 0.66 } else { zoom },
+                turn: [yaw * much * DEG - if loud { mean.yaw } else { 0.0 }, pitch * much * DEG - if loud { mean.pitch } else { 0.0 }],
+                roll: roll * much * DEG - if loud { mean.roll } else { 0.0 },
+                lens: 1.0 + (lens - 1.0) * much,
+                cut: loud,
+                ..Look::new(at - 0.02, if loud { 0.0 } else { 1.5 }, a..st.points.len())
+            });
+            t = at + if loud { 1.35 } else { 2.7 };
         }
     }
 

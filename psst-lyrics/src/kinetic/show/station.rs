@@ -151,8 +151,6 @@ pub struct Piece {
     pub life: Option<Life>,
     /// The word the line is built on.
     pub strong: bool,
-    /// How much of it shows before it is sung.
-    pub ghost: f32,
     /// Bent round an upright axis behind it: 1 over the radius.
     pub bend: f32,
     /// Copies trailing behind it: how many, and the step from one to the next.

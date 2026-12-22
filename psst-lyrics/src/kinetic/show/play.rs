@@ -656,7 +656,11 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
         rows: Body::new(place * Mat4::from_scale(size * grow)).rows,
         ..p.body
     };
-    body.fx[0] = gone;
+    if p.how.clear {
+        body.color[3] *= 1.0 - gone;
+    } else {
+        body.fx[0] = gone;
+    }
     list.push(p.mesh, p.how, body);
 }
 

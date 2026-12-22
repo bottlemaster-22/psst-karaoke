@@ -447,7 +447,12 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         },
         edge: print(t.ink, t.ink),
         deep: 0.42,
-        ghost: 0.0,
+        shade: match world {
+            World::Tunnel | World::Screens => 0.72,
+            World::Stage => 0.6,
+            World::City | World::Blocks | World::Nave => 0.42,
+            _ => 0.0,
+        },
         come: Come::Pop,
         key_come: Come::Slam,
     };

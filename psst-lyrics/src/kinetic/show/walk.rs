@@ -329,7 +329,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
             let r = p.radius() * 0.75 + 0.4;
             out.push((p.middle(), r, p.middle() + p.trail.1 * p.trail.0 as f32, r));
         }
-        for p in &st.props {
+        for p in st.props.iter().filter(|p| !p.how.clear) {
             let (s, _, at) = p.place.to_scale_rotation_translation();
             let r = s.length() * 0.42;
             out.push((at, r, at, r));
@@ -380,7 +380,7 @@ fn in_the_way(old: &Station, next: &Station, aspect: f32) -> bool {
             // Partly behind the lens: close enough to fill the picture.
             None => camera.project(middle, aspect).2 > 0.0,
         };
-        old.pieces.iter().any(|p| over(p.seen(&camera, aspect), p.middle())) || old.props.iter().any(|p| over(p.seen(&camera, aspect), p.middle()))
+        old.pieces.iter().any(|p| over(p.seen(&camera, aspect), p.middle())) || old.props.iter().filter(|p| !p.how.clear).any(|p| over(p.seen(&camera, aspect), p.middle()))
     })
 }
 
