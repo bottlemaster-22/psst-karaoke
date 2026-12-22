@@ -426,10 +426,14 @@ pub struct FilmShot {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub genres: Vec<String>,
+    /// What else is known of the artist: a biography, similar artists, records.
+    pub about: kinetic::About,
     /// The cover, instead of a painted one.
     pub cover: Option<PathBuf>,
     /// Photos of the artist.
     pub photos: Vec<PathBuf>,
+    /// Covers of the artist's other records.
+    pub sleeves: Vec<PathBuf>,
     /// Spotify's audio analysis of the song, as JSON.
     pub analysis: Option<PathBuf>,
     /// A steady beat at this tempo, standing in for Spotify's analysis.
@@ -462,8 +466,10 @@ impl Default for FilmShot {
             title: None,
             artist: None,
             genres: Vec::new(),
+            about: kinetic::About::default(),
             cover: None,
             photos: Vec::new(),
+            sleeves: Vec::new(),
             analysis: None,
             bpm: None,
             intro: None,
@@ -533,7 +539,25 @@ fn open_image(path: &PathBuf) -> Result<image::RgbaImage, String> {
         .map_err(|err| format!("cannot open {}: {err}", path.display()))
 }
 
-/// The film for the song the shot names, and the pictures it draws from, the cover first.
+/// The pictures a film draws from, the cover first, and what the director is told of the rest.
+fn pictures_of(shot: &FilmShot, cover: cover::Photo) -> Result<(Vec<cover::Photo>, Vec<kinetic::PictureInput>), String> {
+    let mut photos = vec![cover];
+    let mut pictures = Vec::new();
+    let artist = shot.photos.iter().map(|p| (p, kinetic::PictureKind::Artist));
+    let sleeves = shot.sleeves.iter().map(|p| (p, kinetic::PictureKind::Release));
+    for (path, kind) in artist.chain(sleeves) {
+        let photo = cover::photo(&open_image(path)?);
+        pictures.push(kinetic::PictureInput {
+            kind,
+            file: path.display().to_string(),
+            luma: photo.luma,
+            aspect: photo.aspect,
+        });
+        photos.push(photo);
+    }
+    Ok((photos, pictures))
+}
+
 /// Directs a song kept by Psst again, from what Psst kept of it.
 fn song_film(dir: &std::path::Path, shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), String> {
     let read = |name: &str| std::fs::read(dir.join(name)).map_err(|err| format!("cannot read {name}: {err}"));
@@ -556,18 +580,7 @@ fn song_film(dir: &std::path::Path, shot: &FilmShot) -> Result<(kinetic::Film, V
         ),
         None => eprintln!("nothing heard"),
     }
-    let mut photos = vec![art.photo()];
-    let mut pictures = Vec::new();
-    for path in &shot.photos {
-        let photo = cover::photo(&open_image(path)?);
-        pictures.push(kinetic::PictureInput {
-            kind: kinetic::PictureKind::Artist,
-            file: path.display().to_string(),
-            luma: photo.luma,
-            aspect: photo.aspect,
-        });
-        photos.push(photo);
-    }
+    let (photos, pictures) = pictures_of(shot, art.photo())?;
     let input = kinetic::FilmInput {
         track_id: &old.track_id,
         title: &old.title,
@@ -579,8 +592,9 @@ fn song_film(dir: &std::path::Path, shot: &FilmShot) -> Result<(kinetic::Film, V
         analysis: None,
         hearing: hearing.as_ref(),
         genres: &shot.genres,
+        about: &shot.about,
         pictures: &pictures,
-        look: Some(shot.look.unwrap_or(old.look)),
+        look: shot.look,
     };
     Ok((kinetic::direct(&input), photos))
 }
@@ -625,18 +639,7 @@ fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), Stri
         Some(path) => cover::from_image(open_image(path)?),
         None => cover::from_image(demo::cover(shot.track)),
     };
-    let mut photos = vec![art.photo()];
-    let mut pictures = Vec::new();
-    for path in &shot.photos {
-        let photo = cover::photo(&open_image(path)?);
-        pictures.push(kinetic::PictureInput {
-            kind: kinetic::PictureKind::Artist,
-            file: path.display().to_string(),
-            luma: photo.luma,
-            aspect: photo.aspect,
-        });
-        photos.push(photo);
-    }
+    let (photos, pictures) = pictures_of(shot, art.photo())?;
     let analysis = match (&shot.analysis, shot.bpm) {
         (Some(path), _) => {
             let bytes = std::fs::read(path)
@@ -676,6 +679,7 @@ fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), Stri
         analysis: analysis.as_ref(),
         hearing: hearing.as_ref(),
         genres: &shot.genres,
+        about: &shot.about,
         pictures: &pictures,
         look: shot.look,
     };
@@ -974,6 +978,8 @@ pub fn film_cost(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let step = std::env::var("PSST_DETAIL").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     player.set_step(step);
     let end = film.duration as f64;
+    let only = |name: &str| std::env::var(name).unwrap_or_default();
+    player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
     // Each moment is drawn a few times and the fastest counts: the rest is noise.
     let mut parts: Vec<(&'static str, f32)> = Vec::new();
@@ -1021,6 +1027,8 @@ pub fn film_load(shot: &FilmShot) -> Result<String, String> {
     };
     let mut player = Kinetic::new(kinetic::Backstage::new(device, queue, FORMAT), shot.width, shot.height);
     let end = film.duration as f64;
+    let only = |name: &str| std::env::var(name).unwrap_or_default();
+    player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
     let mut frames: Vec<([crate::space::Tally; 3], String, f64)> = Vec::new();
     let mut t = 0.0;

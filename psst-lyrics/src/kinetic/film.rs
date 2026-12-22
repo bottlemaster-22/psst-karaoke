@@ -7,9 +7,10 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::music::Music;
+use super::genre::{Genre, Thing};
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 13;
+pub const FILM_VERSION: u32 = 14;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -44,6 +45,18 @@ pub struct Film {
     /// Per scene, which of `schemes` it plays in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worlds: Vec<u8>,
+    /// The main artist by name, where `artist` may list several.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    /// The family of music it belongs to, when that could be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<Genre>,
+    /// Words that belong to the artist, in capitals: for posters and signs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// Things of the artist's own, for the sets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gear: Vec<Thing>,
 }
 
 /// The feeling of a song's words, which its colours keep to.
@@ -69,6 +82,25 @@ impl Mood {
 }
 
 impl Film {
+    /// How many of `pictures` are photographs of the artists. They come first.
+    pub fn photos(&self) -> usize {
+        self.pictures.iter().take_while(|p| p.kind != PictureKind::Release).count()
+    }
+
+    /// Who plays it, as a sign has it: one name.
+    pub fn player(&self) -> &str {
+        if self.by.is_empty() {
+            &self.artist
+        } else {
+            &self.by
+        }
+    }
+
+    /// The pictures of the artist's other records, as layers beside the cover's 0.
+    pub fn sleeves(&self) -> std::ops::Range<usize> {
+        self.photos() + 1..self.pictures.len() + 1
+    }
+
     /// The scene playing at `t`: the last one that has started.
     pub fn scene_at(&self, t: f32) -> usize {
         self.scenes

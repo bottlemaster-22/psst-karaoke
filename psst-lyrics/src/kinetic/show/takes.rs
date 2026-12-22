@@ -93,6 +93,23 @@ fn ways(world: World) -> &'static [Way] {
             ([0.0, 0.0, 0.0], 2.0, [-16.0, 6.0, -14.0], [14.0, 12.0, 14.0], [1.0, 1.0], [0.0, 0.0, -8.0]),
             ([0.0, 0.0, 0.0], 4.0, [22.0, 30.0, 0.0], [-20.0, 14.0, 6.0], [0.75, 0.75], [0.0, 1.2, -2.0]),
         ],
+        World::Rave => ways![
+            ([0.0, 1.7, 0.0], 1.8, [-24.0, 6.0, -9.0], [18.0, 3.0, 8.0], [1.0, 1.0], [0.0, 0.0, -7.5]),
+            ([0.0, 4.6, 0.0], 3.4, [12.0, 26.0, 14.0], [-14.0, 12.0, -10.0], [0.95, 0.95], [0.0, 0.0, -4.0]),
+            ([0.0, 2.0, 0.0], 2.6, [0.0, 2.0, 10.0], [0.0, 6.0, -12.0], [0.34, 1.12], [0.0, 0.0, -1.5]),
+            ([0.0, 2.2, 0.0], 2.6, [64.0, 4.0, 5.0], [44.0, 8.0, -4.0], [0.8, 0.8], [0.0, 0.0, -3.0]),
+        ],
+        World::Den => ways![
+            ([0.0, 1.8, 0.0], 2.4, [-30.0, 4.0, -3.0], [24.0, 8.0, 3.0], [0.8, 0.8], [0.7, 0.0, 0.0]),
+            ([0.0, 1.1, 0.0], 1.4, [26.0, 8.0, 5.0], [-14.0, 4.0, -3.0], [0.9, 0.9], [0.0, 0.0, -0.8]),
+            ([0.0, 2.4, 0.0], 3.0, [96.0, 6.0, 0.0], [70.0, 10.0, 4.0], [0.75, 0.75], [0.0, 0.0, 0.6]),
+        ],
+        World::Road => ways![
+            ([0.0, 1.2, 0.0], 1.6, [-5.0, 3.0, -4.0], [4.0, 5.0, 3.0], [1.0, 1.0], [0.0, 0.0, -11.0]),
+            ([0.0, 3.2, 0.0], 3.2, [-26.0, 6.0, 0.0], [-12.0, 4.0, 0.0], [0.85, 0.85], [0.0, 0.0, -8.0]),
+            ([0.0, 9.0, 0.0], 6.0, [16.0, -24.0, 6.0], [-4.0, -8.0, -2.0], [0.8, 0.8], [0.0, -1.6, -6.0]),
+            ([0.0, 2.4, 0.0], 2.6, [-3.0, 2.0, 0.0], [3.0, 2.0, 0.0], [0.4, 0.4], [0.0, 0.0, -5.0]),
+        ],
         World::Screens => ways![
             ([0.0, 2.2, 0.0], 1.8, [52.0, 2.0, 0.0], [38.0, 4.0, 3.0], [0.85, 0.85], [-4.0, 0.0, 0.0]),
             ([0.0, 3.0, 0.0], 4.4, [-14.0, 8.0, -5.0], [10.0, 2.0, 4.0], [0.75, 0.75], [0.0, 0.0, -1.2]),
@@ -213,7 +230,7 @@ impl Stager<'_> {
     /// The artist's photographs, or the cover, in dots: one as large as the picture with the
     /// name across it, or a wall of them that changes its colours on the beat.
     pub fn faces(&mut self) -> Station {
-        let photos = self.film.pictures.len();
+        let photos = self.film.photos();
         if self.r(710) < if photos > 1 { 0.45 } else { 0.3 } {
             return self.sheet();
         }
@@ -238,9 +255,7 @@ impl Stager<'_> {
             from: Vec3::ZERO,
             seed: 0,
         });
-        let film = self.film;
-        let name = film.artist.split([',', '&']).next().unwrap_or(&film.artist).trim();
-        let words: Vec<&str> = name.split_whitespace().take(3).collect();
+        let words: Vec<&str> = self.film.player().split_whitespace().take(7).collect();
         let side = self.side(2);
         let from = st.pieces.len();
         let own = st.points.len();
@@ -290,7 +305,7 @@ impl Stager<'_> {
         let mut st = self.blank();
         let (p, _) = self.grounds();
         let all = paints(self.film, self.shot.start, self.seed);
-        let layers = self.film.pictures.len();
+        let layers = self.film.photos();
         let of = |k: usize| if layers == 0 { 0 } else { k % (layers + 1) };
         let (cols, rows) = if self.tall() { (5, 6) } else { (9, 4) };
         let (w, h) = (4.4, 4.4);
@@ -452,7 +467,7 @@ impl Stager<'_> {
         // What is at the end.
         let end = gap * (1.6 - n as f32);
         self.wall(&mut st, Vec3::new(0.0, 0.0, end - 1.0), 0.0, Vec2::new(120.0, 120.0), Stuff::Matte, p.ground, p.ground);
-        let photos = self.film.pictures.len();
+        let photos = self.film.photos();
         let layer = if photos > 0 { 1 + (self.r(762) * photos as f32) as usize % photos } else { 0 };
         st.props.push(Prop {
             mesh: self.kit.quad,

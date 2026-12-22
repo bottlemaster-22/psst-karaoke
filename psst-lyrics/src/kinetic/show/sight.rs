@@ -51,12 +51,12 @@ impl Lump {
 
     /// The solids of one of the kit's meshes, when it hides anything.
     fn of(kit: &Kit, mesh: MeshId, m: Mat4) -> Option<Self> {
-        if [kit.pipe, kit.arch, kit.gothic, kit.hoop, kit.donut, kit.frame, kit.ray].contains(&mesh) || m.determinant().abs() < 1e-9 {
+        if [kit.pipe, kit.arch, kit.gothic, kit.hoop, kit.donut, kit.frame, kit.ray, kit.frond].contains(&mesh) || m.determinant().abs() < 1e-9 {
             return None;
         }
         let half = Vec3::new(0.5, 0.5, if mesh == kit.quad { 0.01 } else { 0.5 });
         let mut lump = Self::new(m, -half, half);
-        lump.round = mesh == kit.drum || mesh == kit.ball || mesh == kit.cone;
+        lump.round = [kit.drum, kit.ball, kit.puff, kit.cone].contains(&mesh);
         Some(lump)
     }
 
@@ -195,7 +195,8 @@ pub(super) fn judge(st: &Station, kit: &Kit, aspect: f32, until: f32) -> f32 {
 }
 
 /// Takes away what stands between the camera and a word as it is sung, and what hangs on it.
-pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspect: f32) -> usize {
+/// Of `wholes`, each a ball with one thing in it, all goes when a part of it does.
+pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspect: f32, wholes: &[(Vec3, f32)]) -> usize {
     // From the eye to every word, with how much room it takes there.
     let mut ways: Vec<(Vec3, Vec3, f32, usize, usize, Mat4)> = Vec::new();
     for (j, st) in stations.iter().enumerate() {
@@ -211,6 +212,8 @@ pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspec
         }
     }
     let mut gone: Vec<Lump> = Vec::new();
+    let mut broken = vec![false; wholes.len()];
+    let inside = |at: Vec3| wholes.iter().position(|(m, r)| m.distance(at) < *r);
     list.retain(|mesh, how, body| {
         if how.clear {
             return true;
@@ -231,10 +234,16 @@ pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspec
             POINTS.iter().any(|[x, y]| lump.hides(*eye, spin.transform_point3(point(p, *x, *y, 0.0))))
         });
         if blocks {
-            gone.push(lump);
+            match inside(body.at()) {
+                Some(k) => broken[k] = true,
+                None => gone.push(lump),
+            }
         }
         !blocks
     });
+    if broken.contains(&true) {
+        list.retain(|_, _, body| !inside(body.at()).is_some_and(|k| broken[k]));
+    }
     if !gone.is_empty() {
         // A screen without its box, a cone without its speaker.
         list.retain(|_, _, body| {

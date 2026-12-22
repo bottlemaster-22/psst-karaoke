@@ -115,7 +115,9 @@ impl Letters {
         }
         let weight = Weight(face.weight());
         let mut width = |s: &str| text.shape(s, face.family(), face.italic(), weight).1;
-        let space = (width("H H") - width("HH")).clamp(0.12, 0.5);
+        // Wide and slanted letters need more between words than their font gives them, more so
+        // with their sides showing.
+        let space = (width("H H") - width("HH")).max(0.48 * width("o")).clamp(0.2, 0.5);
         let cap = self.cut(text, face, "H").map_or(0.7, |w| w.ink[3].max(0.2));
         let sizes = Sizes { cap, space };
         self.sizes.insert(face, sizes);

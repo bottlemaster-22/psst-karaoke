@@ -4,6 +4,7 @@
 pub mod art;
 pub mod director;
 pub mod film;
+pub mod genre;
 pub mod hearing;
 mod lexicon;
 pub mod music;
@@ -17,6 +18,7 @@ use std::{
 
 pub use director::{direct, FilmInput, PictureInput};
 pub use film::*;
+pub use genre::About;
 pub use show::{current_shot, Options, Pace};
 
 use crate::{

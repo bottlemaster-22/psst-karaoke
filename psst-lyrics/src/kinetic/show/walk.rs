@@ -101,9 +101,11 @@ fn moves(world: World) -> &'static [(Move, f32)] {
             (Here, 0.7),
         ],
         World::City => &[(Through, 3.0), (Up, 0.9), (Down, 1.4), (Here, 1.0)],
+        World::Road => &[(Through, 3.0), (Up, 0.7), (Down, 1.2), (Here, 0.9), (Right, 0.5), (Left, 0.5)],
         World::Tunnel => &[(Through, 3.0), (Here, 1.0)],
+        World::Rave => &[(Through, 3.0), (Down, 1.0), (Here, 1.2)],
         World::Nave => &[(Through, 3.0), (Up, 0.6), (Down, 1.4), (Here, 0.9)],
-        World::Room => &[(TurnLeft, 1.6), (TurnRight, 1.6), (Here, 0.8), (Right, 0.5), (Left, 0.5)],
+        World::Room | World::Den => &[(TurnLeft, 1.6), (TurnRight, 1.6), (Here, 0.8), (Right, 0.5), (Left, 0.5)],
         World::Stage => &[(Here, 1.6), (Right, 0.8), (Left, 0.8), (Up, 0.6), (Down, 1.4)],
         World::Screens => &[(Right, 1.2), (Left, 1.2), (Here, 1.2), (Up, 0.6), (Down, 1.4)],
         World::Wall => &[(Right, 1.0), (Left, 1.0), (Up, 1.0), (Down, 1.0)],
@@ -118,8 +120,10 @@ fn bounds(world: World) -> (f32, f32, f32) {
         World::Blocks => (50.0, 7.0, 60.0),
         World::City => (4.5, 8.0, f32::MAX),
         World::Tunnel => (3.0, 1.5, f32::MAX),
+        World::Rave => (3.5, 3.0, f32::MAX),
+        World::Road => (5.0, 5.0, f32::MAX),
         World::Nave => (3.0, 4.5, f32::MAX),
-        World::Room => (11.0, 1.5, 11.0),
+        World::Room | World::Den => (11.0, 1.5, 11.0),
         World::Stage => (9.0, 3.5, 3.0),
         World::Screens => (40.0, 3.0, 3.0),
         World::Wall => (80.0, 40.0, 0.1),
@@ -140,7 +144,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
     };
     // What floats has no ground to keep to.
     let floats = matches!(world, World::Sky | World::Wall);
-    let straight = matches!(world, World::Wall | World::Stage | World::Screens | World::Tunnel | World::Nave | World::City);
+    let straight = matches!(world, World::Wall | World::Stage | World::Screens | World::Tunnel | World::Nave | World::City | World::Rave | World::Road);
     let mut out: Vec<Keep> = Vec::new();
     let mut placed: Vec<(Vec3, f32)> = Vec::new();
     let mut last: [Option<Move>; 2] = [None; 2];
@@ -242,7 +246,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
                 }
                 let mut far = 0.0;
                 if at.x.abs() > wide || at.y > high || at.y < -high || at.z.abs() > long {
-                    if matches!(world, World::City | World::Tunnel | World::Nave | World::Stage | World::Room) {
+                    if matches!(world, World::City | World::Tunnel | World::Nave | World::Stage | World::Room | World::Rave | World::Den | World::Road) {
                         at.x = at.x.clamp(-wide, wide);
                         at.y = at.y.min(high);
                         if long < f32::MAX {
@@ -308,7 +312,8 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
             // Once in a while it goes over on its way.
             let over = match (world, way) {
                 (World::Tunnel, Move::Through) => 0.34,
-                (World::City | World::Nave | World::Studio | World::Water | World::Sky | World::Blocks, Move::Through) => 0.13,
+                (World::Rave, Move::Through) => 0.2,
+                (World::City | World::Nave | World::Studio | World::Water | World::Sky | World::Blocks | World::Road, Move::Through) => 0.13,
                 _ => 0.0,
             } * energy;
             let rolls = if there - from > 0.42 && rng.chance(over) { if rng.chance(0.5) { 1.0 } else { -1.0 } } else { 0.0 };

@@ -327,6 +327,9 @@ pub struct Post {
     pub wipe_a: [f32; 4],
     pub wipe_b: [f32; 4],
     pub misc: [f32; 4],
+    /// What the picture is printed on: how far its blacks stay open, a screen of dots, the
+    /// lines of a tape, and how warm it is (below 0 cool).
+    pub stock: [f32; 4],
 }
 
 /// The camera: where it is, which way it looks, how it is tilted and how wide it sees.

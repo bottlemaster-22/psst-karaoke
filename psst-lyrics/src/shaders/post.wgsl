@@ -18,6 +18,7 @@ struct Post {
     wipe_a: vec4<f32>,
     wipe_b: vec4<f32>,
     misc: vec4<f32>,      // the time, whether the screen encodes sRGB by itself
+    stock: vec4<f32>,     // how open the blacks stay, a screen of dots, the lines of a tape, how warm
 };
 
 @group(0) @binding(0) var<uniform> o: Post;
@@ -243,6 +244,7 @@ fn fs_final(in: Full) -> @location(0) vec4<f32> {
     // From here on as the eye sees it.
     var s = encode(c);
     s = sat3((s - 0.5) * o.grade.y + 0.5);
+    s = stocked(s, pix, in.uv, t);
     s = mix(s, o.flash.rgb, o.flash.a);
     s = wiped(s, in.uv, aspect);
     // Bars.
@@ -261,6 +263,23 @@ fn fs_final(in: Full) -> @location(0) vec4<f32> {
 }
 
 fn sat3(c: vec3<f32>) -> vec3<f32> { return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)); }
+
+// What the picture is printed on: film that has faded, a cheap print's dots, a tape's lines.
+fn stocked(c: vec3<f32>, pix: vec2<f32>, uv: vec2<f32>, t: f32) -> vec3<f32> {
+    let k = o.stock;
+    var s = c * (vec3<f32>(1.0) + k.w * vec3<f32>(0.06, 0.008, -0.1));
+    // Dots a few pixels apart whatever the screen, in the tones between light and dark.
+    let pitch = 4.4429 / max(o.size.w / 210.0, 3.6);
+    let screen = 0.5 + 0.25 * (cos((pix.x + pix.y) * pitch) + cos((pix.x - pix.y) * pitch));
+    let l = dot(s, vec3<f32>(0.3, 0.59, 0.11));
+    let paper = 1.0 - smoothstep(-0.2, 0.2, screen - l);
+    s = s + s * (paper - l) * k.y;
+    // Lines, and a paler band that wanders up.
+    let row = 0.5 + 0.5 * cos(pix.y * 6.28319 / max(o.size.w / 270.0, 3.0));
+    let roll = fract(uv.y * 0.8 + t * 0.06);
+    s = s * (1.0 - k.z * row * 0.2) + k.z * 0.05 * smoothstep(0.0, 0.05, roll) * (1.0 - smoothstep(0.05, 0.14, roll));
+    return s * (1.0 - k.x) + k.x * vec3<f32>(1.0 + 0.25 * k.w, 0.96, 1.0 - 0.35 * k.w);
+}
 
 // Flat colour crossing the picture: it covers it at 0.5 and has left it again at 1.
 fn wiped(c: vec3<f32>, uv: vec2<f32>, aspect: f32) -> vec3<f32> {

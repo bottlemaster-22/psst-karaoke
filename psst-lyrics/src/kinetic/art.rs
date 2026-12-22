@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use super::{
     director::{hsv, Rng},
     film::*,
+    genre::Genre,
     lexicon,
 };
 use crate::cover::Cover;
@@ -234,6 +235,19 @@ pub fn scheme_for(look: Look, energy: f32, cover: Option<CoverColour>, rng: &mut
     }
 }
 
+/// The type a family of music is set in.
+pub fn typo_of(genre: Genre, rng: &mut Rng) -> Typo {
+    let faces = genre.typo();
+    let mut pick = |from: &[Face]| from[rng.below(from.len())];
+    Typo {
+        big: pick(faces.big),
+        key: pick(faces.key),
+        small: pick(faces.small),
+        flair: faces.flair,
+        glow: matches!(genre, Genre::Club | Genre::Synthwave | Genre::Dream | Genre::Bass),
+    }
+}
+
 /// The type for a look.
 pub fn typo_for(look: Look, mood: Mood, rng: &mut Rng) -> Typo {
     let pick = |rng: &mut Rng, faces: &[Face]| faces[rng.below(faces.len())];
@@ -403,8 +417,8 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
     film.scheme = match cover {
         Some(cover) => {
             let colours = super::palette::read(cover);
-            let first = super::palette::scheme(film.look, energy, &colours, film.mood, vivid, &mut rng);
-            film.schemes = super::palette::worlds(&first, &colours, film.mood, vivid, &mut rng);
+            let first = super::palette::scheme(film.look, energy, &colours, film.mood, vivid, film.genre, &mut rng);
+            film.schemes = super::palette::worlds(&first, &colours, film.mood, vivid, film.genre, &mut rng);
             first
         }
         None => scheme_for(film.look, energy, None, &mut rng),
@@ -412,7 +426,10 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
     if !film.schemes.is_empty() {
         film.worlds = worlds_for(&film.scenes);
     }
-    film.typo = typo_for(film.look, film.mood, &mut rng);
+    film.typo = match film.genre {
+        Some(genre) => typo_of(genre, &mut rng),
+        None => typo_for(film.look, film.mood, &mut rng),
+    };
     plan_pages(film, &mut rng);
 }
 
@@ -463,8 +480,8 @@ fn plan_pages(film: &mut Film, rng: &mut Rng) {
         .collect();
     let soft = soft(film);
     let dark = scheme.dark();
-    let wide = matches!(film.typo.big, Face::Unbounded | Face::Syne);
-    let pictures = film.pictures.len();
+    let wide = matches!(film.typo.big, Face::Unbounded | Face::Syne | Face::RubikMono);
+    let pictures = film.photos();
     // The ground a chorus flips to: one of the scheme's own colours that words read on.
     let chorus_ground = if alt_grounds.is_empty() || soft {
         Swatch::Bg

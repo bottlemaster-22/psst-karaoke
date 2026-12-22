@@ -17,6 +17,9 @@ pub struct Kit {
     pub drum: MeshId,
     pub cone: MeshId,
     pub ball: MeshId,
+    /// The same with far fewer sides, for soft things and dark ones there are hundreds of:
+    /// clouds, heads in a crowd.
+    pub puff: MeshId,
     /// A thick ring and a thin one, lying across z.
     pub donut: MeshId,
     pub hoop: MeshId,
@@ -36,6 +39,11 @@ pub struct Kit {
     pub ray: MeshId,
     /// Sheets of paper with torn edges, one across: whole, frayed, a corner gone, ripped.
     pub sheets: [MeshId; 4],
+    pub heart: MeshId,
+    /// The body of an electric guitar, its neck toward +y.
+    pub guitar: MeshId,
+    /// A palm leaf, from the origin along x.
+    pub frond: MeshId,
 }
 
 /// How wide the hole of a holed plate is against the plate.
@@ -76,6 +84,60 @@ fn torn(seed: u32, rough: f32, corner: f32, foot: f32) -> Mesh {
     mesh
 }
 
+/// A heart in a unit box.
+fn heart() -> Vec<Vec2> {
+    let n = 56;
+    let mut ring: Vec<Vec2> = (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32 * std::f32::consts::TAU;
+            let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+            Vec2::new(16.0 * t.sin().powi(3) / 32.0, (y + 2.5) / 29.0)
+        })
+        .collect();
+    ring.reverse();
+    ring
+}
+
+/// A closed curve through `points`.
+fn smooth_ring(points: &[[f32; 2]], fine: usize) -> Vec<Vec2> {
+    let n = points.len();
+    let at = |i: usize| Vec2::from(points[i % n]);
+    let mut out = Vec::with_capacity(n * fine);
+    for i in 0..n {
+        let (a, b, c, d) = (at(i + n - 1), at(i), at(i + 1), at(i + 2));
+        for k in 0..fine {
+            let t = k as f32 / fine as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            out.push((b * 2.0 + (c - a) * t + (a * 2.0 - b * 5.0 + c * 4.0 - d) * t2 + (b * 3.0 - a - c * 3.0 + d) * t3) * 0.5);
+        }
+    }
+    out
+}
+
+/// The outline of a guitar's body: a waist, two horns of different lengths.
+const GUITAR: [[f32; 2]; 20] = [
+    [0.0, -0.5],
+    [0.27, -0.46],
+    [0.45, -0.33],
+    [0.47, -0.15],
+    [0.35, 0.01],
+    [0.32, 0.13],
+    [0.39, 0.27],
+    [0.41, 0.4],
+    [0.31, 0.41],
+    [0.17, 0.26],
+    [0.0, 0.21],
+    [-0.16, 0.27],
+    [-0.27, 0.43],
+    [-0.4, 0.5],
+    [-0.45, 0.37],
+    [-0.38, 0.18],
+    [-0.35, 0.02],
+    [-0.45, -0.14],
+    [-0.46, -0.32],
+    [-0.28, -0.46],
+];
+
 /// How far a ring of `n` corners strays from a circle `r` in radius.
 fn strays(n: usize, r: f32) -> f32 {
     r * (1.0 - (std::f32::consts::PI / n as f32).cos())
@@ -91,6 +153,7 @@ impl Kit {
             (self.drum, "drum"),
             (self.cone, "cone"),
             (self.ball, "ball"),
+            (self.puff, "puff"),
             (self.donut, "donut"),
             (self.hoop, "hoop"),
             (self.pipe, "pipe"),
@@ -103,6 +166,9 @@ impl Kit {
             (self.rings[1], "ring"),
             (self.rings[2], "ring"),
             (self.ray, "ray"),
+            (self.heart, "heart"),
+            (self.guitar, "guitar"),
+            (self.frond, "frond"),
         ];
         all.iter().find(|m| m.0 == id).map_or(if self.sheets.contains(&id) { "sheet" } else { "letter" }, |m| m.1)
     }
@@ -189,6 +255,8 @@ impl Kit {
         let drum = cuts([96, 56, 32, 18, 10].map(|n| (mesh::cylinder(n), strays(n, 0.5))).into());
         let cone = cuts([72, 40, 22, 12].map(|n| (mesh::cone(n, 0.5, 0.0), strays(n, 0.5))).into());
         let ball = cuts([(72, 44), (40, 24), (26, 16), (17, 10), (10, 7)].map(|(a, d)| (mesh::sphere(a, d), strays(a.min(d * 2), 0.5))).into());
+        // Its outline may be off by a pixel.
+        let puff = cuts([(28, 16), (18, 11), (12, 8)].map(|(a, d)| (mesh::sphere(a, d), strays(a, 0.5) * 0.4)).into());
         let ring = |thin: f32, all: [(usize, usize); 4]| all.map(|(a, t)| (mesh::torus(a, t, thin), strays(a, 0.5 + thin).max(strays(t, thin)))).into();
         let donut = cuts(ring(0.16, [(72, 28), (48, 18), (28, 11), (16, 7)]));
         let hoop = cuts(ring(0.012, [(96, 10), (64, 7), (36, 5), (20, 3)]));
@@ -199,6 +267,7 @@ impl Kit {
             drum,
             cone,
             ball,
+            puff,
             donut,
             hoop,
             pipe: engine.add(&mesh::tube(48)),
@@ -210,6 +279,9 @@ impl Kit {
             rings: [holed(96, 0.5, 0.0), holed(4, 0.5, 0.125), holed(6, 0.5, 0.0)].map(|m| engine.add(&m)),
             ray: engine.add(&ray),
             sheets: [torn(1, 0.004, 0.0, 0.0), torn(2, 0.02, 0.0, 0.0), torn(3, 0.012, 0.34, 0.0), torn(4, 0.014, 0.0, 0.3)].map(|m| engine.add(&m)),
+            heart: engine.add(&solid(vec![heart()])),
+            guitar: engine.add(&solid(vec![smooth_ring(&GUITAR, 4)])),
+            frond: engine.add(&mesh::frond()),
         }
     }
 }
@@ -239,6 +311,10 @@ pub mod tests {
             sheets: [m(14), m(15), m(16), m(17)],
             plate: m(18),
             rings: [m(19), m(20), m(21)],
+            heart: m(22),
+            guitar: m(23),
+            frond: m(24),
+            puff: m(25),
         }
     }
 }

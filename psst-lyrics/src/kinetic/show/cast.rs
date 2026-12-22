@@ -8,6 +8,7 @@ use super::staging::Staging;
 use crate::kinetic::{
     director::{hash, Rng},
     film::*,
+    genre::Genre,
     lexicon,
 };
 
@@ -36,10 +37,16 @@ pub enum World {
     Sky,
     /// Stacks of old televisions.
     Screens,
+    /// A dark warehouse: walls of speakers, lamps through the smoke.
+    Rave,
+    /// A record lover's room at night.
+    Den,
+    /// An open road to a low sun.
+    Road,
 }
 
 impl World {
-    pub const ALL: [World; 11] = [
+    pub const ALL: [World; 14] = [
         World::Studio,
         World::City,
         World::Tunnel,
@@ -51,11 +58,14 @@ impl World {
         World::Nave,
         World::Sky,
         World::Screens,
+        World::Rave,
+        World::Den,
+        World::Road,
     ];
 
     /// Whether the page's own colour fills it, rather than the dark.
     pub fn flat(self) -> bool {
-        matches!(self, World::Studio | World::Wall | World::Sky)
+        matches!(self, World::Studio | World::Wall | World::Sky | World::Road)
     }
 }
 
@@ -94,6 +104,37 @@ pub struct Cast {
     pub parts: Vec<Part>,
 }
 
+/// Where each family of music plays: its places, with how well they suit a verse and a chorus.
+fn places(genre: Genre) -> &'static [(World, f32, f32)] {
+    use World::*;
+    match genre {
+        Genre::Phonk => &[(City, 1.3, 0.7), (Nave, 1.3, 1.4), (Water, 0.8, 0.8), (Room, 1.0, 0.3), (Tunnel, 0.8, 1.0), (Stage, 0.3, 1.2), (Screens, 0.7, 0.6)],
+        Genre::Boombap => &[(City, 1.5, 0.9), (Wall, 1.2, 0.8), (Den, 1.2, 0.5), (Stage, 0.5, 1.4), (Studio, 0.9, 1.2), (Room, 0.8, 0.3)],
+        Genre::Trap => &[(City, 1.4, 0.8), (Tunnel, 1.1, 1.3), (Stage, 0.5, 1.5), (Blocks, 0.9, 1.3), (Room, 0.8, 0.3), (Screens, 0.6, 0.6)],
+        Genre::Soul => &[(Den, 1.4, 0.7), (City, 1.1, 0.8), (Water, 0.9, 1.0), (Stage, 0.6, 1.2), (Sky, 0.5, 1.0), (Room, 0.7, 0.4)],
+        Genre::Emo => &[(Den, 1.3, 0.5), (Stage, 0.6, 1.6), (Wall, 1.2, 1.0), (Screens, 0.9, 0.8), (Room, 1.0, 0.4), (Road, 0.5, 0.8)],
+        Genre::Indie => &[(Studio, 1.4, 1.7), (Den, 1.5, 0.9), (Wall, 1.2, 0.9), (Screens, 0.9, 0.9), (Road, 0.6, 0.9)],
+        Genre::Bass => &[(Rave, 1.6, 1.8), (Tunnel, 1.4, 1.2), (Blocks, 0.9, 1.1), (City, 0.9, 0.5), (Stage, 0.3, 0.9)],
+        Genre::Vocaloid => &[(Studio, 1.4, 1.6), (Blocks, 1.1, 1.5), (Screens, 1.1, 0.8), (City, 1.0, 0.6), (Sky, 0.8, 1.1), (Stage, 0.5, 1.3)],
+        Genre::Kpop => &[(Studio, 1.5, 1.6), (Stage, 0.8, 1.6), (Blocks, 1.0, 1.3), (Sky, 0.7, 1.0), (Tunnel, 0.8, 1.0)],
+        Genre::Hyperpop => &[(Screens, 1.3, 1.0), (Tunnel, 1.2, 1.4), (Studio, 1.0, 1.3), (Blocks, 1.1, 1.4), (Sky, 0.9, 1.1)],
+        Genre::Club => &[(Rave, 1.3, 1.7), (Tunnel, 1.4, 1.5), (Blocks, 1.2, 1.4), (Stage, 0.4, 1.1), (Studio, 0.7, 0.7)],
+        Genre::ArtPop => &[(Water, 1.2, 1.3), (Sky, 1.0, 1.4), (Room, 1.0, 0.6), (Studio, 0.9, 1.0), (Den, 0.9, 0.5)],
+        Genre::Dream => &[(Water, 1.4, 1.4), (Sky, 1.3, 1.6), (Room, 0.9, 0.4), (Road, 0.7, 0.8)],
+        Genre::Disco => &[(Studio, 1.4, 1.5), (Stage, 0.9, 1.5), (Blocks, 1.2, 1.4), (Tunnel, 0.9, 1.1), (Den, 0.6, 0.2)],
+        Genre::Punk => &[(Wall, 1.6, 1.1), (Stage, 0.9, 1.6), (Studio, 0.9, 1.1), (City, 0.8, 0.5), (Den, 0.5, 0.2)],
+        Genre::Metal => &[(Nave, 1.4, 1.4), (Stage, 0.8, 1.6), (Water, 0.8, 0.8), (Room, 0.9, 0.3), (Tunnel, 0.9, 1.0)],
+        Genre::Rock => &[(Road, 1.3, 1.1), (Stage, 1.0, 1.7), (Wall, 1.1, 0.8), (City, 0.9, 0.6), (Studio, 0.5, 0.6)],
+        Genre::Synthwave => &[(Road, 1.8, 1.9), (City, 1.2, 0.8), (Tunnel, 1.1, 1.2), (Screens, 0.8, 0.6), (Blocks, 0.6, 0.9)],
+        Genre::Folk => &[(Road, 1.5, 1.4), (Den, 1.2, 0.6), (Water, 0.8, 1.0), (Sky, 0.8, 1.2), (Wall, 0.6, 0.4)],
+        Genre::Jazz => &[(Den, 1.2, 0.6), (City, 1.3, 0.9), (Stage, 0.8, 1.3), (Room, 0.9, 0.5), (Water, 0.5, 0.7)],
+        Genre::Score => &[(Nave, 1.3, 1.5), (Water, 1.1, 1.3), (Sky, 0.9, 1.3), (Room, 1.0, 0.4)],
+        Genre::Pop => &[(Studio, 1.6, 1.7), (Sky, 0.9, 1.2), (Stage, 0.7, 1.4), (Blocks, 0.9, 1.2), (Den, 0.8, 0.3)],
+        Genre::Latin => &[(Road, 1.2, 1.2), (Studio, 1.3, 1.4), (Stage, 0.8, 1.5), (Wall, 0.9, 0.6), (City, 0.8, 0.5)],
+        Genre::Sun => &[(Studio, 1.3, 1.4), (Road, 1.2, 1.1), (Stage, 0.8, 1.4), (Wall, 1.0, 0.7), (Rave, 0.6, 0.8)],
+    }
+}
+
 /// The worlds that suit a film: for its verses, its choruses, and the parts between.
 fn worlds(film: &Film, rng: &mut Rng) -> [World; 5] {
     use World::*;
@@ -105,8 +146,10 @@ fn worlds(film: &Film, rng: &mut Rng) -> [World; 5] {
     let bright = film.schemes.iter().chain([&film.scheme]).filter(|s| !s.dark()).count() * 2 > film.schemes.len() + 1;
     let pictures = !film.pictures.is_empty();
     let hard = energy > 0.55;
-    // Each world with how well it suits, for a verse and for a chorus.
+    // Each world with how well it suits, for a verse and for a chorus: the family's own, or
+    // those of the look when nothing says what kind of music it is.
     let mut fit: Vec<(World, f32, f32)> = match film.look {
+        _ if film.genre.is_some() => film.genre.map_or(Vec::new(), |g| places(g).to_vec()),
         Look::Gothic => vec![(Nave, 1.6, 1.4), (Water, 0.9, 1.0), (Room, 1.0, 0.3), (Stage, 0.3, 1.2), (City, 0.7, 0.4), (Tunnel, 0.5, 0.8)],
         Look::Neon | Look::Chrome => {
             vec![(City, 1.4, 0.9), (Tunnel, 1.1, 1.4), (Stage, 0.5, 1.3), (Water, 0.8, 0.8), (Blocks, 1.0, 1.4), (Screens, 0.7, 0.6)]
@@ -131,11 +174,11 @@ fn worlds(film: &Film, rng: &mut Rng) -> [World; 5] {
         }
     };
     for (world, verse, chorus) in &mut fit {
-        let k = match world {
+        let k: f32 = match world {
             // Night worlds want dark colours, flat ones colours that carry a whole wall.
             Studio | Sky if !bright => 0.35,
             Wall if !bright => 0.6,
-            City | Nave | Room | Screens if bright => 0.4,
+            City | Nave | Room | Screens | Den if bright => 0.4,
             Stage | Water | Tunnel if bright => 0.6,
             _ => 1.0,
         } * match (*world, film.mood) {
@@ -146,7 +189,10 @@ fn worlds(film: &Film, rng: &mut Rng) -> [World; 5] {
             (Stage | City | Blocks, Mood::Hype) => 1.4,
             (Water | City | Tunnel, Mood::Sensual) => 1.35,
             _ => 1.0,
-        } * if *world == Screens && !pictures { 0.5 } else { 1.0 };
+        };
+        // A family's places are its own whatever the colours: those lean it less.
+        let k = if film.genre.is_some() { k.powf(0.6) } else { k };
+        let k = k * if *world == Screens && !pictures { 0.5 } else { 1.0 };
         *verse *= k * if hard && matches!(world, Sky | Water) { 0.6 } else { 1.0 };
         *chorus *= k * if hard && matches!(world, Room | Wall) { 0.6 } else { 1.0 };
     }
@@ -175,6 +221,8 @@ pub fn cast(film: &Film) -> Cast {
         return cast;
     }
     let [verse, chorus, other, last, third] = worlds(film, &mut rng);
+    // Some music is cut faster than other.
+    let pace = film.genre.map_or(1.0, Genre::pace);
     // The song's parts, short ones run into the one before.
     let mut turn = 0;
     for (i, shot) in film.shots.iter().enumerate() {
@@ -185,7 +233,7 @@ pub fn cast(film: &Film) -> Cast {
             Some(act) => {
                 let same = (act.role == Role::Chorus) == (role == Role::Chorus);
                 let long = shot.start - act.start;
-                let most = 25.0 - 10.0 * scene.energy;
+                let most = (25.0 - 10.0 * scene.energy) / pace.sqrt();
                 // A new part of the song, or one that has gone on too long in one place.
                 let starts = film.scenes.iter().any(|s| s.start > act.start + 0.5 && (s.start - shot.start).abs() < 1.2);
                 (!same && long > 5.0) || (starts && long > 11.0) || long > most
@@ -250,7 +298,7 @@ pub fn cast(film: &Film) -> Cast {
         Mood::Neutral => 0.6,
         Mood::Sensual => 0.45,
         Mood::Bleak => 0.36,
-    } * if soft { 0.45 } else { 1.0 };
+    } * if soft { 0.45 } else { 1.0 } * pace;
     // What has played between lines so far, the last of it last.
     let mut takes: Vec<Staging> = Vec::new();
     // The way through a place that is next, so that none comes back before all have been used.
@@ -363,7 +411,7 @@ pub fn cast(film: &Film) -> Cast {
         since_cut = if cut { 0 } else { since_cut + 1 };
         since_apart = if apart.is_some() { 0 } else { since_apart + 1 };
         // Loud lines are cut like a video is, but not one after the other all along.
-        let want = ((shot.energy - 0.28) * 1.4).clamp(0.0, 0.8) * if soft { 0.25 } else { 1.0 } * [1.0, 0.7, 0.25][covered_run.min(2)];
+        let want = ((shot.energy - 0.28) * 1.4 * pace).clamp(0.0, 0.85) * if soft { 0.25 } else { 1.0 } * [1.0, 0.7, 0.25][covered_run.min(2)];
         let covered = len > 1.2 && rng.chance(want);
         covered_run = if covered { covered_run + 1 } else { 0 };
         cast.parts.push(Part {
@@ -396,7 +444,7 @@ fn take(film: &Film, world: World, len: f32, first: bool, on: bool, before: &[St
     ];
     if !first {
         fit.extend([
-            (Faces, if film.pictures.is_empty() { 0.5 } else { 1.5 }),
+            (Faces, if film.photos() == 0 { 0.5 } else { 1.5 }),
             (Record, if len > 1.5 { 0.9 } else { 0.0 }),
             (Rings, if soft { 0.0 } else { 1.0 }),
             (Banner, if soft { 0.15 } else { 0.9 }),
@@ -558,6 +606,28 @@ fn choose(film: &Film, shot: &Shot, lead: &[&Word], world: World, recent: &[Stag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn families_keep_to_places_of_their_own() {
+        let of = |g: Genre| -> Vec<World> { places(g).iter().map(|p| p.0).collect() };
+        for g in Genre::ALL {
+            let own = of(g);
+            assert!(own.len() >= 4, "{g:?} has {} places", own.len());
+            assert!((1..own.len()).all(|i| !own[..i].contains(&own[i])), "{g:?} has a place twice");
+            assert!(places(g).iter().all(|p| p.1 > 0.0 && p.2 > 0.0));
+        }
+        // Music that has nothing in common is never in the same place.
+        for (a, b) in [
+            (Genre::Indie, Genre::Bass),
+            (Genre::Folk, Genre::Club),
+            (Genre::Dream, Genre::Punk),
+            (Genre::Indie, Genre::Metal),
+            (Genre::Folk, Genre::Hyperpop),
+        ] {
+            let both: Vec<World> = of(a).into_iter().filter(|w| of(b).contains(w)).filter(|w| *w != World::Sky).collect();
+            assert!(both.is_empty(), "{a:?} and {b:?} share {both:?}");
+        }
+    }
 
     #[test]
     fn every_shot_has_a_part_and_acts_cover_the_song() {

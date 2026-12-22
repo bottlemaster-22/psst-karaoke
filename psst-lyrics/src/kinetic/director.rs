@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use super::{
     film::*,
+    genre::{self, About, Clues, Genre, Identity, Sound},
     lexicon::{self, Idea, Voice},
     hearing::Hearing,
     music::{self, Analysis, Feel, HeardSection, Music, Source},
@@ -34,6 +35,8 @@ pub struct FilmInput<'a> {
     pub hearing: Option<&'a Hearing>,
     /// The artists' genres, as Spotify names them.
     pub genres: &'a [String],
+    /// What else is known of the artists.
+    pub about: &'a About,
     /// Pictures beside the cover.
     pub pictures: &'a [PictureInput],
     /// A look to use instead of the one the song suggests.
@@ -304,7 +307,10 @@ pub fn direct(input: &FilmInput) -> Film {
     let mut sections = find_sections(&lines, &hook, &heard, intro_end, duration);
     rate_sections(&mut sections, &lines, &heard, &music);
     mark_heavy(&mut lines, &sections);
+    let who = identify(input, &lines, &feel);
+    let dark = feel.heard && feel.minor && feel.energy < 0.42;
     let mood = mood_of(&lines, &meanings);
+    let mood = who.genre.map_or(mood, |g| g.temper(mood, dark));
 
     if music.energy.is_empty() {
         music.energy = energy_from_words(&lines, &sections, duration);
@@ -325,8 +331,8 @@ pub fn direct(input: &FilmInput) -> Film {
     }
 
     let cover_stats = input.cover.map(cover_stats);
-    let vivid = vividness(input.genres, &feel, &meanings, cover_stats, mood);
-    let chosen = choose_look(input, &lines, &meanings, &feel, cover_stats, &mut rng);
+    let vivid = vividness(input.genres, who.genre, &feel, &meanings, cover_stats, mood);
+    let chosen = choose_look(input, who.genre, &lines, &meanings, &feel, cover_stats, &mut rng);
     let look = input.look.unwrap_or(chosen);
     let palette = make_palette(input.cover, look, &mut rng);
     let faces = faces_for(look, &mut rng);
@@ -347,7 +353,8 @@ pub fn direct(input: &FilmInput) -> Film {
         faces,
         rng,
         has_cover,
-        pictures: pictures.len(),
+        // Only photographs of the artists: other records' covers stay on the walls.
+        pictures: pictures.iter().take_while(|p| p.kind != PictureKind::Release).count(),
         scenes: Vec::new(),
         shots: Vec::new(),
         designs: HashMap::new(),
@@ -380,12 +387,50 @@ pub fn direct(input: &FilmInput) -> Film {
         mood,
         schemes: Vec::new(),
         worlds: Vec::new(),
+        by: who.name,
+        genre: who.genre,
+        refs: who.refs,
+        gear: who.gear,
     };
     tidy(&mut film);
     attach_adlibs(&mut film, &adlib_lines);
     super::art::dress(&mut film, input.cover, seed, vivid);
     thin_icons(&mut film.shots);
     film
+}
+
+/// Who the song is by and what kind of music it is.
+fn identify(input: &FilmInput, lines: &[Line], feel: &Feel) -> Identity {
+    let mut words = String::new();
+    let mut sung = 0usize;
+    for line in lines {
+        sung += line.words.len();
+        if words.len() < 4000 {
+            for w in &line.words {
+                words.push_str(w);
+                words.push(' ');
+            }
+        }
+    }
+    let who = genre::identify(&Clues {
+        title: input.title,
+        artist: input.artist,
+        album: input.album,
+        genres: input.genres,
+        about: input.about,
+        words: &words,
+        sound: Sound {
+            heard: feel.heard,
+            tempo: feel.tempo,
+            energy: feel.energy,
+            words: sung as f32 / (input.duration.max(1.0) / 60.0),
+        },
+    });
+    match who.genre {
+        Some(g) => log::info!("Dynamic Lyrics: {} is {g:?}, by {}", input.title, who.by),
+        None => log::info!("Dynamic Lyrics: nothing says what kind of music {} is", input.title),
+    }
+    who
 }
 
 /// Pictograms are a treat: one every twelve seconds at most, beside the sung word that
@@ -962,7 +1007,14 @@ fn mood_of(lines: &[Line], meanings: &[Meaning]) -> Mood {
 
 /// How much colour a song wants, 0..1: bright pop, dance and anime songs, loud and major
 /// and quick, want flat loud stages in several colours; dark songs want almost none.
-fn vividness(genres: &[String], feel: &Feel, meanings: &[Meaning], cover: Option<(f32, f32)>, mood: Mood) -> f32 {
+fn vividness(
+    genres: &[String],
+    genre: Option<Genre>,
+    feel: &Feel,
+    meanings: &[Meaning],
+    cover: Option<(f32, f32)>,
+    mood: Mood,
+) -> f32 {
     const BRIGHT: &[&str] = &[
         "pop", "vocaloid", "utaite", "utau", "anime", "denpa", "kawaii", "bubblegum", "dance",
         "edm", "disco", "funk", "city pop", "house", "electro", "eurobeat", "j-core",
@@ -984,7 +1036,7 @@ fn vividness(genres: &[String], feel: &Feel, meanings: &[Meaning], cover: Option
             from_genres -= 0.2;
         }
     }
-    v += from_genres.clamp(-0.4, 0.4);
+    v += genre.map_or(from_genres.clamp(-0.4, 0.4), |g| g.tint().vivid);
     if feel.heard {
         v += (feel.energy - 0.5) * 0.6 + (feel.bright - 0.5) * 0.5;
         v += if feel.minor { -0.05 } else { 0.08 };
@@ -1334,6 +1386,7 @@ fn genre_scores(genres: &[String]) -> HashMap<Look, f32> {
 
 fn choose_look(
     input: &FilmInput,
+    genre: Option<Genre>,
     lines: &[Line],
     meanings: &[Meaning],
     feel: &Feel,
@@ -1412,6 +1465,18 @@ fn choose_look(
         None => {
             score.insert(Look::Cover, 0.0);
         }
+    }
+
+    // Once the family is known the film takes one of its art directions; the words, the sound
+    // and the cover only choose between them.
+    if let Some(genre) = genre {
+        let most = score.values().fold(0.1f32, |a, &b| a.max(b));
+        let options: Vec<(Look, f32)> = genre
+            .looks()
+            .iter()
+            .map(|&(look, w)| (look, w * w * (0.4 + 0.6 * score.get(&look).copied().unwrap_or(0.0) / most)))
+            .collect();
+        return rng.weighted(&options);
     }
 
     // A little chance, so a whole album does not look the same.
@@ -3206,6 +3271,7 @@ mod tests {
             analysis: None,
             hearing: None,
             genres: &[],
+            about: &genre::NOBODY,
             pictures: &[],
             look: None,
         }

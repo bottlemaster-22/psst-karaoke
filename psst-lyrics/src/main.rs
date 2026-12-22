@@ -16,6 +16,8 @@ psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH
                                --frames N --into SECONDS --all-kinds --times T1,T2,..
                                --columns N, and for a song of your own --lrc FILE --title T
                                --artist A --genres G1,G2 --cover IMAGE --photo IMAGE
+                               --sleeve IMAGE (another record's cover) --records A|B
+                               --bio TEXT --related A|B
                                --analysis JSON --bpm N --look NAME, and with --bpm, as if
                                heard with an intro until --intro SECONDS; --song FOLDER
                                directs a song Psst kept again (prints no words), and
@@ -144,8 +146,12 @@ fn run() -> Result<(), String> {
                     .filter(|g| !g.is_empty())
                     .collect()
             }
+            "--bio" => film_shot.about.bio = value("--bio")?,
+            "--related" => film_shot.about.related = value("--related")?.split('|').map(|r| r.trim().to_string()).collect(),
+            "--records" => film_shot.about.records = value("--records")?.split('|').map(|r| r.trim().to_string()).collect(),
             "--cover" => film_shot.cover = Some(PathBuf::from(value("--cover")?)),
             "--photo" => film_shot.photos.push(PathBuf::from(value("--photo")?)),
+            "--sleeve" => film_shot.sleeves.push(PathBuf::from(value("--sleeve")?)),
             "--analysis" => film_shot.analysis = Some(PathBuf::from(value("--analysis")?)),
             "--intro" => {
                 film_shot.intro = Some(value("--intro")?.parse().map_err(|_| "--intro needs seconds")?)

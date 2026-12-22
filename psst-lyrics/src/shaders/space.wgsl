@@ -632,7 +632,18 @@ fn heavens(d: vec3<f32>) -> vec3<f32> {
         // The disc, and the light round it.
         let disc = smoothstep(cos(g.sun.w), cos(g.sun.w * 0.97), toward);
         let halo = pow(max(toward, 0.0), g.sun_col.w);
-        c = mix(c, g.sun_col.rgb, disc) + g.sun_col.rgb * halo * 0.35 * (1.0 - disc);
+        var face = g.sun_col.rgb;
+        var whole = 1.0;
+        if (kind > 4.5 && kind < 5.5) {
+            // Cut into bars, wider toward its foot, one colour running into another.
+            let up = (d.y - g.sun.y) / max(sin(g.sun.w), 1e-3);
+            let run = 9.0 * length(g.up.xyz) * g.screen.w / max(sin(g.sun.w), 1e-3) + 1e-4;
+            let gap = sat(0.34 - up * 0.72);
+            let f = abs(fract(up * 4.5 - g.beat.x * 0.05) - 0.5) * 2.0;
+            whole = 1.0 - smoothstep(-run * 2.0, run * 2.0, gap * 0.86 - f) * step(0.01, gap);
+            face = mix(face, g.ground_b.rgb, sat(0.42 - up * 0.62));
+        }
+        c = mix(c, face, disc * whole) + g.sun_col.rgb * halo * select(0.35, 0.1, kind > 5.5) * (1.0 - disc * whole);
     }
     if (kind > 0.5 && kind < 1.5) {
         // Stars.
@@ -812,6 +823,23 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         base = base * (0.72 + 0.35 * grain + 0.2 * hash1(b + 3.0));
         base = base * (1.0 - 0.75 * line(0.5 - f, 0.012, px) * fade);
         rough = 0.5;
+    } else if (kind == 8) {
+        // A road through open land, lines on it; past them the land, or a grid of light.
+        let x = abs(p.x);
+        let on = 1.0 - smoothstep(g.ground.w - wide.x, g.ground.w + wide.x, x);
+        let w = min(wide.y * 0.25, 0.9);
+        let dash = smoothstep(0.5 - w, 0.5 + w, abs(fract(p.y * 0.125) - 0.5) * 2.0);
+        let marks = max(line(p.x, 0.1, wide.x) * dash, line(x - g.ground.w + 0.4, 0.09, wide.x)) * on;
+        let f = abs(fract(p * 0.4) - 0.5);
+        let run = wide * 0.4;
+        let grid = max(line(0.5 - f.x, 0.014, run.x), line(0.5 - f.y, 0.014, run.y)) * (1.0 - smoothstep(0.3, 1.1, max(run.x, run.y)));
+        let lit = sat(g.ground_b.w);
+        let grit = 0.8 + 0.4 * noise2(p * 5.0) * (1.0 - smoothstep(0.02, 0.2, max(wide.x, wide.y)));
+        base = mix(base, mix(base * 0.42, vec3<f32>(0.012), 0.45) * grit, on);
+        base = mix(base, g.ground_b.rgb, marks * (1.0 - lit) * 0.92);
+        glow = g.ground_b.rgb * lit * (marks * 0.85 + grid * (1.0 - on) * (0.55 + 0.45 * g.beat.w));
+        mirror = mirror * on;
+        rough = 0.3;
     }
     n = normalize(n * vec3<f32>(g.ground_a.w, 1.0, g.ground_a.w) + vec3<f32>(hit.x, 0.0, hit.y) * 0.35 * g.ground_a.w);
 
@@ -872,6 +900,8 @@ fn fs_clear(in: VOut) -> @location(0) vec4<f32> {
         // A soft glow.
         let r = dot(q, q);
         a = a * exp(-r * 3.2) * smoothstep(1.0, 0.7, r);
+        // One that reaches the floor fades into it rather than being cut off there.
+        if (in.fx.z > 0.0) { a = a * smoothstep(0.0, in.fx.z, in.world.y - g.ground.x); }
     } else if (kind == 1) {
         // A beam from a lamp: bright at its root, spreading and thinning.
         let w = abs(q.x);

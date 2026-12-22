@@ -521,6 +521,38 @@ pub fn torus(around: usize, tube: usize, thin: f32) -> Mesh {
     mesh
 }
 
+/// A palm leaf, one long from the origin along x, its tip hanging: slim leaflets to either side
+/// of a rib. It is seen from both sides.
+pub fn frond() -> Mesh {
+    let mut mesh = Mesh::default();
+    let rib = |s: f32| Vec3::new(s * (1.0 - 0.14 * s), 0.36 * s - 0.66 * s * s, 0.0);
+    let mut both = |a: Vec3, b: Vec3, c: Vec3, uv: [f32; 3]| {
+        let up = (b - a).cross(c - a).normalize_or(Vec3::Y);
+        for (points, n) in [([a, b, c], up), ([a, c, b], -up)] {
+            let at = mesh.vertices.len() as u32;
+            for (p, v) in points.into_iter().zip(uv) {
+                mesh.vertices.push(Vertex::new(p, n, FACE, Vec2::new(p.x, v)));
+            }
+            mesh.indices.extend([at, at + 1, at + 2]);
+        }
+    };
+    let n = 13;
+    for i in 0..n {
+        let (a, b) = (0.06 + 0.94 * i as f32 / n as f32, 0.06 + 0.94 * (i as f32 + 0.82) / n as f32);
+        let (p, q) = (rib(a), rib(b));
+        // Short at its root and at its tip.
+        let long = 0.4 * (std::f32::consts::PI * (0.14 + 0.82 * a)).sin().max(0.0).powf(0.7);
+        for side in [-1.0, 1.0] {
+            let tip = (p + q) * 0.5 + Vec3::new(long * 0.62, -long * 0.42, side * long);
+            both(p, q, tip, [0.0, 0.0, 1.0]);
+        }
+        let wide = Vec3::Z * 0.016 * (1.2 - a);
+        both(p - wide, p + wide, q, [0.0; 3]);
+    }
+    both(rib(0.0) - Vec3::Z * 0.02, rib(0.0) + Vec3::Z * 0.02, rib(0.1), [0.0; 3]);
+    mesh
+}
+
 /// The inside of a tube along z, one unit across and long, its wall looking in.
 pub fn tube(n: usize) -> Mesh {
     let mut mesh = Mesh::default();

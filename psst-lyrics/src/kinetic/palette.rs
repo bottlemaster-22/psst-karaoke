@@ -11,6 +11,7 @@
 use super::{
     director::Rng,
     film::{Look, Mood, Scheme},
+    genre::{Genre, Ground, Tint},
 };
 use crate::cover::Cover;
 
@@ -340,20 +341,47 @@ fn reddish(h: f32) -> bool {
     hue_gap(h, 18.0) < 32.0 || hue_gap(h, 345.0) < 18.0
 }
 
-/// The film's colours from its cover, kept to the song's mood: a dark song gets a near-black
-/// stage and bone, steel or a deep red; a vivid one a flat loud stage.
-pub fn scheme(look: Look, energy: f32, colours: &CoverColours, mood: Mood, vivid: f32, rng: &mut Rng) -> Scheme {
-    let mut stage = stage_for(look, energy, colours);
+/// The hue of `tint` farthest from every one of `taken`, if one is at least `gap` degrees off.
+fn away(tint: &Tint, taken: &[f32], gap: f32) -> Option<f32> {
+    let room = |h: f32| taken.iter().map(|&t| hue_gap(h, t)).fold(360.0, f32::min);
+    tint.hues.into_iter().filter(|&h| room(h) >= gap).max_by(|&a, &b| room(a).total_cmp(&room(b)))
+}
+
+/// The film's colours from its cover, kept to the song's mood and to the family of music it
+/// belongs to: a dark song gets a near-black stage and bone, steel or a deep red; a vivid one a
+/// flat loud stage; and the colour beside the cover's own is one of the family's.
+pub fn scheme(
+    look: Look,
+    energy: f32,
+    colours: &CoverColours,
+    mood: Mood,
+    vivid: f32,
+    genre: Option<Genre>,
+    rng: &mut Rng,
+) -> Scheme {
+    let tint = genre.map(Genre::tint);
+    let pale = colours.light_share > 0.35 || colours.luma > 0.62;
+    let given = match tint.map(|t| t.ground) {
+        Some(Ground::Dark) => Some(Stage::Dark),
+        Some(Ground::Light) => Some(Stage::Light),
+        Some(Ground::Loud) => Some(Stage::Loud),
+        Some(Ground::Print) if pale || rng.chance(0.35) => Some(Stage::Light),
+        Some(Ground::Print) => Some(Stage::Loud),
+        Some(Ground::Cover) | None => None,
+    };
+    let mut stage = given.unwrap_or_else(|| stage_for(look, energy, colours));
     if mood.dark() {
         if stage == Stage::Loud {
             stage = Stage::Dark;
         }
-    } else if vivid >= 0.6 && !(stage == Stage::Light && colours.light_share > 0.5) {
+    } else if given.is_none() && vivid >= 0.6 && !(stage == Stage::Light && colours.light_share > 0.5) {
         stage = Stage::Loud;
     }
-    let (mut acc_h, mut acc_c) = match colours.accent {
-        Some(accent) => accent,
-        None => mood_accent(mood, look, rng),
+    let (mut acc_h, mut acc_c) = match (colours.accent, &tint) {
+        (Some(accent), _) => accent,
+        // A cover without colour takes the family's, or its mood's where that is dark.
+        (None, Some(t)) if !mood.dark() => (rng.weighted(&[(t.hues[0], 1.0), (t.hues[1], 0.6), (t.hues[2], 0.3)]), 0.18),
+        _ => mood_accent(mood, look, rng),
     };
     match mood {
         // Blood, not bubblegum.
@@ -377,7 +405,13 @@ pub fn scheme(look: Look, energy: f32, colours: &CoverColours, mood: Mood, vivid
         _ => (acc_c * 1.35).clamp(0.13, 0.22),
     };
     let (main_h, main_c) = if colours.main.1 >= 0.015 { colours.main } else { (acc_h, 0.0) };
-    let second = colours.second;
+    // The family's own colour beside the cover's; the cover's second one only where the family
+    // has none far enough from the first.
+    let second = tint
+        .as_ref()
+        .and_then(|t| away(t, &[acc_h], 45.0))
+        .map(|h| (h, 0.16))
+        .or(colours.second);
     build(stage, mood, (acc_h, acc_c), (main_h, main_c), second)
 }
 
@@ -476,20 +510,26 @@ fn loud(h: f32, c: f32, pop_h: f32) -> Scheme {
 }
 
 /// More colour worlds for a vivid song, beside its first scheme: flat stages in hues round the
-/// wheel from the cover's, each with words in a colour from another. Empty for any other song.
-pub fn worlds(first: &Scheme, colours: &CoverColours, mood: Mood, vivid: f32, rng: &mut Rng) -> Vec<Scheme> {
+/// wheel from the cover's, or in the hues of its family of music, each with words in a colour
+/// from another. Empty for any other song.
+pub fn worlds(first: &Scheme, colours: &CoverColours, mood: Mood, vivid: f32, genre: Option<Genre>, rng: &mut Rng) -> Vec<Scheme> {
     if vivid < 0.55 || mood.dark() {
         return Vec::new();
     }
     let lab = oklab(first.accent);
     let base = colours.accent.map_or_else(|| hue(lab), |a| a.0);
-    // The cover's second colour when it has one, else a hue well round the wheel.
+    let tint = genre.map(Genre::tint);
+    // The cover's second colour when it has one, else the family's, else a hue well round the
+    // wheel.
     let second = colours
         .second
         .map(|s| s.0)
         .filter(|&h| hue_gap(h, base) >= 60.0)
+        .or_else(|| away(tint.as_ref()?, &[base], 50.0))
         .unwrap_or_else(|| base + 150.0 + rng.range(-25.0, 25.0));
-    let third = {
+    let third = if let Some(h) = tint.as_ref().and_then(|t| away(t, &[base, second], 40.0)) {
+        h
+    } else {
         let candidates = [base + 90.0, base + 230.0, base - 70.0, second + 110.0];
         candidates
             .into_iter()
@@ -553,11 +593,13 @@ mod tests {
                         luma,
                         light_share: luma * 0.5,
                     };
-                    let s = scheme(look, 0.7, &colours, Mood::Neutral, 0.4, &mut rng);
-                    // Display type: large-text contrast is the bar, and most stages clear it
-                    // by far.
-                    assert!(contrast(s.ink, s.bg) >= 4.5, "{look:?} {accent:?} {luma}: ink");
-                    assert!(contrast(s.accent, s.bg) >= 3.0, "{look:?} {accent:?} {luma}: accent");
+                    for genre in [None].into_iter().chain(Genre::ALL.map(Some)) {
+                        let s = scheme(look, 0.7, &colours, Mood::Neutral, 0.4, genre, &mut rng);
+                        // Display type: large-text contrast is the bar, and most stages clear
+                        // it by far.
+                        assert!(contrast(s.ink, s.bg) >= 4.5, "{look:?} {genre:?} {accent:?} {luma}: ink");
+                        assert!(contrast(s.accent, s.bg) >= 3.0, "{look:?} {genre:?} {accent:?} {luma}: accent");
+                    }
                 }
             }
         }

@@ -82,6 +82,9 @@ struct KeptEntry {
     file: String,
     luma: f32,
     aspect: f32,
+    /// The record a sleeve belongs to; empty for a photograph.
+    #[serde(default)]
+    album: String,
 }
 
 pub struct Dynamic {
@@ -417,6 +420,21 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
             });
         }
     }
+    // Who they are: the main artist's story, who their listeners also play, and the sleeves of
+    // the records they are known for, beside the one this song is on.
+    let (about, records) = about(&api, track);
+    if let Some(main) = track.artists.iter().next() {
+        let own = track.album.as_ref().map(|a| a.id.to_string()).unwrap_or_default();
+        let sleeves = kept_pictures(dir, &api, &main.id, "records.json", "r", 6, 6, || Ok(records));
+        for kept in sleeves.into_iter().filter(|s| s.album != own).take(4) {
+            pictures.push(kinetic::PictureInput {
+                kind: kinetic::PictureKind::Release,
+                file: kept.file,
+                luma: kept.luma,
+                aspect: kept.aspect,
+            });
+        }
+    }
     // The recording's beats, bars and loudness, when Spotify will give them.
     let analysis = match api.get_audio_analysis(&id) {
         Ok(bytes) => kinetic::music::Analysis::from_json(&bytes),
@@ -456,6 +474,7 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
         analysis: analysis.as_ref(),
         hearing: hearing.as_ref(),
         genres: &genres,
+        about: &about,
         pictures: &pictures,
         look: None,
     });
@@ -486,21 +505,72 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
     })
 }
 
-/// Up to `wanted` pictures of an artist, fetched once and kept under `artists/<id>/` as small
-/// JPEGs; paths are relative to the Dynamic Lyrics folder.
+/// What Spotify's artist page says of who made a song, and the sleeves of their best known
+/// records, each with the record's id.
+fn about(api: &WebApi, track: &Track) -> (kinetic::About, Vec<(String, Arc<str>)>) {
+    let mut about = kinetic::About {
+        artists: track.artists.iter().map(|a| a.name.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut sleeves: Vec<(String, Arc<str>)> = Vec::new();
+    let Some(main) = track.artists.iter().next().filter(|a| !a.id.is_empty()) else {
+        return (about, sleeves);
+    };
+    match api.get_artist_overview(&main.id) {
+        Ok(page) => {
+            about.bio = page.data.info.bio.clone();
+            about.related = page.data.related.iter().map(|a| a.name.to_string()).collect();
+            for album in page.data.top_tracks.iter().filter_map(|t| t.album.as_ref()) {
+                let name = album.name.to_string();
+                if about.records.contains(&name) {
+                    continue;
+                }
+                about.records.push(name);
+                if let Some(image) = album.image(300.0, 300.0) {
+                    sleeves.push((album.id.to_string(), image.url.clone()));
+                }
+            }
+        }
+        Err(err) => log::info!("dynamic lyrics: no artist page for {}: {err}", main.name),
+    }
+    (about, sleeves)
+}
+
+/// Up to `wanted` pictures of an artist.
 fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> Vec<KeptEntry> {
+    kept_pictures(dir, api, artist_id, "pictures.json", "", wanted, 4, || {
+        let urls = api.get_artist_photos(artist_id)?;
+        Ok(urls.into_iter().map(|url| (String::new(), url)).collect())
+    })
+}
+
+/// Up to `wanted` pictures that go with an artist, fetched once a month and kept under
+/// `artists/<id>/` as small JPEGs; paths are relative to the Dynamic Lyrics folder. `list`
+/// names the file that lists them, `prefix` begins their names, and `find` says where they
+/// come from, each with the record it belongs to: up to `most` are kept.
+#[allow(clippy::too_many_arguments)]
+fn kept_pictures(
+    dir: &Path,
+    api: &WebApi,
+    artist_id: &str,
+    list: &str,
+    prefix: &str,
+    wanted: usize,
+    most: usize,
+    find: impl FnOnce() -> Result<Vec<(String, Arc<str>)>, crate::error::Error>,
+) -> Vec<KeptEntry> {
     if artist_id.is_empty() || !artist_id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Vec::new();
     }
     let folder = dir.join(ARTISTS).join(artist_id);
-    let list = folder.join("pictures.json");
+    let list = folder.join(list);
     let mut kept: Kept = fs::read(&list)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     kept.photos
         .retain(|p| safe_path(dir, &p.file).is_some_and(|path| path.is_file()));
-    // Each fetch keeps up to four, so what was fetched in the last month is all there is.
+    // Each fetch keeps all it can, so what was fetched in the last month is all there is.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -510,8 +580,8 @@ fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> 
         kept.photos.truncate(wanted);
         return kept.photos;
     }
-    let urls = match api.get_artist_photos(artist_id) {
-        Ok(urls) => urls,
+    let found = match find() {
+        Ok(found) => found,
         Err(err) => {
             log::info!("dynamic lyrics: no pictures of artist {artist_id}: {err}");
             kept.photos.truncate(wanted);
@@ -522,8 +592,8 @@ fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> 
         return Vec::new();
     }
     let mut photos = Vec::new();
-    for (k, url) in urls.into_iter().enumerate() {
-        if photos.len() >= wanted.max(4) {
+    for (k, (album, url)) in found.into_iter().enumerate() {
+        if photos.len() >= most {
             break;
         }
         let Ok(bytes) = api.get_image_bytes(url) else {
@@ -532,7 +602,7 @@ fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> 
         let Some(photo) = psst_lyrics::keep_photo(&bytes) else {
             continue;
         };
-        let name = format!("{k}.jpg");
+        let name = format!("{prefix}{k}.jpg");
         if fs::write(folder.join(&name), &photo.jpeg).is_err() {
             continue;
         }
@@ -540,6 +610,7 @@ fn artist_pictures(dir: &Path, api: &WebApi, artist_id: &str, wanted: usize) -> 
             file: format!("{ARTISTS}/{artist_id}/{name}"),
             luma: photo.luma,
             aspect: photo.aspect,
+            album,
         });
     }
     let record = Kept {

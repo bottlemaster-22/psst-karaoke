@@ -9,6 +9,7 @@ use super::{
     kit::Kit,
     letters::{Letters, Make},
     motion::{lerp, rand},
+    places,
     staging::Style,
     station::{boxed, Come, Finish, Station},
 };
@@ -16,6 +17,7 @@ use crate::{
     kinetic::{
         director::Rng,
         film::{Face, Film, Look, Mood},
+        genre::{Genre, Stock},
     },
     space::{Act as Moves, Air, Body, Engine, Globals, How, List, MeshId, Post, Stuff},
     text::TextEngine,
@@ -45,7 +47,7 @@ pub fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-fn four(c: [f32; 3], w: f32) -> [f32; 4] {
+pub(super) fn four(c: [f32; 3], w: f32) -> [f32; 4] {
     [c[0], c[1], c[2], w]
 }
 
@@ -63,7 +65,7 @@ pub struct Rig {
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut globals = Globals::default();
         let mut post = Post::default();
         globals.eye[3] = 0.9;
@@ -141,7 +143,7 @@ pub struct Builder<'a> {
 
 impl Builder<'_> {
     /// Whether a ball at `p` is out of the way of the words and the camera.
-    fn free(&self, p: Vec3, r: f32) -> bool {
+    pub(super) fn free(&self, p: Vec3, r: f32) -> bool {
         self.clear.iter().all(|(a, ra, b, rb)| {
             let d = *b - *a;
             let k = ((p - *a).dot(d) / d.length_squared().max(1e-4)).clamp(0.0, 1.0);
@@ -151,24 +153,31 @@ impl Builder<'_> {
 
     /// Whether something flat at `at`, reaching `half` to either side and `high` up and down,
     /// would be seen behind the words of a line.
-    fn behind(&self, at: Vec3, half: Vec3, high: f32) -> bool {
+    pub(super) fn behind(&self, at: Vec3, half: Vec3, high: f32) -> bool {
+        self.stations.iter().any(|s| self.under(s, at, half, high))
+    }
+
+    /// The share of the lines that it would be seen behind.
+    pub(super) fn crossed(&self, at: Vec3, half: Vec3, high: f32) -> f32 {
+        self.stations.iter().filter(|s| self.under(s, at, half, high)).count() as f32 / self.stations.len().max(1) as f32
+    }
+
+    fn under(&self, s: &Station, at: Vec3, half: Vec3, high: f32) -> bool {
         let corners = [at - half - Vec3::Y * high, at + half - Vec3::Y * high, at + half + Vec3::Y * high, at - half + Vec3::Y * high];
-        self.stations.iter().any(|s| {
-            [0.15, 0.5, 0.9].into_iter().any(|k| {
-                let camera = s.pose(lerp(s.start, s.end, k), self.aspect).camera();
-                let Some(b) = boxed(corners, &camera, self.aspect) else { return false };
-                s.pieces.iter().filter_map(|p| p.seen(&camera, self.aspect)).any(|o| b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])
-            })
+        [0.15, 0.5, 0.9].into_iter().any(|k| {
+            let camera = s.pose(lerp(s.start, s.end, k), self.aspect).camera();
+            let Some(b) = boxed(corners, &camera, self.aspect) else { return false };
+            s.pieces.iter().filter_map(|p| p.seen(&camera, self.aspect)).any(|o| b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])
         })
     }
 
-    fn put(&mut self, mesh: MeshId, how: How, at: Vec3, turn: Quat, size: Vec3) -> &mut Body {
+    pub(super) fn put(&mut self, mesh: MeshId, how: How, at: Vec3, turn: Quat, size: Vec3) -> &mut Body {
         self.list.add(mesh, how, Body::new(Mat4::from_scale_rotation_translation(size, turn, at)))
     }
 
     /// Something solid of one material: colour, side colour, gloss.
     #[allow(clippy::too_many_arguments)]
-    fn solid(&mut self, mesh: MeshId, how: How, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], side: [f32; 3], stuff: Stuff, gloss: f32) -> &mut Body {
+    pub(super) fn solid(&mut self, mesh: MeshId, how: How, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], side: [f32; 3], stuff: Stuff, gloss: f32) -> &mut Body {
         let b = self.put(mesh, how, at, turn, size);
         b.color = four(color, 1.0);
         b.side = four(side, 0.0);
@@ -178,7 +187,7 @@ impl Builder<'_> {
 
     /// Something that shines by itself, following the beat by `pulse`.
     #[allow(clippy::too_many_arguments)]
-    fn lamp(&mut self, mesh: MeshId, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], glow: f32, pulse: f32) -> &mut Body {
+    pub(super) fn lamp(&mut self, mesh: MeshId, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], glow: f32, pulse: f32) -> &mut Body {
         let b = self.put(mesh, How::SET, at, turn, size);
         b.color = four(color, 1.0);
         b.side = four(color, 0.0);
@@ -189,7 +198,7 @@ impl Builder<'_> {
 
     /// Light or air.
     #[allow(clippy::too_many_arguments)]
-    fn air(&mut self, kind: Air, mesh: MeshId, how: How, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], alpha: f32, adds: f32) -> &mut Body {
+    pub(super) fn air(&mut self, kind: Air, mesh: MeshId, how: How, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], alpha: f32, adds: f32) -> &mut Body {
         let b = self.put(mesh, how, at, turn, size);
         b.color = four(color, alpha);
         b.side = four(color, 0.0);
@@ -198,7 +207,7 @@ impl Builder<'_> {
     }
 
     /// The box round every line and the camera's way past them.
-    fn extent(&self) -> (Vec3, Vec3) {
+    pub(super) fn extent(&self) -> (Vec3, Vec3) {
         self.clear.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), c| {
             (a.min(c.0).min(c.2), b.max(c.0).max(c.2))
         })
@@ -207,7 +216,7 @@ impl Builder<'_> {
     /// Rows of the same words over and over on the plane through `m`, painted flat: a wall
     /// of type `w` by `h`. Every other row is moved along.
     #[allow(clippy::too_many_arguments)]
-    fn papered(&mut self, words: &str, face: Face, m: Mat4, w: f32, h: f32, cap: f32, color: [f32; 3], glow: f32, most: usize) {
+    pub(super) fn papered(&mut self, words: &str, face: Face, m: Mat4, w: f32, h: f32, cap: f32, color: [f32; 3], glow: f32, most: usize) {
         let sizes = self.letters.sizes(self.text, face);
         let size = cap / sizes.cap;
         let set: Vec<_> = words.split_whitespace().filter_map(|t| self.letters.word(self.text, face, t)).collect();
@@ -246,7 +255,7 @@ impl Builder<'_> {
     /// One row of words as a sign: `width` across at most and `high` at most, its middle at
     /// `m`. Returns how wide and how high it came out.
     #[allow(clippy::too_many_arguments)]
-    fn sign(&mut self, words: &str, face: Face, make: Make, m: Mat4, width: f32, high: f32, color: [f32; 3], glow: f32, pulse: f32) -> (f32, f32) {
+    pub(super) fn sign(&mut self, words: &str, face: Face, make: Make, m: Mat4, width: f32, high: f32, color: [f32; 3], glow: f32, pulse: f32) -> (f32, f32) {
         let sizes = self.letters.sizes(self.text, face);
         let set: Vec<_> = words.split_whitespace().filter_map(|t| self.letters.word(self.text, face, t)).collect();
         let em: f32 = set.iter().map(|w| w.width()).sum::<f32>() + sizes.space * set.len().saturating_sub(1) as f32;
@@ -275,7 +284,7 @@ impl Builder<'_> {
     /// Letters one under the other, for a sign that stands out over a street. Returns its
     /// height.
     #[allow(clippy::too_many_arguments)]
-    fn blade(&mut self, words: &str, face: Face, m: Mat4, wide: f32, most: f32, color: [f32; 3], glow: f32) -> f32 {
+    pub(super) fn blade(&mut self, words: &str, face: Face, m: Mat4, wide: f32, most: f32, color: [f32; 3], glow: f32) -> f32 {
         let sizes = self.letters.sizes(self.text, face);
         let set: Vec<_> = words.chars().filter(|c| c.is_alphanumeric()).take(9).filter_map(|c| self.letters.word(self.text, face, &c.to_uppercase().to_string())).collect();
         if set.is_empty() {
@@ -301,7 +310,7 @@ impl Builder<'_> {
     }
 
     /// A photograph of the song's, lit, on a board of its own: `m` is the middle of its face.
-    fn board(&mut self, layer: usize, m: Mat4, wide: f32, high: f32, glow: f32) {
+    pub(super) fn board(&mut self, layer: usize, m: Mat4, wide: f32, high: f32, glow: f32) {
         let t = self.tones;
         let frame = Body::new(m * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.14)) * Mat4::from_scale(Vec3::new(wide + 0.35, high + 0.35, 0.24)));
         let body = self.list.add(self.kit.cube, How::SOLID, frame);
@@ -320,7 +329,7 @@ impl Builder<'_> {
     }
 
     /// An old television with something on: a picture of the song's, or snow, or nothing.
-    fn television(&mut self, at: Vec3, turn: Quat, w: f32, h: f32) {
+    pub(super) fn television(&mut self, at: Vec3, turn: Quat, w: f32, h: f32) {
         let t = self.tones;
         let kit = *self.kit;
         let shell = if self.rng.chance(0.2) { mul(t.deco, 0.25) } else { [0.03, 0.03, 0.034] };
@@ -352,31 +361,54 @@ impl Builder<'_> {
     }
 
     /// The part of picture `layer` that fills a frame of this shape, as a body's `act`.
-    fn shown(&self, layer: usize, frame: f32) -> [f32; 4] {
+    pub(super) fn shown(&self, layer: usize, frame: f32) -> [f32; 4] {
         super::staging::crop(self.film, layer, frame)
     }
 
-    fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         super::staging::title_words(&self.film.title)
     }
 
+    /// What a sign may say, in capitals: 0 who plays the song, 1 its name, and from 2 on what
+    /// is known of them, or those two again; never anything made up.
+    pub(super) fn called(&self, k: usize) -> String {
+        let names = places::names(self.film);
+        let known = names.len().saturating_sub(2);
+        match names.get(if k < 2 || known == 0 { k % 2 } else { 2 + (k - 2) % known }) {
+            Some(name) => name.clone(),
+            None => names.first().cloned().unwrap_or_default(),
+        }
+    }
+
+    /// The same for a sign with room for only a few letters.
+    pub(super) fn short(&self, k: usize) -> String {
+        const MOST: usize = 9;
+        let long = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+        let names = places::names(self.film);
+        let mut fit: Vec<&str> = names.iter().map(String::as_str).filter(|n| (2..=MOST).contains(&long(n))).collect();
+        if fit.is_empty() {
+            fit = names.iter().flat_map(|n| n.split_whitespace()).filter(|w| (3..=MOST).contains(&long(w))).collect();
+        }
+        fit.get(k % fit.len().max(1)).map_or_else(|| self.called(0), |s| (*s).to_string())
+    }
+
     /// Picture layers there are, counting the cover as 0.
-    fn pictures(&self) -> usize {
+    pub(super) fn pictures(&self) -> usize {
         self.film.pictures.len() + 1
     }
 }
 
 const DEG: f32 = std::f32::consts::PI / 180.0;
 
-fn ry(a: f32) -> Quat {
+pub(super) fn ry(a: f32) -> Quat {
     Quat::from_rotation_y(a * DEG)
 }
 
-fn rx(a: f32) -> Quat {
+pub(super) fn rx(a: f32) -> Quat {
     Quat::from_rotation_x(a * DEG)
 }
 
-fn rz(a: f32) -> Quat {
+pub(super) fn rz(a: f32) -> Quat {
     Quat::from_rotation_z(a * DEG)
 }
 
@@ -449,7 +481,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         deep: 0.42,
         shade: match world {
             World::Tunnel | World::Screens => 0.72,
-            World::Stage => 0.6,
+            World::Stage | World::Rave | World::Den => 0.6,
             World::City | World::Blocks | World::Nave => 0.42,
             _ => 0.0,
         },
@@ -532,6 +564,26 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             s.come = pick(&[Come::Rise, Come::Fade, Come::Turn]);
             s.key_come = hard(&[Come::Slam, Come::Drop], Come::Rise);
         }
+        World::Rave => {
+            s.word = night(t.ink, mul(t.pop2, 0.3));
+            s.key = lit(t.pop, 1.5);
+            s.deep = 0.5;
+            s.come = pick(&[Come::Fly, Come::Drop, Come::Flicker, Come::Pop]);
+            s.key_come = hard(&[Come::Slam], Come::Drop);
+        }
+        World::Den => {
+            s.word = Finish { keep: 0.86, ..print(t.ink, mul(t.ink, 0.2)) };
+            s.key = lit(t.pop, 1.12);
+            s.come = pick(&[Come::Pop, Come::Rise, Come::Flip, Come::Type]);
+            s.key_come = hard(&[Come::Drop, Come::Slam], Come::Rise);
+        }
+        World::Road => {
+            s.word = Finish { gloss: 0.2, ..print(t.ink, mix(shade(t.ink), t.ground, 0.2)) };
+            s.key = Finish { gloss: 0.2, ..print(t.pop, shade(t.pop)) };
+            s.deep = 0.5;
+            s.come = pick(&[Come::Rise, Come::Drop, Come::Flip]);
+            s.key_come = hard(&[Come::Slam, Come::Drop], Come::Rise);
+        }
         World::Screens => {
             s.word = night(t.ink, mul(t.ink, 0.12));
             s.key = lit(t.pop, 1.4);
@@ -576,14 +628,14 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
     s
 }
 
-fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+pub(super) fn near(a: [f32; 3], b: [f32; 3]) -> bool {
     let e = |c: [f32; 3]| c.map(|v| v.max(0.0).sqrt());
     let (a, b) = (e(a), e(b));
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt() < 0.3
 }
 
 /// The colour of the page that reads best on `c`.
-fn contrast_on(c: [f32; 3], t: &Tones) -> [f32; 3] {
+pub(super) fn contrast_on(c: [f32; 3], t: &Tones) -> [f32; 3] {
     let l = luma(c);
     let gap = |o: &[f32; 3]| {
         let k = luma(*o);
@@ -597,6 +649,48 @@ fn contrast_on(c: [f32; 3], t: &Tones) -> [f32; 3] {
 
 /// Builds a place round its lines, and says how it is lit.
 pub fn dress(world: World, b: &mut Builder) -> Rig {
+    let mut rig = place(world, b);
+    stocked(&mut rig.post, b.film.genre.map(Genre::stock).unwrap_or_default());
+    rig
+}
+
+/// The film, tape or paper a kind of music comes on.
+fn stocked(post: &mut Post, stock: Stock) {
+    match stock {
+        Stock::Clean => {}
+        Stock::Tape => {
+            post.stock = [0.03, 0.0, 0.5, -0.3];
+            post.broken[0] += 0.0024;
+            post.grade[2] *= 0.96;
+        }
+        Stock::Print => {
+            post.stock = [0.03, 0.4, 0.0, 0.3];
+            post.bloom[1] *= 0.7;
+        }
+        Stock::Film => {
+            post.stock = [0.045, 0.0, 0.0, 0.75];
+            post.shade[3] *= 1.35;
+            post.grade[3] += 0.1;
+        }
+        Stock::Mono => {
+            post.stock = [0.012, 0.0, 0.0, 0.0];
+            post.grade[1] *= 1.05;
+            post.grade[2] *= 0.6;
+            post.shade[3] *= 1.35;
+        }
+        Stock::Haze => {
+            post.stock = [0.045, 0.0, 0.0, -0.5];
+            post.bloom[1] *= 1.25;
+        }
+        Stock::Flash => {
+            post.grade[0] *= 1.04;
+            post.grade[1] *= 1.05;
+            post.grade[2] *= 1.12;
+        }
+    }
+}
+
+fn place(world: World, b: &mut Builder) -> Rig {
     match world {
         World::Studio => studio(b),
         World::City => city(b),
@@ -609,6 +703,9 @@ pub fn dress(world: World, b: &mut Builder) -> Rig {
         World::Nave => nave(b),
         World::Sky => sky(b),
         World::Screens => screens(b),
+        World::Rave => places::rave(b),
+        World::Den => places::den(b),
+        World::Road => places::road(b),
     }
 }
 
@@ -650,11 +747,26 @@ fn studio(b: &mut Builder) -> Rig {
     if colours.is_empty() {
         return rig;
     }
+    let family = b.film.genre;
+    if matches!(family, Some(Genre::Indie | Genre::Emo | Genre::Punk | Genre::Boombap | Genre::Rock | Genre::ArtPop)) {
+        places::cutouts(b, &colours);
+        return rig;
+    }
+    // What a kind of music plays with; where things of its own stand about, fewer of them.
+    let shapes: &[usize] = match family {
+        Some(Genre::Kpop | Genre::Pop) => &[0, 0, 2, 7, 8, 8, 8],
+        Some(Genre::Hyperpop | Genre::Vocaloid) => &[5, 5, 7, 7, 8, 0, 2],
+        Some(Genre::Disco) => &[0, 2, 2, 2, 6, 6, 7],
+        Some(Genre::Latin | Genre::Sun) => &[0, 0, 3, 3, 6, 7],
+        Some(Genre::Club) => &[5, 5, 5, 3, 3, 0],
+        _ => &[0, 1, 2, 3, 4, 5, 6, 7],
+    };
+    let most = if family.is_some() { 24 } else { 46 };
     let (lo, hi) = b.extent();
     let kit = *b.kit;
     let mut made = 0;
     for _ in 0..420 {
-        if made >= 46 {
+        if made >= most {
             break;
         }
         let r = b.rng.range(0.7, 3.6) * if b.rng.chance(0.25) { 1.6 } else { 1.0 };
@@ -671,13 +783,14 @@ fn studio(b: &mut Builder) -> Rig {
         let hang = up > 0.0;
         let phase = b.rng.f();
         let gloss = if b.rng.chance(0.6) { 0.6 } else { 0.15 };
-        let (mesh, at, turn, size) = match b.rng.below(8) {
+        let (mesh, at, turn, size) = match shapes[b.rng.below(shapes.len())] {
             0 | 1 => (kit.ball, mid, turn, Vec3::splat(r * 2.0)),
             2 => (kit.donut, mid, turn * rx(b.rng.range(-40.0, 40.0)), Vec3::splat(r * 1.6)),
             3 => (kit.drum, mid, if hang { turn * rx(60.0) } else { turn }, Vec3::new(r * 1.4, r * 2.0, r * 1.4)),
             4 => (kit.cone, mid, if hang { turn * rx(130.0) } else { turn }, Vec3::new(r * 1.7, r * 2.0, r * 1.7)),
             5 => (kit.block, mid, turn * if hang { rx(35.0) * rz(20.0) } else { Quat::IDENTITY }, Vec3::splat(r * 1.6)),
             6 if !hang => (kit.arch, p + turn * Vec3::Z * r * 0.3, turn, Vec3::new(r * 2.0, r * 1.5, r * 0.6)),
+            8 => (kit.heart, mid + turn * Vec3::Z * r * 0.25, turn, Vec3::new(r * 1.9, r * 1.8, r * 0.5)),
             _ => (kit.star, mid + turn * Vec3::Z * r * 0.2, turn, Vec3::new(r * 2.0, r * 2.0, r * 0.45)),
         };
         let at = if mesh == kit.block && !hang { p + Vec3::Y * r * 0.8 } else { at };
@@ -730,10 +843,8 @@ fn city(b: &mut Builder) -> Rig {
     let (from, to) = (hi.z + 26.0, lo.z - 70.0);
     let warm = [1.0, 0.66, 0.34];
     let cool = [0.6, 0.82, 1.0];
-    let title = b.title();
-    let artist: String = b.film.artist.split([',', '&']).next().unwrap_or_default().to_string();
     let big = b.film.typo.big;
-    let (mut boards, mut blades) = (0usize, 0);
+    let (mut boards, mut blades) = (0usize, 0usize);
     for side in [-1.0f32, 1.0] {
         let mut z = from;
         while z > to {
@@ -773,7 +884,8 @@ fn city(b: &mut Builder) -> Rig {
                 if boards % 2 == 1 {
                     let c = if boards == 1 { t.pop } else { t.pop2 };
                     b.solid(kit.cube, How::SET, at - inward * Vec3::Z * 0.3, inward, Vec3::new(wide + 0.6, tall * 0.62, 0.12), [0.014; 3], [0.014; 3], Stuff::Gloss, 0.5);
-                    b.sign(&title, big, Make::Tube, m, wide, tall * 0.42, c, 3.4, 0.5);
+                    let name = b.called(1 + boards / 2);
+                    b.sign(&name, big, Make::Tube, m, wide, tall * 0.42, c, 3.4, 0.5);
                 } else {
                     b.board(1 + boards / 2 % b.pictures().max(2).saturating_sub(1), m, wide, tall, 0.5);
                     for k in [-0.3f32, 0.0, 0.3] {
@@ -852,9 +964,10 @@ fn city(b: &mut Builder) -> Rig {
                 let pulse = if b.rng.chance(0.5) { 0.8 } else { 0.0 };
                 match b.rng.below(5) {
                     0 | 1 if blades < 3 => {
-                        // The artist's name, letter under letter.
+                        // A name, letter under letter.
                         let m = Mat4::from_translation(at + Vec3::Z * 0.2);
-                        let high = b.blade(&artist, big, m, 0.95, 5.0, sign, 1.9);
+                        let name = b.short(blades);
+                        let high = b.blade(&name, big, m, 0.95, 5.0, sign, 1.9);
                         b.solid(kit.block, How::SET, at, Quat::IDENTITY, Vec3::new(1.35, high + 0.35, 0.3), [0.014; 3], [0.014; 3], Stuff::Gloss, 0.5);
                         for s in [-1.0, 1.0] {
                             b.lamp(kit.cube, at + Vec3::new(s * 0.68, 0.0, 0.12), Quat::IDENTITY, Vec3::new(0.04, high + 0.3, 0.04), sign, 3.0, pulse);
@@ -978,11 +1091,13 @@ fn tunnel(b: &mut Builder) -> Rig {
         for s in [-1.0, 1.0] {
             let x = mid.x + s * (w * 0.5 + 0.9);
             b.solid(kit.cube, How::SET, Vec3::new(x, h * 0.5, zm), Quat::IDENTITY, Vec3::new(0.3, h + 2.0, length), mul(deep, 1.4), mul(deep, 1.4), Stuff::Gloss, 0.8);
-            let title = b.title();
+            // The song's name down one side; who plays it and what they are known for down the
+            // other.
+            let words = if s < 0.0 || b.film.refs.is_empty() { b.title() } else { (0..4).filter(|k| *k != 1).map(|k| b.called(k)).collect::<Vec<_>>().join(" ") };
             let face = b.film.typo.big;
             let m = Mat4::from_translation(Vec3::new(x - s * 0.2, h * 0.5, zm)) * Mat4::from_quat(ry(-90.0 * s));
             let c = mix(deep, t.pop, 0.32);
-            b.papered(&title, face, m, length, h * 0.94, h * 0.24, c, 0.35, 420);
+            b.papered(&words, face, m, length, h * 0.94, h * 0.24, c, 0.35, 420);
         }
         b.solid(kit.cube, How::SET, Vec3::new(mid.x, h + 0.9, zm), Quat::IDENTITY, Vec3::new(w + 2.0, 0.3, length), mul(deep, 1.2), mul(deep, 1.2), Stuff::Gloss, 0.8);
     } else {
@@ -1059,7 +1174,6 @@ fn room(b: &mut Builder) -> Rig {
         b.air(Air::Glow, kit.quad, How::CLEAR, p, Quat::IDENTITY, Vec3::splat(2.6), [1.0, 0.75, 0.45], 0.4, 1.0);
     }
     // The song's name in tubes on two of the walls, and what it throws on the plaster.
-    let title = b.title();
     let face = b.film.typo.big;
     for (k, (at, turn, room)) in [
         (Vec3::new(mid.x, size.y * 0.62, a.z + 0.16), 0.0, size.x),
@@ -1082,7 +1196,8 @@ fn room(b: &mut Builder) -> Rig {
             continue;
         };
         let m = Mat4::from_rotation_translation(ry(turn), at);
-        let (w, h) = b.sign(&title, face, Make::Tube, m, width, 1.7, color, 1.9, 0.35);
+        let name = if k == 0 || b.film.refs.is_empty() { b.title() } else { b.called(2) };
+        let (w, h) = b.sign(&name, face, Make::Tube, m, width, 1.7, color, 1.9, 0.35);
         if w > 0.0 {
             b.air(Air::Glow, kit.quad, How::LIGHT, at + ry(turn) * Vec3::Z * 0.1, ry(turn), Vec3::new(w * 1.9, h * 6.5, 1.0), color, 0.6, 1.0);
         }
@@ -1350,8 +1465,8 @@ fn stage(b: &mut Builder) -> Rig {
             let how = How { clear: false, casts: false, mirrored: false };
             let skin = [0.012, 0.011, 0.014];
             let z = z + b.rng.range(-0.25, 0.25);
-            b.solid(kit.ball, how, Vec3::new(x, y + 0.42, z), Quat::IDENTITY, Vec3::new(0.42, 0.52, 0.46), skin, skin, Stuff::Matte, 0.0).act = act;
-            b.solid(kit.ball, how, Vec3::new(x, y - 0.28, z), Quat::IDENTITY, Vec3::new(0.95, 1.0, 0.6), skin, skin, Stuff::Matte, 0.0).act = act;
+            b.solid(kit.puff, how, Vec3::new(x, y + 0.42, z), Quat::IDENTITY, Vec3::new(0.42, 0.52, 0.46), skin, skin, Stuff::Matte, 0.0).act = act;
+            b.solid(kit.puff, how, Vec3::new(x, y - 0.28, z), Quat::IDENTITY, Vec3::new(0.95, 1.0, 0.6), skin, skin, Stuff::Matte, 0.0).act = act;
             if b.rng.chance(0.2) {
                 // An arm in the air, now and then with a light in the hand.
                 let lean = b.rng.range(-14.0, 14.0);
@@ -1406,11 +1521,12 @@ fn wall(b: &mut Builder) -> Rig {
     rig.post.grade = [1.0, 1.05, 1.05, 0.5];
     let (lo, hi) = b.extent();
     let stations = b.stations;
-    let back = stations
-        .iter()
-        .flat_map(|s| s.pieces.iter().map(|p| p.middle().z - p.deep - (p.trail.0 as f32 * p.trail.1.z).abs()))
-        .fold(f32::MAX, f32::min)
-        - 0.45;
+    let behind = |s: &Station| {
+        let words = s.pieces.iter().map(|p| p.middle().z - p.deep - (p.trail.0 as f32 * p.trail.1.z).abs());
+        // Where nobody sings the camera still looks at the wall.
+        words.fold(s.base.z, f32::min)
+    };
+    let back = stations.iter().map(behind).fold(0.0, f32::min) - 0.45;
     let (x0, x1, y0, y1) = (lo.x - 30.0, hi.x + 30.0, lo.y - 20.0, hi.y + 20.0);
     let mid = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, back);
     let paint = if dark { mix(mul(t.air, 0.2), mul(t.pop2, 0.09), 0.4) } else { mix(t.ground, t.deco, 0.25) };
@@ -1451,7 +1567,7 @@ fn wall(b: &mut Builder) -> Rig {
     .map(|(a, c)| (mul(a, quiet), mul(c, quiet)))
     .collect();
     let title = b.title();
-    let artist = b.film.artist.clone();
+    let artist = b.film.player().to_string();
     let big = b.film.typo.big;
     let pictures = b.pictures();
     let cell = Vec3::new(5.0, 6.4, 0.0);
@@ -1482,7 +1598,10 @@ fn wall(b: &mut Builder) -> Rig {
                 }
                 last = pick;
                 let (paper, ink) = pairs[pick];
-                poster(b, Vec3 { z, ..at }, turn, w, h, paper, ink, (made + pass * 3) % 7, &title, &artist, big, pictures);
+                // Bills for the song, and for what else they are known for.
+                let known = !b.film.refs.is_empty() && b.rng.chance(0.42);
+                let name = if known { b.called(2 + made) } else { title.clone() };
+                poster(b, Vec3 { z, ..at }, turn, w, h, paper, ink, (made + pass * 3) % 7, &name, &artist, big, pictures);
             }
         }
     }
@@ -1528,7 +1647,8 @@ fn wall(b: &mut Builder) -> Rig {
         let color = if signs % 2 == 0 { t.pop } else { t.pop2 };
         let m = Mat4::from_rotation_translation(rz(b.rng.range(-7.0, 7.0)), at);
         let face = if b.rng.chance(0.5) { big } else { b.film.typo.small };
-        let (w, h) = b.sign(&title, face, Make::Tube, m, 8.5, 1.7, color, if dark { 2.1 } else { 1.3 }, 0.35);
+        let name = if signs == 1 && !b.film.refs.is_empty() { b.called(2) } else { title.clone() };
+        let (w, h) = b.sign(&name, face, Make::Tube, m, 8.5, 1.7, color, if dark { 2.1 } else { 1.3 }, 0.35);
         b.air(Air::Glow, kit.quad, How::CLEAR, at - Vec3::Z * 0.4, Quat::IDENTITY, Vec3::new(w * 1.5, h * 4.0, 1.0), color, if dark { 0.42 } else { 0.12 }, 1.0);
         signs += 1;
     }
@@ -1550,7 +1670,7 @@ fn wall(b: &mut Builder) -> Rig {
 
 /// One poster on a wall, of seven kinds.
 #[allow(clippy::too_many_arguments)]
-fn poster(b: &mut Builder, at: Vec3, turn: Quat, w: f32, h: f32, paper: [f32; 3], ink: [f32; 3], kind: usize, title: &str, artist: &str, big: Face, pictures: usize) {
+pub(super) fn poster(b: &mut Builder, at: Vec3, turn: Quat, w: f32, h: f32, paper: [f32; 3], ink: [f32; 3], kind: usize, title: &str, artist: &str, big: Face, pictures: usize) {
     let kit = *b.kit;
     let t = b.tones;
     let seed = b.rng.f() * 40.0;
@@ -1610,7 +1730,7 @@ fn poster(b: &mut Builder, at: Vec3, turn: Quat, w: f32, h: f32, paper: [f32; 3]
 }
 
 /// A line of words painted flat, `wide` across and `high` at most, its middle at `m`.
-fn lettering(b: &mut Builder, words: &str, face: Face, m: Mat4, wide: f32, high: f32, color: [f32; 3]) {
+pub(super) fn lettering(b: &mut Builder, words: &str, face: Face, m: Mat4, wide: f32, high: f32, color: [f32; 3]) {
     let sizes = b.letters.sizes(b.text, face);
     let set: Vec<_> = words.split_whitespace().take(6).filter_map(|t| b.letters.word(b.text, face, &t.to_uppercase())).collect();
     let em: f32 = set.iter().map(|w| w.width()).sum::<f32>() + sizes.space * set.len().saturating_sub(1) as f32;
@@ -1783,7 +1903,10 @@ fn sky(b: &mut Builder) -> Rig {
     let mut rig = Rig::flat(t.ground, 0.5);
     rig.floor = false;
     let sun = mix(t.pop2, [1.0, 0.95, 0.85], 0.55);
-    let white = if dark { mix(t.ground, t.ink, 0.35) } else { mix(t.ground, [1.0; 3], 0.75) };
+    // Clouds at night have the last of the light on them, those by day are nearly white; their
+    // feet go into the colour of the sky.
+    let white = if dark { mix(mix(t.ground, t.ink, 0.4), sun, 0.3) } else { mix(t.ground, [1.0; 3], 0.78) };
+    let shade = mix(t.ground, white, if dark { 0.3 } else { 0.5 });
     {
         let g = &mut rig.globals;
         g.sky_high = four(if dark { mul(t.ground, 0.7) } else { mix(t.ground, mul(t.ground, 0.6), 0.6) }, 3.0);
@@ -1806,17 +1929,27 @@ fn sky(b: &mut Builder) -> Rig {
             break;
         }
         let p = Vec3::new(b.rng.range(lo.x - 22.0, hi.x + 22.0), b.rng.range(lo.y - 7.0, hi.y + 6.0), b.rng.range(lo.z - 30.0, hi.z + 3.0));
-        let r = b.rng.range(1.4, 3.8);
-        if !b.free(p, r * 1.8) {
+        let r = b.rng.range(1.2, 3.2);
+        if !b.free(p, r * 2.2) {
             continue;
         }
         made += 1;
         let phase = b.rng.range(0.0, 6.3);
-        for _ in 0..b.rng.below(5) + 6 {
-            let q = p + Vec3::new(b.rng.range(-1.8, 1.8), b.rng.range(-0.3, 0.55), b.rng.range(-0.8, 0.8)) * r;
-            let s = r * b.rng.range(0.7, 1.35);
-            b.solid(kit.ball, How { clear: false, casts: false, mirrored: false }, q, Quat::IDENTITY, Vec3::new(s * 1.25, s, s), white, white, Stuff::Matte, 0.0).act =
-                [Moves::Float as u32 as f32, phase, 0.25, 0.4];
+        // Heaps on one flat foot, thickest in the middle, and a few more on top of them where
+        // the light is.
+        let (low, top) = (b.rng.below(3) + 6, b.rng.below(3) + 2);
+        let long = r * b.rng.range(1.7, 2.5);
+        for k in 0..low + top {
+            let (i, n, wide) = if k < low { (k, low, 1.0) } else { (k - low, top, 0.42) };
+            let u = (i as f32 + 0.5) / n as f32 * 2.0 - 1.0 + b.rng.range(-0.1, 0.1);
+            let s = r * (1.35 - 0.8 * u * u * wide) * b.rng.range(0.85, 1.12);
+            let y = s * 0.36 + if k < low { 0.0 } else { r * b.rng.range(0.42, 0.62) };
+            let q = p + Vec3::new(u * wide * long, y - r * 0.6, b.rng.range(-0.45, 0.45) * r);
+            let c = mix(shade, white, ((y / r - 0.2) * 1.1).clamp(0.0, 1.0));
+            let how = How { clear: false, casts: false, mirrored: false };
+            let body = b.solid(kit.puff, how, q, Quat::IDENTITY, Vec3::new(s * 1.3, s * 0.72, s), c, c, Stuff::Matte, 0.0);
+            body.mat[2] = 0.4;
+            body.act = [Moves::Float as u32 as f32, phase, 0.25, 0.4];
         }
     }
     // Hoops to fly through, and balloons.

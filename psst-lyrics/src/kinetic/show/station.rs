@@ -499,13 +499,14 @@ impl Station {
             angle.spread = (angle.spread * look.lens).clamp(0.16, 0.95);
             let points = &self.points[look.points.clone()];
             let mut next = frame(points, angle, aspect, self.safe);
-            // Never from under the ground.
-            let low = ((next.focus.y - self.ground - 0.35) / next.dist).clamp(-0.9, 0.9).asin();
+            let off = (1.0 - self.push * k_push) / look.zoom;
+            // Never from under the ground, however far off that is.
+            let low = lowest(self.ground, next.focus, (next.dist * off).max(1.0));
             if angle.pitch > low {
                 angle.pitch = low;
                 next = frame(points, angle, aspect, self.safe);
             }
-            next.dist = (next.dist / look.zoom * (1.0 - self.push * k_push)).max(1.0);
+            next.dist = (next.dist * off).max(1.0);
             pose = Some(match pose {
                 Some(p) if k < 1.0 => p.mix(&next, k),
                 _ => next,
@@ -572,6 +573,16 @@ impl Station {
     pub fn read(&self) -> f32 {
         self.words().map(|p| p.sung + p.hold.clamp(0.2, 0.42)).fold(self.start, f32::max)
     }
+}
+
+/// The steepest a camera may look up at `focus` from `dist` away and still be above the ground.
+fn lowest(ground: f32, focus: Vec3, dist: f32) -> f32 {
+    ((focus.y - ground - 0.35) / dist.max(0.01)).clamp(-0.9, 0.9).asin()
+}
+
+/// Keeps a camera above the ground, wherever it has been moved.
+pub fn above(ground: f32, pose: &mut Pose) {
+    pose.angle.pitch = pose.angle.pitch.min(lowest(ground, pose.focus, pose.dist));
 }
 
 /// The camera between two lines: on `from` until the way to `to` begins, then over to it.

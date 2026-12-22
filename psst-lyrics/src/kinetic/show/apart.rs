@@ -287,14 +287,15 @@ impl Stager<'_> {
             }
             last = take;
             let (yaw, pitch, roll, lens, zoom) = TAKES[take];
-            st.looks.push(Look {
+            let look = Look {
                 zoom,
                 turn: [yaw * DEG - mean.yaw, pitch * DEG - mean.pitch],
                 roll: roll * DEG - mean.roll,
                 lens,
                 cut: true,
                 ..Look::new(if n == 0 { self.shot.start } else { words[from].0 - 0.05 }, 0.0, a..st.points.len())
-            });
+            };
+            st.looks.push(self.evened(st, look));
         }
         // The whole of it, when there is time to see it.
         let sung = words.last().map_or(first, |w| w.0);
@@ -305,6 +306,33 @@ impl Stager<'_> {
                 ..Look::new(sung + 0.42, if cut { 0.0 } else { 0.32 }, all)
             });
         }
+    }
+
+    /// A look from the side at something long, turned back and through a longer lens until its
+    /// near end no longer towers over the far one.
+    fn evened(&self, st: &Station, mut look: Look) -> Look {
+        const MOST: f32 = 2.1;
+        let mean = st.angle[0].mix(st.angle[1], 0.5);
+        let points = &st.points[look.points.clone()];
+        for _ in 0..8 {
+            let mut angle = mean;
+            angle.yaw += look.turn[0];
+            angle.pitch += look.turn[1];
+            angle.roll += look.roll;
+            angle.spread = (angle.spread * look.lens).clamp(0.16, 0.95);
+            let mut pose = frame(points, angle, self.aspect, st.safe);
+            pose.dist /= look.zoom;
+            let camera = pose.camera();
+            let ahead = camera.axes()[2];
+            let away = points.iter().map(|p| (*p - camera.eye).dot(ahead));
+            let (near, far) = away.fold((f32::MAX, f32::MIN), |(a, b), d| (a.min(d), b.max(d)));
+            if near > 0.0 && far <= near * MOST {
+                break;
+            }
+            look.turn = [(look.turn[0] + mean.yaw) * 0.8 - mean.yaw, (look.turn[1] + mean.pitch) * 0.86 - mean.pitch];
+            look.lens *= 0.9;
+        }
+        look
     }
 
     /// The first moment from `t` on that lies on a bar, or else on a beat, within `most`.
@@ -465,7 +493,7 @@ impl Stager<'_> {
             let much = if loud { 1.0 } else { 0.4 };
             let a = st.points.len();
             st.points.extend(if close { &key } else { &all }.iter().map(|c| *c + shift));
-            st.looks.push(Look {
+            let look = Look {
                 zoom: if close { 1.12 } else { zoom },
                 tight: close,
                 turn: [yaw * much * DEG - if loud { mean.yaw } else { 0.0 }, pitch * much * DEG - if loud { mean.pitch } else { 0.0 }],
@@ -473,7 +501,8 @@ impl Stager<'_> {
                 lens: 1.0 + (lens - 1.0) * much,
                 cut: loud,
                 ..Look::new(at - 0.02, if loud { 0.0 } else { 1.5 }, a..st.points.len())
-            });
+            };
+            st.looks.push(self.evened(st, look));
             t = at + if loud { 1.35 } else { 2.7 };
         }
         first..st.pieces.len()
@@ -645,7 +674,7 @@ impl Stager<'_> {
 
     /// One of the song's photographs, or its cover, in two shades of the ground.
     fn photo(&self, st: &mut Station, at: Vec3, p: &Paint) {
-        let photos = self.film.pictures.len();
+        let photos = self.film.photos();
         let layer = if photos > 0 { 1 + (self.r(570) * photos as f32) as usize % photos } else { 0 };
         let own = if layer == 0 { 1.0 } else { self.film.pictures[layer - 1].aspect.clamp(0.6, 1.8) };
         let high = if self.tall() { 13.0 } else { 9.5 };

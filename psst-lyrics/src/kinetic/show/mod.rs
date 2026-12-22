@@ -6,9 +6,11 @@
 mod apart;
 mod camera;
 mod cast;
+mod gear;
 mod kit;
 mod letters;
 mod motion;
+mod places;
 mod play;
 mod sight;
 mod staging;
@@ -32,7 +34,7 @@ use self::{
     motion::{either, into, out, sat, smooth},
     play::Now,
     staging::{audition, Stager, Staging},
-    station::{between, flown, Carry, Piece, Prop, Station, Travel},
+    station::{above, between, flown, Carry, Piece, Prop, Station, Travel},
     world::{luma, mix, mul, Builder, Rig, Tones},
 };
 use super::{
@@ -395,9 +397,13 @@ impl Show {
             energy: act.energy,
             aspect: self.aspect,
         };
+        // What stands about is given its room first; the place is built round it.
+        let spots = gear::plan(act.world, &mut b, act.seed as u64);
         let rig = world::dress(act.world, &mut b);
+        gear::build(act.world, &mut b, &spots, act.seed as u64);
         let mut list = b.list;
-        sight::clear_view(&mut list, &stations, &self.kit, self.aspect);
+        let wholes: Vec<(Vec3, f32)> = spots.iter().map(|s| (s.mid, s.r)).collect();
+        sight::clear_view(&mut list, &stations, &self.kit, self.aspect, &wholes);
         for (k, st) in away {
             stations.insert(k, st);
         }
@@ -838,14 +844,19 @@ impl Eye<'_> {
 
     fn pose(&self, i: usize, t: f32) -> (Pose, bool) {
         let s = &self.stations[i];
-        let own = s.pose(t, self.aspect);
+        let mut own = s.pose(t, self.aspect);
+        // What a dive goes through has scales and grounds of its own.
+        let ground = if s.levels.is_empty() { s.ground } else { f32::MIN };
+        above(ground, &mut own);
         let Travel::Fly { from, dur, hump, rolls } = s.travel else { return (own, false) };
         let k = flown(t, from, dur);
         if i == 0 || k >= 1.0 {
             return (own, false);
         }
         let (was, _) = self.pose(i - 1, t);
-        (between(&was, &own, k, hump, rolls * self.motion.min(1.0).ceil()), true)
+        let mut way = between(&was, &own, k, hump, rolls * self.motion.min(1.0).ceil());
+        above(ground, &mut way);
+        (way, true)
     }
 
     /// The camera at `pose` as somebody holds it: never quite still, leaning into the beat,
@@ -1217,12 +1228,18 @@ pub(super) mod tests {
         ipc::{LyricLine, LyricsPayload, LyricsStatus},
         kinetic::{
             director::{direct, FilmInput},
+            genre::Genre,
             FONT_FILES,
         },
     };
 
     /// A film of an invented song, with a beat.
     pub fn film() -> Film {
+        film_by("Nobody Yet")
+    }
+
+    /// The same as if `artist` played it.
+    fn film_by(artist: &str) -> Film {
         let lines = [
             "Paper lanterns over the canal tonight",
             "I kept your number in a coat I never wear",
@@ -1258,7 +1275,7 @@ pub(super) mod tests {
         let mut film = direct(&FilmInput {
             track_id: "show",
             title: "Neon Rain",
-            artist: "Nobody Yet",
+            artist,
             album: "Tests",
             duration: 72.0,
             lyrics: &lyrics,
@@ -1266,6 +1283,7 @@ pub(super) mod tests {
             analysis: None,
             hearing: None,
             genres: &[],
+            about: &crate::kinetic::genre::NOBODY,
             pictures: &[],
             look: None,
         });
@@ -1277,9 +1295,9 @@ pub(super) mod tests {
         film
     }
 
-    /// The words of `film` that are out of the picture as they are sung, with every line set the
-    /// same way when `staging` says so.
-    fn out_of_picture(film: &Film, world: World, staging: Option<Staging>, aspect: f32, text: &mut TextEngine) -> Vec<String> {
+    /// The lines of `film` as they stand in `world`, act by act and with their parts, every line
+    /// set the same way when `staging` says so.
+    fn stood(film: &Film, world: World, staging: Option<Staging>, covered: bool, aspect: f32, text: &mut TextEngine) -> Vec<(Vec<Station>, Vec<cast::Part>)> {
         let mut letters = Letters::default();
         let kit = kit::tests::kit();
         let mut out = Vec::new();
@@ -1311,7 +1329,7 @@ pub(super) mod tests {
                         key: part.key,
                         tones,
                         apart: None,
-                        covered: false,
+                        covered,
                         steady: false,
                         calm: false,
                         world,
@@ -1325,6 +1343,15 @@ pub(super) mod tests {
                 stations[k - 1].end = stations[k].start;
             }
             walk::walk(world, &mut stations, parts, aspect, 0.6, &mut Rng::new(7));
+            out.push((stations, parts.to_vec()));
+        }
+        out
+    }
+
+    /// The words of `film` that are out of the picture as they are sung.
+    fn out_of_picture(film: &Film, world: World, staging: Option<Staging>, aspect: f32, text: &mut TextEngine) -> Vec<String> {
+        let mut out = Vec::new();
+        for (stations, parts) in stood(film, world, staging, false, aspect, text) {
             let eye = Eye {
                 stations: &stations,
                 aspect,
@@ -1350,6 +1377,57 @@ pub(super) mod tests {
             }
         }
         out
+    }
+
+    /// The camera never looks at the world from under its ground, however low it goes.
+    #[test]
+    fn the_camera_stays_above_the_ground() {
+        let film = film();
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let mut under = Vec::new();
+        for (aspect, world) in [0.6, 1.78].into_iter().flat_map(|a| World::ALL.map(|w| (a, w))) {
+            for staging in [None, Some(Staging::Poster), Some(Staging::Tower), Some(Staging::Vista)] {
+                for (stations, _) in stood(&film, world, staging, true, aspect, &mut text) {
+                    let eye = Eye {
+                        stations: &stations,
+                        aspect,
+                        motion: 0.0,
+                        seed: 1,
+                    };
+                    let (from, to) = (stations[0].start, stations[stations.len() - 1].end);
+                    for i in 0..((to - from) * 8.0) as usize {
+                        let t = from + i as f32 / 8.0;
+                        let (on, pose, _) = eye.at(t);
+                        let high = pose.camera().eye.y - stations[on].ground;
+                        if high < 0.2 && stations[on].levels.is_empty() {
+                            under.push(format!("{world:?} at {aspect}: {high:.2} above it on a {:?} at {t:.2}", stations[on].staging));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(under.is_empty(), "{} times:\n{}", under.len(), under[..under.len().min(20)].join("\n"));
+    }
+
+    /// The same words by two artists who have nothing in common: other places, other letters,
+    /// another print of the film, other names on the signs.
+    #[test]
+    fn two_artists_look_nothing_alike() {
+        let (indie, bass) = (film_by("TV Girl"), film_by("Chase & Status"));
+        let played = |film: &Film| cast(film).acts.iter().map(|a| a.world).collect::<Vec<_>>();
+        let (a, b) = (played(&indie), played(&bass));
+        assert!(a.iter().all(|w| !b.contains(w)), "{a:?} and {b:?}");
+        assert_ne!(indie.typo.big, bass.typo.big);
+        assert_ne!(indie.typo.small, bass.typo.small);
+        assert_ne!(indie.genre.map(Genre::stock), bass.genre.map(Genre::stock));
+        assert!(indie.gear.iter().all(|t| !bass.gear.contains(t)), "{:?} and {:?}", indie.gear, bass.gear);
+        // Signs say who plays it, the song's name and what is theirs, whole.
+        let said = places::names(&bass);
+        assert_eq!(said[..2], ["CHASE & STATUS", "NEON RAIN"]);
+        assert_eq!(said[2..], bass.refs);
+        assert!(!bass.refs.is_empty() && bass.refs.iter().all(|r| !indie.refs.contains(r)));
+        // Nothing is made up about an artist nobody knows.
+        assert_eq!(places::names(&film()), ["NOBODY YET", "NEON RAIN"]);
     }
 
     /// However a line is meant to be set, and wherever, in the world or on a ground of its own,

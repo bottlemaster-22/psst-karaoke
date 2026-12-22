@@ -213,6 +213,15 @@ pub(super) fn angle(yaw: f32, pitch: f32, roll: f32, spread: f32) -> Angle {
     }
 }
 
+/// How wide a word gets while it is sung: what grows needs that room from the start.
+fn swells(fx: Fx) -> f32 {
+    match fx {
+        Fx::Big => 1.22,
+        Fx::Stretch => 1.24,
+        _ => 1.0,
+    }
+}
+
 /// A word that goes small beside the words that matter.
 pub(super) fn small_word(w: &Word) -> bool {
     !w.emphasis
@@ -343,7 +352,8 @@ impl Stager<'_> {
         let low = self.letters.sizes(self.text, small).cap;
         let key_face = self.style.key_face;
         let key_cap = self.letters.sizes(self.text, key_face).cap;
-        let gap = 0.24;
+        // Wide letters need more between words than narrow ones.
+        let gap = (self.letters.sizes(self.text, big).space / cap).clamp(0.27, 0.55);
         let words = &self.shot.words;
         // Which sung line a word belongs to, so rows break where the singer does.
         let line_of = |i: usize| self.shot.breaks.iter().filter(|&&b| b as usize <= i).count();
@@ -436,7 +446,7 @@ impl Stager<'_> {
             let strong = i == self.key;
             let Some(word) = self.letters.word(self.text, if strong { key_face } else { big }, &w.text) else { continue };
             let size = 1.0 / if strong { key_cap } else { cap };
-            let width = word.width() * size;
+            let width = word.width() * size * swells(w.fx);
             let at = Vec2::new(width * 0.5, word.mid().y * size);
             cells.push(Cell {
                 words: vec![(i, word, size, at)],
@@ -555,7 +565,9 @@ impl Stager<'_> {
             return Block::default();
         }
         let space = sizes.space.max(0.24);
-        let long = |a: usize, b: usize| words[a..b].iter().map(|(_, w)| w.width()).sum::<f32>() + space * (b - a - 1) as f32;
+        let shot = self.shot;
+        let wide = |(i, w): &(usize, Arc<Cut>)| w.width() * swells(shot.words[*i].fx);
+        let long = |a: usize, b: usize| words[a..b].iter().map(&wide).sum::<f32>() + space * (b - a - 1) as f32;
         let n = words.len();
         // For so many rows, the breaks that make the longest one shortest.
         let mut best: Option<(f32, Vec<usize>)> = None;
@@ -601,12 +613,13 @@ impl Stager<'_> {
         };
         for r in 0..rows {
             let (a, b) = (breaks[r], breaks[r + 1]);
-            let wide = long(a, b) * size;
-            block.w = block.w.max(wide);
+            let whole = long(a, b) * size;
+            block.w = block.w.max(whole);
             let base = step * (rows - 1 - r) as f32;
-            let mut x = -wide * 0.5;
-            for (i, word) in &words[a..b] {
-                let w = word.width() * size;
+            let mut x = -whole * 0.5;
+            for own in &words[a..b] {
+                let (i, word) = own;
+                let w = wide(own) * size;
                 block.spots.push(Spot {
                     i: *i,
                     word: word.clone(),
@@ -1282,7 +1295,7 @@ impl Stager<'_> {
         let (w, h) = if self.tall() { (5.2, 6.4) } else { (8.0, 4.6) };
         let side = self.side(2);
         // Now and then its sides carry the song's photographs, dark enough to read on.
-        let photos = self.film.pictures.len();
+        let photos = self.film.photos();
         let papered = photos > 0 && self.r(7) < 0.55;
         for (k, phrase) in phrases.iter().enumerate() {
             let b = self.block(phrase, w * 0.84, w / h * 1.05, 3);
@@ -1668,7 +1681,7 @@ impl Stager<'_> {
     fn portrait(&mut self, order: &[usize]) -> Station {
         let mut st = self.blank();
         let side = self.side(2);
-        let layer = if (self.shot.page.picture as usize) <= self.film.pictures.len() { self.shot.page.picture } else { 0 };
+        let layer = if (self.shot.page.picture as usize) <= self.film.photos() { self.shot.page.picture } else { 0 };
         let aspect = match layer {
             0 => 1.0,
             k => self.film.pictures.get(k as usize - 1).map_or(1.0, |p| p.aspect.clamp(0.4, 2.4)),
@@ -1913,7 +1926,17 @@ impl Stager<'_> {
         let words: Vec<&str> = name.split_whitespace().collect();
         let on = self.shot.start + 0.35;
         let film = self.film;
-        let artist: Vec<&str> = film.artist.split_whitespace().take(6).collect();
+        // As many of the artists as a line holds, and at least the first.
+        let mut artist: Vec<&str> = Vec::new();
+        for name in film.artist.split_inclusive(", ") {
+            if !artist.is_empty() && artist.len() + name.split_whitespace().count() > 7 {
+                break;
+            }
+            artist.extend(name.split_whitespace());
+        }
+        if let Some(last) = artist.last_mut() {
+            *last = last.trim_end_matches(',');
+        }
         let by = self.plaque(&mut st, &artist, Mat4::from_translation(Vec3::new(0.0, 0.15, 1.1)), 5.0, 9.0, on + 0.7, 0.08, false);
         for p in &mut st.pieces {
             p.finish = self.style.minor;
