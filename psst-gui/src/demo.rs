@@ -3,7 +3,8 @@
 //! Built only with the `demo` feature and used only when `PSST_DEMO` is set. Everything here is
 //! invented: the artists, the songs, the lyrics and the cover art, which is drawn from a seed.
 //! `PSST_DEMO_ROUTE` picks the first page, `PSST_DEMO_AT` the song position in seconds, and
-//! `PSST_DEMO_PAUSED` freezes playback there.
+//! `PSST_DEMO_PAUSED` freezes playback there. `PSST_DEMO_SONG` picks the song by its place in the
+//! queue: the first has lyrics with times, the second plain ones, the others none.
 
 use std::{
     collections::HashSet,
@@ -492,8 +493,12 @@ pub fn fill(app: &mut App) {
         .unwrap_or(41.0);
     let paused = std::env::var_os("PSST_DEMO_PAUSED").is_some();
     let queue: Vec<Arc<Track>> = w.tracks.iter().take(8).cloned().collect();
+    let song = std::env::var("PSST_DEMO_SONG")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(0, |n: usize| n.min(queue.len() - 1));
     app.player
-        .demo(queue, 0, Duration::from_secs_f64(at), !paused);
+        .demo(queue, song, Duration::from_secs_f64(at), !paused);
     app.player.added = vec![w.tracks[17].clone(), w.tracks[33].clone()];
 
     let route = std::env::var("PSST_DEMO_ROUTE").unwrap_or_default();
@@ -552,7 +557,6 @@ pub fn fill(app: &mut App) {
     }
 }
 
-/// Lyrics for the first demo song; the others have none.
 /// More songs for the demo's search, a page at a time, running out after a few pages.
 pub fn more_tracks(offset: usize) -> Vector<Arc<Track>> {
     if offset >= 40 {
@@ -565,7 +569,11 @@ pub fn more_tracks(offset: usize) -> Vector<Arc<Track>> {
         .collect()
 }
 
+/// Lyrics for the first demo song, and plain ones for the second; the others have none.
 pub fn lyrics(track_id: &str) -> Option<TrackLyrics> {
+    if track_id == id('t', 1) {
+        return Some(plain_lyrics());
+    }
     if track_id != id('t', 0) {
         return None;
     }
@@ -820,4 +828,28 @@ fn face(seed: u64) -> image::RgbImage {
         let g = grain(x, y, seed);
         [c[0] + g, c[1] + g, c[2] + g]
     })
+}
+
+/// Words that nobody has given times to.
+fn plain_lyrics() -> TrackLyrics {
+    const VERSE: [&str; 9] = [
+        "Tape hiss and a window down",
+        "Salt on the dash, the long way round",
+        "You keep the time on the steering wheel",
+        "I keep the change for the Ferris wheel",
+        "",
+        "Oh, gasoline halo",
+        "Rainbow around every light that I know",
+        "Oh, gasoline halo",
+        "Burning on slow",
+    ];
+    let line = |words: &&str| TrackLines {
+        start_time_ms: "0".into(),
+        words: words.to_string(),
+        end_time_ms: "0".into(),
+    };
+    TrackLyrics {
+        lines: VERSE.iter().chain(&[""]).chain(&VERSE).chain(&[""]).chain(&VERSE[5..]).map(line).collect(),
+        sync_type: "UNSYNCED".into(),
+    }
 }

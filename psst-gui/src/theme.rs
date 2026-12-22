@@ -78,7 +78,7 @@ impl Look {
     /// A look made around one colour.
     pub fn around(accent: Color32) -> Self {
         let [_, c, h] = to_oklch(accent);
-        let second = if c < 0.05 { oklch(0.78, c, h) } else { oklch(0.76, c * 0.85, h + 40.0) };
+        let second = if c < 0.05 { oklch(0.78, c, h) } else { oklch(0.76, c * 0.85, light::neighbour(h)) };
         Self::with(accent, second)
     }
 

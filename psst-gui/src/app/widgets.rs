@@ -598,13 +598,21 @@ pub fn segmented<T: PartialEq + Copy>(
 
 /// A thin horizontal slider. Returns the response; `value` is 0..1.
 pub fn slider(ui: &mut Ui, value: &mut f32, width: f32, accent: Color32) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
+    slider_on(ui, value, width, accent, theme::SURFACE_TOP)
+}
+
+/// [`slider`], with the part past its knob in `quiet`. It follows the pointer from the moment
+/// it is pressed, and can be taken hold of from a little way off, also past its ends.
+pub fn slider_on(ui: &mut Ui, value: &mut f32, width: f32, accent: Color32, quiet: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
+    let reach = rect.expand2(vec2(9.0, 7.0));
+    let mut response = ui.interact(reach, response.id.with("slide"), Sense::drag());
     let hover = ui.ctx().animate_bool(
         response.id.with("h"),
         response.hovered() || response.dragged(),
     );
     if let Some(pos) = response.interact_pointer_pos() {
-        if response.dragged() || response.clicked() {
+        if response.dragged() || response.drag_stopped() {
             let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             if (t - *value).abs() > f32::EPSILON {
                 *value = t;
@@ -615,7 +623,7 @@ pub fn slider(ui: &mut Ui, value: &mut f32, width: f32, accent: Color32) -> Resp
     let h = 3.0 + hover;
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
     ui.painter()
-        .rect_filled(track, CornerRadius::same(2), theme::SURFACE_TOP);
+        .rect_filled(track, CornerRadius::same(2), quiet);
     let filled = Rect::from_min_max(
         track.min,
         pos2(track.left() + track.width() * *value, track.bottom()),
@@ -878,7 +886,8 @@ pub fn toasts(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let screen = ctx.content_rect();
     let mut bottom = screen.bottom() - 18.0;
-    if app.signed_in && app.lyrics.view.is_none() {
+    if app.signed_in {
+        // Clear of the player, in its dock or over the lyrics.
         bottom -= theme::DOCK + theme::DOCK_GAP;
     }
     let mut animating = false;

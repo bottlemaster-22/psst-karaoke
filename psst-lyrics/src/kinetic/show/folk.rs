@@ -241,8 +241,8 @@ impl Folk {
                 if flip {
                     ring = mirrored(ring);
                 }
-                // How far the coarse cuts are off, less than half of it counted: they are dark.
-                let cuts = [(body(&ring, 4), 0.0005), (body(&ring, 2), 0.0012), (body(&ring, 1), 0.0035)];
+                // How far the coarse one is off, less than half of it counted: they are dark.
+                let cuts = [(body(&ring, 2), 0.0012), (body(&ring, 1), 0.0035)];
                 engine.add_cuts(&cuts.iter().map(|(m, strays)| (m, *strays)).collect::<Vec<_>>())
             })
         });

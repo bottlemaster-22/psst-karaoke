@@ -170,6 +170,13 @@ fn fs_shape(in: ShapeOut) -> @location(0) vec4<f32> {
         let d = sd_heart(u) * half.y;
         let line = fill_of(abs(d + 0.9 * in.params.y) - 0.9 * in.params.y);
         col = white * in.color.a * max(line, fill_of(d) * in.params.x);
+    } else if (kind == 12) {
+        // A chevron pointing down, in a -1..1 box.
+        let u = in.local / half.y;
+        let p = vec2<f32>(abs(u.x), u.y - 0.38);
+        let e = vec2<f32>(0.78, -0.76);
+        let d = length(p - e * clamp(dot(p, e) / dot(e, e), 0.0, 1.0)) - 0.12;
+        col = white * in.color.a * fill_of(d * half.y);
     }
     return output(col);
 }

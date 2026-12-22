@@ -117,6 +117,13 @@ pub struct App {
     pub home: pages::HomeState,
     /// The player's seek line.
     wave: player_bar::Wave,
+    /// When the listener last changed the volume, but by muting; and what it was before that.
+    volume_at: Option<Instant>,
+    before_mute: f64,
+    /// When the lyrics were last opened or closed from the player.
+    lyrics_turned: Option<Instant>,
+    /// How many more frames hold that moment up; see [`App::framed`].
+    turning: u8,
     pub select: tracks::Selection,
     pub settings: pages::SettingsUi,
     pub scroll_to_top: bool,
@@ -188,6 +195,10 @@ impl App {
             page: pages::PageState::default(),
             home: pages::HomeState::default(),
             wave: player_bar::Wave::default(),
+            volume_at: None,
+            before_mute: 0.6,
+            lyrics_turned: None,
+            turning: 0,
             select: tracks::Selection::default(),
             settings: pages::SettingsUi::default(),
             perf: None,
@@ -527,12 +538,10 @@ impl App {
     }
 
     pub fn navigate(&mut self, route: Route) {
+        self.close_lyrics();
         if self.route == route {
             self.scroll_to_top = true;
             return;
-        }
-        if self.lyrics.view.is_some() {
-            self.close_lyrics();
         }
         let previous = std::mem::replace(&mut self.route, route);
         self.back.push(previous);
@@ -559,6 +568,9 @@ impl App {
     }
 
     pub fn go_forward(&mut self) {
+        if self.lyrics.view.is_some() {
+            return;
+        }
         if let Some(route) = self.forward.pop() {
             let current = std::mem::replace(&mut self.route, route);
             self.back.push(current);
@@ -582,7 +594,80 @@ impl App {
     }
 
     pub fn close_lyrics(&mut self) {
+        if self.lyrics.view.is_none() {
+            return;
+        }
         self.lyrics.close();
+        // Only the lyrics fill the screen: the rest of Psst has no way out of it.
+        if self.fullscreen() {
+            self.fill_screen(false);
+        }
+    }
+
+    fn fullscreen(&self) -> bool {
+        self.ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+    }
+
+    fn fill_screen(&self, on: bool) {
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+    }
+
+    /// Opens the lyrics, or closes them: the same button, cover and keys do both.
+    pub fn toggle_lyrics(&mut self) {
+        if self.lyrics_just_turned() {
+            return;
+        }
+        self.lyrics_turned = Some(Instant::now());
+        self.turning = 2;
+        if self.lyrics.view.is_some() {
+            self.close_lyrics();
+        } else {
+            self.open_lyrics();
+        }
+    }
+
+    /// The lyrics were opened or closed a moment ago: a click now is the second half of a
+    /// double click, and means nothing more.
+    fn lyrics_just_turned(&self) -> bool {
+        self.lyrics_turned
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(350))
+    }
+
+    /// A frame was drawn and took this long. The first ones after the lyrics open have much to
+    /// get ready, and a click made meanwhile only arrives after them: their time does not count.
+    pub fn framed(&mut self, took: Duration) {
+        if let (Some(at), 1..) = (&mut self.lyrics_turned, self.turning) {
+            *at += took;
+            self.turning -= 1;
+        }
+    }
+
+    pub fn set_volume(&mut self, volume: f64) {
+        self.player.set_volume(volume);
+        self.volume_at = Some(Instant::now());
+        self.save_soon();
+    }
+
+    /// Turns the volume by what the wheel moved, in points: a notch is a twentieth of it all.
+    pub fn scroll_volume(&mut self, points: f32) {
+        if points != 0.0 {
+            let notch = self.ctx.options(|o| o.input_options.line_scroll_speed);
+            self.set_volume(self.player.volume + 0.05 * (points / notch.max(1.0)) as f64);
+        }
+    }
+
+    pub fn toggle_mute(&mut self) {
+        let volume = self.player.volume;
+        if volume > 0.001 {
+            self.before_mute = volume;
+            self.player.set_volume(0.0);
+        } else {
+            self.player.set_volume(self.before_mute);
+        }
+        // The speaker says it, and no number over it.
+        self.volume_at = None;
+        self.save_soon();
     }
 
     /// Takes up the colours and the animation setting, after either was changed in Settings.
@@ -706,105 +791,86 @@ impl App {
     }
 
     fn keyboard(&mut self, ui: &mut Ui) {
-        use egui::{Key, Modifiers};
+        use egui::{Event, PointerButton};
         let typing = ui.ctx().egui_wants_keyboard_input();
-        let (
-            space,
-            left,
-            right,
-            esc,
-            back,
-            forward,
-            find,
-            lyrics_key,
-            up,
-            down,
-            bracket_l,
-            bracket_r,
-            reload,
-        ) = ui.input(|i| {
-            (
-                i.key_pressed(Key::Space),
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::ArrowRight),
-                i.key_pressed(Key::Escape),
-                i.pointer.button_pressed(egui::PointerButton::Extra1)
-                    || (i.modifiers.alt && i.key_pressed(Key::ArrowLeft)),
-                i.pointer.button_pressed(egui::PointerButton::Extra2)
-                    || (i.modifiers.alt && i.key_pressed(Key::ArrowRight)),
-                i.modifiers.command && i.key_pressed(Key::F)
-                    || i.modifiers.command && i.key_pressed(Key::K),
-                i.modifiers.command && i.key_pressed(Key::L),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::OpenBracket),
-                i.key_pressed(Key::CloseBracket),
-                i.key_pressed(Key::F5) || (i.modifiers.command && i.key_pressed(Key::R)),
-            )
+        // Every press comes with what was held down with it: a quick tap of two keys is all
+        // over by the time it is looked at.
+        let (keys, back, forward) = ui.input(|i| {
+            let keys: Vec<_> = i
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Key { key, pressed: true, repeat, modifiers, .. } => {
+                        Some((*key, *modifiers, *repeat))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let side = |button| i.pointer.button_pressed(button);
+            (keys, side(PointerButton::Extra1), side(PointerButton::Extra2))
         });
-        let mods: Modifiers = ui.input(|i| i.modifiers);
         if back {
             self.go_back();
         }
         if forward {
             self.go_forward();
         }
-        if find {
-            if self.lyrics.view.is_some() {
+        for (key, mods, held) in keys {
+            self.key(key, mods, held, typing);
+        }
+    }
+
+    /// One press of a key, `held` when it only repeats, and `typing` when it goes into a field.
+    fn key(&mut self, key: egui::Key, mods: egui::Modifiers, held: bool, typing: bool) {
+        use egui::Key;
+        let ctrl = mods.command;
+        let lyrics = self.lyrics.view.is_some();
+        match key {
+            Key::F | Key::K if ctrl => {
                 self.close_lyrics();
+                self.focus_search = true;
             }
-            self.focus_search = true;
-        }
-        if lyrics_key {
-            if self.lyrics.view.is_some() {
-                self.close_lyrics();
-            } else {
-                self.open_lyrics();
+            Key::L if ctrl => {
+                if !held {
+                    self.toggle_lyrics();
+                }
             }
-        }
-        if reload && self.lyrics.view.is_none() {
-            let route = self.route.clone();
-            self.lib.refresh(&route, &self.jobs);
-            self.toast("Refreshing");
-        }
-        if typing {
-            return;
-        }
-        if space {
-            self.player.toggle(&self.config);
-        }
-        if esc && self.lyrics.view.is_some() {
-            self.close_lyrics();
-        }
-        if mods.alt {
-            return;
-        }
-        let step = Duration::from_secs(self.config.seek_step_secs as u64);
-        if left {
-            if mods.shift {
-                self.player.previous();
-            } else {
-                self.player.seek_by(-(step.as_secs_f64()));
+            Key::F5 | Key::R if ctrl || key == Key::F5 => {
+                if !held && !lyrics {
+                    let route = self.route.clone();
+                    self.lib.refresh(&route, &self.jobs);
+                    self.toast("Refreshing");
+                }
             }
-        }
-        if right {
-            if mods.shift {
-                self.player.next();
-            } else {
-                self.player.seek_by(step.as_secs_f64());
+            Key::ArrowLeft if mods.alt => self.go_back(),
+            Key::ArrowRight if mods.alt => self.go_forward(),
+            _ if typing || mods.alt => {}
+            Key::Space if !held => self.player.toggle(&self.config),
+            // Out of the full screen first, as everywhere else.
+            Key::Escape if lyrics && self.fullscreen() => self.fill_screen(false),
+            Key::Escape if lyrics => self.close_lyrics(),
+            Key::F | Key::F11 if lyrics && !held && !mods.any() => {
+                self.fill_screen(!self.fullscreen());
             }
-        }
-        if self.lyrics.view.is_some() {
-            if up {
-                self.lyrics.jump_line(-1, &mut self.player);
+            Key::M if !held && !mods.any() => {
+                self.toggle_mute();
+                self.lyrics.wake();
             }
-            if down {
-                self.lyrics.jump_line(1, &mut self.player);
+            // The volume and the next song, as in Spotify.
+            Key::ArrowUp | Key::ArrowDown if ctrl => {
+                let step = if key == Key::ArrowUp { 0.05 } else { -0.05 };
+                self.set_volume(((self.player.volume + step) * 100.0).round() / 100.0);
+                self.lyrics.wake();
             }
-            if bracket_l || bracket_r {
-                let delta = if bracket_l { -100 } else { 100 };
-                self.nudge_lyrics(delta);
-            }
+            Key::ArrowLeft if ctrl || mods.shift => self.player.previous(),
+            Key::ArrowRight if ctrl || mods.shift => self.player.next(),
+            Key::ArrowLeft => self.player.seek_by(-(self.config.seek_step_secs as f64)),
+            Key::ArrowRight => self.player.seek_by(self.config.seek_step_secs as f64),
+            Key::ArrowUp if lyrics => self.lyrics.jump_line(-1, &mut self.player),
+            Key::ArrowDown if lyrics => self.lyrics.jump_line(1, &mut self.player),
+            Key::OpenBracket if lyrics => self.nudge_lyrics(-100),
+            Key::CloseBracket if lyrics => self.nudge_lyrics(100),
+            _ => {}
         }
     }
 

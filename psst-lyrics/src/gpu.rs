@@ -81,6 +81,8 @@ pub mod shape {
     pub const CIRCLE: f32 = 9.0;
     pub const HALO: f32 = 10.0;
     pub const HEART: f32 = 11.0;
+    /// A chevron, pointing down.
+    pub const DOWN: f32 = 12.0;
 }
 
 /// What one frame draws.

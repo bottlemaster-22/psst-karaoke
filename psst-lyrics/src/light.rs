@@ -159,9 +159,20 @@ pub fn telling(pixels: &[[u8; 3]]) -> Option<[[f32; 3]; 2]> {
     let a = pick(first);
     let second = match second {
         Some(bin) => vivid(pick(bin)),
-        None => [0.77, (a.1 * 0.9).clamp(0.07, 0.16), a.2 + 34.0],
+        None => [0.77, (a.1 * 0.9).clamp(0.07, 0.16), neighbour(a.2)],
     };
     Some([vivid(a), second])
+}
+
+/// The hue that keeps a hue on its own company: the next one round. Next to yellow that is a
+/// green, which sours it; yellow gets the orange on its other side.
+pub fn neighbour(h: f32) -> f32 {
+    let h = h.rem_euclid(360.0);
+    if (76.0..114.0).contains(&h) {
+        h - 36.0
+    } else {
+        h + 34.0
+    }
 }
 
 /// Lightness, chroma and hue in degrees: distances here are what the eye sees.
@@ -293,6 +304,17 @@ mod tests {
         assert!(l >= 0.68, "and reads on the dark: {l}");
         let [_, _, h] = to_lch(light.second);
         assert!((40.0..80.0).contains(&h), "the orange follows: {h}");
+    }
+
+    #[test]
+    fn a_yellow_picture_stays_warm() {
+        let [first, second] = telling(&[[255, 222, 0]; 64]).unwrap();
+        assert!((80.0..115.0).contains(&first[2]), "{first:?}");
+        assert!((40.0..75.0).contains(&second[2]), "{second:?}");
+        // Everything else goes round the same way.
+        for h in [0.0, 30.0, 60.0, 130.0, 200.0, 264.0, 330.0] {
+            assert_eq!(neighbour(h), h + 34.0);
+        }
     }
 
     #[test]

@@ -5,12 +5,13 @@ use std::{sync::Arc, time::Duration, time::Instant};
 
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, LayerId, Mesh, Order, Pos2, Rect,
-    Sense, Shape, Stroke, StrokeKind, Ui,
+    Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder,
 };
 use psst_lyrics::CONTOUR;
 
 use super::{widgets, App, Route};
 use crate::{
+    data::Track,
     engine::Repeat,
     icons::{self, Icon},
     theme,
@@ -74,14 +75,118 @@ impl Wave {
     }
 }
 
-/// The dock, over whatever the page has scrolled under it.
-pub fn dock(app: &mut App, ui: &mut Ui) {
-    let screen = ui.ctx().content_rect();
+/// How high the player stands over the foot of the lyrics, and how high the row of buttons at
+/// its right end does.
+pub const WHOLE: f32 = theme::DOCK + theme::DOCK_GAP;
+pub const ROW: f32 = 64.0;
+
+/// What the player is drawn on.
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    /// Its own dock, over a page.
+    Dock,
+    /// The lyrics; `true` while its buttons can be seen.
+    Lyrics(bool),
+}
+
+impl On {
+    fn lyrics(self) -> bool {
+        self != On::Dock
+    }
+
+    /// The part of a line that is still to come.
+    fn quiet(self) -> Color32 {
+        match self {
+            On::Dock => theme::mix(theme::SURFACE_TOP, theme::BORDER, 0.5),
+            On::Lyrics(_) => Color32::from_white_alpha(66),
+        }
+    }
+
+    /// Icons, which need more over a picture than on a plain ground.
+    fn ink(self) -> Option<Color32> {
+        self.lyrics().then_some(theme::TEXT)
+    }
+
+    /// Says what a button does, unless the button cannot be seen.
+    fn tip(self, response: Response, text: &str) -> Response {
+        if self == On::Lyrics(false) {
+            return response;
+        }
+        response.on_hover_text(text)
+    }
+}
+
+/// Where the dock stands.
+fn place(screen: Rect) -> Rect {
     let gap = theme::DOCK_GAP;
-    let rect = Rect::from_min_max(
+    Rect::from_min_max(
         pos2(screen.left() + gap, screen.bottom() - gap - theme::DOCK),
         pos2(screen.right() - gap, screen.bottom() - gap),
-    );
+    )
+}
+
+/// The spots of the player's parts: the same in the dock and over the lyrics.
+struct Spots {
+    cover: Rect,
+    line: Rect,
+    song: Rect,
+    /// The middle of the play button.
+    play: Pos2,
+    slider: Rect,
+    mute: Rect,
+    queue: Rect,
+    lyrics: Rect,
+    /// What is streaming goes between these.
+    rest: std::ops::Range<f32>,
+}
+
+impl Spots {
+    fn of(ui: &Ui, dock: Rect) -> Self {
+        // The cover, the height of the dock.
+        let inset = 12.0;
+        let side = dock.height() - inset * 2.0;
+        let cover = Rect::from_min_size(dock.min + vec2(inset, inset), vec2(side, side));
+        let (left, right) = (cover.right() + 16.0, dock.right() - 18.0);
+        let row = Rect::from_min_max(
+            pos2(left, dock.top() + 46.0),
+            pos2(right, dock.bottom() - 10.0),
+        );
+        let play = pos2(dock.center().x, row.center().y);
+        let (from, to) = (play.x - 124.0, play.x + 124.0);
+
+        // From the right: how loud it is, the queue, the lyrics.
+        let cy = play.y;
+        let wide = if right - to > 330.0 { 96.0 } else { 68.0 };
+        let slider = Rect::from_min_max(pos2(right - wide, cy - 9.0), pos2(right, cy + 9.0));
+        let button = |x: f32| Rect::from_center_size(pos2(x - 17.0, cy), vec2(34.0, 34.0));
+        let mute = button(slider.left() - 4.0);
+        let queue = button(mute.left() - 2.0);
+        let end = queue.left() - 8.0;
+        let said = widgets::measure(ui, LYRICS, theme::semibold(13.0)).x + 50.0;
+        let pill = if end - said > to { said } else { 40.0 };
+        let lyrics = Rect::from_min_max(pos2(end - pill, cy - 18.0), pos2(end, cy + 18.0));
+        Self {
+            cover,
+            line: Rect::from_min_max(
+                pos2(left, dock.top() + 11.0),
+                pos2(right, dock.top() + 41.0),
+            ),
+            song: Rect::from_min_max(row.min, pos2(from, row.bottom())),
+            play,
+            slider,
+            mute,
+            queue,
+            lyrics,
+            rest: to..lyrics.left() - 12.0,
+        }
+    }
+}
+
+const LYRICS: &str = "Lyrics";
+
+/// The dock, over whatever the page has scrolled under it.
+pub fn dock(app: &mut App, ui: &mut Ui) {
+    let rect = place(ui.ctx().content_rect());
     // Its own layer, so that clicks and the wheel stop here instead of reaching the page.
     egui::Area::new(Id::unique("dock"))
         .order(Order::Middle)
@@ -98,75 +203,116 @@ pub fn dock(app: &mut App, ui: &mut Ui) {
 }
 
 fn contents(app: &mut App, ui: &mut Ui, rect: Rect) {
-    let radius = CornerRadius::same(18);
-    let painter = ui.painter();
-    painter.add(widgets::halo(rect, 18.0, 34, 10, Color32::from_black_alpha(120)));
-    painter.rect(
-        rect,
-        radius,
-        app.look.panel,
-        Stroke::new(1.0, theme::SURFACE_HI),
-        StrokeKind::Inside,
-    );
-
+    panel(app, ui, rect);
     let Some(track) = app.player.now_track() else {
         idle(app, ui, rect);
         return;
     };
+    let spots = Spots::of(ui, rect);
+    cover(app, ui, spots.cover, &track, On::Dock);
+    seek_line(app, ui, spots.line, On::Dock.quiet());
+    buttons(app, ui, &spots, On::Dock);
+    streaming(app, ui, &spots);
+    transport(app, ui, spots.play, On::Dock);
+    song(app, ui, spots.song, &track, On::Dock);
+}
 
-    // The cover, the height of the dock.
-    let inset = 12.0;
-    let side = rect.height() - inset * 2.0;
-    let cover = Rect::from_min_size(rect.min + vec2(inset, inset), vec2(side, side));
+fn panel(app: &App, ui: &Ui, rect: Rect) {
+    let painter = ui.painter();
+    painter.add(widgets::halo(rect, 18.0, 34, 10, Color32::from_black_alpha(120)));
+    painter.rect(
+        rect,
+        CornerRadius::same(18),
+        app.look.panel,
+        Stroke::new(1.0, theme::SURFACE_HI),
+        StrokeKind::Inside,
+    );
+}
+
+/// How much shows of the player over the lyrics, 0..1.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    /// The song, its line and its cover; `None` where the lyrics show them themselves.
+    pub song: Option<f32>,
+    pub buttons: f32,
+    /// The dock it stood in, going.
+    pub panel: f32,
+}
+
+/// The player over the lyrics, with every part at the very spot it has in the dock: what was
+/// clicked to open them is still there to close them, and so is the volume. The buttons work
+/// also while they are faded out. True while the pointer is on it.
+pub fn over_lyrics(app: &mut App, ui: &mut Ui, shown: Shown) -> bool {
+    let screen = ui.ctx().content_rect();
+    let dock = place(screen);
+    let spots = Spots::of(ui, dock);
+    // A click that just misses a button is not one on the lyrics.
+    let ground = match shown.song {
+        Some(_) => Rect::from_min_max(pos2(screen.left(), dock.top()), screen.max),
+        None => Rect::from_min_max(
+            pos2(spots.lyrics.left() - 12.0, screen.bottom() - ROW),
+            screen.max,
+        ),
+    };
+    ui.interact(ground, Id::unique("lyrics-foot"), Sense::click());
+    let mut part = |opacity: f32| {
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(screen));
+        ui.set_opacity(opacity);
+        ui
+    };
+    if shown.panel > 0.0 {
+        panel(app, &part(shown.panel), dock);
+    }
+    let on = On::Lyrics(shown.buttons > 0.5);
+    let track = app.player.now_track();
+    if let (Some(seen), Some(track)) = (shown.song, &track) {
+        let mut ui = part(seen);
+        cover(app, &mut ui, spots.cover, track, on);
+        // Nobody means to go elsewhere in the song by clicking where its line was.
+        if seen > 0.01 {
+            if let Some(at) = seek_line(app, &mut ui, spots.line, on.quiet()) {
+                app.lyrics.seeked(at.as_secs_f64());
+            }
+        }
+        song(app, &mut ui, spots.song, track, on);
+        transport(app, &mut part(shown.buttons), spots.play, on);
+    }
+    buttons(app, &mut part(shown.buttons), &spots, on);
+    ui.rect_contains_pointer(ground)
+}
+
+/// The cover opens the lyrics, and closes them again.
+fn cover(app: &mut App, ui: &mut Ui, rect: Rect, track: &Arc<Track>, on: On) {
     let url = track
         .album
         .as_ref()
         .and_then(|a| a.image(128.0, 128.0))
         .map(|i| i.url.to_string());
     let response = ui
-        .interact(cover, Id::unique("bar-cover"), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Lyrics");
-    let hover = ui
-        .ctx()
-        .animate_bool(response.id.with("h"), response.hovered());
-    widgets::paint_cover(app, ui, cover, url.as_deref(), 10.0);
+        .interact(rect, Id::unique("bar-cover"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hover = ui.ctx().animate_bool(
+        response.id.with("h"),
+        response.hovered() && on != On::Lyrics(false),
+    );
+    widgets::paint_cover(app, ui, rect, url.as_deref(), 10.0);
     if hover > 0.0 {
         ui.painter().rect_filled(
-            cover,
+            rect,
             CornerRadius::same(10),
             Color32::from_black_alpha((130.0 * hover) as u8),
         );
         icons::paint(
             ui.painter(),
-            Rect::from_center_size(cover.center(), vec2(28.0, 28.0)),
-            Icon::Lyrics,
+            Rect::from_center_size(rect.center(), vec2(28.0, 28.0)),
+            if on.lyrics() { Icon::ChevronDown } else { Icon::Lyrics },
             theme::TEXT.gamma_multiply(hover),
         );
     }
-    if response.clicked() {
-        app.open_lyrics();
+    let tip = if on.lyrics() { "Close lyrics" } else { LYRICS };
+    if on.tip(response, tip).clicked() {
+        app.toggle_lyrics();
     }
-
-    let left = cover.right() + 16.0;
-    let right = rect.right() - 18.0;
-    seek_line(
-        app,
-        ui,
-        Rect::from_min_max(pos2(left, rect.top() + 11.0), pos2(right, rect.top() + 41.0)),
-        theme::mix(theme::SURFACE_TOP, theme::BORDER, 0.5),
-    );
-
-    let row = Rect::from_min_max(pos2(left, rect.top() + 46.0), pos2(right, rect.bottom() - 10.0));
-    let centre = pos2(rect.center().x, row.center().y);
-    extras(app, ui, row, centre.x + 124.0);
-    transport(app, ui, centre);
-    song(
-        app,
-        ui,
-        Rect::from_min_max(row.min, pos2(centre.x - 124.0, row.bottom())),
-        &track,
-    );
 }
 
 /// Nothing playing: the mark, and where to start.
@@ -203,7 +349,7 @@ fn idle(app: &mut App, ui: &mut Ui, rect: Rect) {
 }
 
 /// The song's name, its artists, and the heart.
-fn song(app: &mut App, ui: &mut Ui, rect: Rect, track: &Arc<crate::data::Track>) {
+fn song(app: &mut App, ui: &mut Ui, rect: Rect, track: &Arc<Track>, on: On) {
     let heart_w = 36.0;
     let width = (rect.width() - heart_w - 8.0).max(40.0);
     let title_rect = widgets::text_clipped(
@@ -266,12 +412,13 @@ fn song(app: &mut App, ui: &mut Ui, rect: Rect, track: &Arc<crate::data::Track>)
     );
     let response = ui.interact(heart, Id::unique("bar-heart"), Sense::click());
     widgets::paint_heart(ui, heart, &response, liked, app.accent);
-    if response
-        .on_hover_text(if liked {
-            "Remove from Liked Songs"
-        } else {
-            "Save to Liked Songs"
-        })
+    let tip = if liked {
+        "Remove from Liked Songs"
+    } else {
+        "Save to Liked Songs"
+    };
+    if on
+        .tip(response, tip)
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
     {
@@ -286,7 +433,7 @@ fn underline(ui: &Ui, rect: Rect, color: Color32) {
     );
 }
 
-fn transport(app: &mut App, ui: &mut Ui, centre: Pos2) {
+fn transport(app: &mut App, ui: &mut Ui, centre: Pos2, on: On) {
     let size = 44.0;
     let play = Rect::from_center_size(centre, vec2(size, size));
     let response = ui.interact(play, Id::unique("bar-play"), Sense::click());
@@ -312,6 +459,9 @@ fn transport(app: &mut App, ui: &mut Ui, centre: Pos2) {
     }
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         app.player.toggle(&app.config);
+        if on.lyrics() {
+            app.lyrics.toggled();
+        }
     }
 
     let buttons: [(f32, Icon, &str, Option<Color32>); 4] = [
@@ -340,13 +490,13 @@ fn transport(app: &mut App, ui: &mut Ui, centre: Pos2) {
     ];
     for (dx, icon, tip, tint) in buttons {
         let r = Rect::from_center_size(centre + vec2(dx, 0.0), vec2(36.0, 36.0));
-        let response = ui.interact(r, Id::unique(("bar", tip)), Sense::click());
-        widgets::paint_icon_button(ui, r, &response, icon, tint, true);
+        let response = ui.interact(r, Id::unique(("bar", dx as i32)), Sense::click());
+        widgets::paint_icon_button(ui, r, &response, icon, tint.or(on.ink()), true);
         if tint.is_some() {
             ui.painter()
                 .circle_filled(pos2(r.center().x, r.bottom() - 1.0), 1.8, app.accent);
         }
-        if response.on_hover_text(tip).clicked() {
+        if on.tip(response, tip).clicked() {
             match icon {
                 Icon::Previous => app.player.previous(),
                 Icon::Next => app.player.next(),
@@ -359,7 +509,7 @@ fn transport(app: &mut App, ui: &mut Ui, centre: Pos2) {
 
 /// The song from end to end, the played part in its colour and the rest in `quiet`, with the
 /// times either side. Gives the place in the song when the listener went there.
-pub fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect, quiet: Color32) -> Option<Duration> {
+fn seek_line(app: &mut App, ui: &mut Ui, rect: Rect, quiet: Color32) -> Option<Duration> {
     let duration = app.player.duration();
     let position = app.player.position();
     let secs = duration.as_secs_f32();
@@ -563,141 +713,153 @@ fn spinner(ui: &Ui, centre: Pos2, radius: f32, color: Color32) {
         .add(Shape::line(points, Stroke::new(2.5, color)));
 }
 
-/// Lyrics, queue, volume and what is streaming, from the right, not past `limit`.
-fn extras(app: &mut App, ui: &mut Ui, rect: Rect, limit: f32) {
-    let cy = rect.center().y;
-    let mut x = rect.right();
-
-    // Volume.
-    let slider_w = if rect.right() - limit > 330.0 { 96.0 } else { 68.0 };
-    let slider = Rect::from_min_max(pos2(x - slider_w, cy - 9.0), pos2(x, cy + 9.0));
-    let mut volume = app.player.volume as f32;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slider));
-    if widgets::slider(&mut child, &mut volume, slider_w, app.accent).changed() {
-        app.player.set_volume(volume as f64);
-        app.save_soon();
-    }
-    let around = slider.expand2(vec2(40.0, 12.0));
-    if child.rect_contains_pointer(around) {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            app.player
-                .set_volume((app.player.volume + scroll as f64 / 600.0).clamp(0.0, 1.0));
-            app.save_soon();
-        }
-    }
-    x = slider.left() - 4.0;
-    let icon = if app.player.volume <= 0.001 {
-        Icon::Muted
-    } else if app.player.volume < 0.5 {
-        Icon::VolumeLow
-    } else {
-        Icon::Volume
-    };
-    let mute = Rect::from_center_size(pos2(x - 17.0, cy), vec2(34.0, 34.0));
-    let response = ui.interact(mute, Id::unique("bar-mute"), Sense::click());
-    widgets::paint_icon_button(ui, mute, &response, icon, None, true);
-    let restore_id = Id::unique("volume-before-mute");
-    if response.on_hover_text("Mute").clicked() {
-        if app.player.volume > 0.001 {
-            ui.data_mut(|d| d.insert_temp(restore_id, app.player.volume));
-            app.player.set_volume(0.0);
-        } else {
-            let back: f64 = ui.data(|d| d.get_temp(restore_id)).unwrap_or(0.6);
-            app.player.set_volume(back);
-        }
-    }
-    x = mute.left() - 2.0;
+/// The lyrics, the queue and the volume, at the right.
+fn buttons(app: &mut App, ui: &mut Ui, spots: &Spots, on: On) {
+    volume(app, ui, spots, on);
 
     // Queue.
-    let queue = Rect::from_center_size(pos2(x - 17.0, cy), vec2(34.0, 34.0));
-    let on_queue = matches!(app.route, Route::Queue);
-    let response = ui.interact(queue, Id::unique("bar-queue"), Sense::click());
-    widgets::paint_icon_button(
-        ui,
-        queue,
-        &response,
-        Icon::Queue,
-        on_queue.then_some(app.accent),
-        true,
-    );
-    if response.on_hover_text("Queue").clicked() {
+    let on_queue = matches!(app.route, Route::Queue) && !on.lyrics();
+    let response = ui.interact(spots.queue, Id::unique("bar-queue"), Sense::click());
+    let tint = if on_queue { Some(app.accent) } else { on.ink() };
+    widgets::paint_icon_button(ui, spots.queue, &response, Icon::Queue, tint, true);
+    if on.tip(response, "Queue").clicked() {
         if on_queue {
             app.go_back();
         } else {
             app.navigate(Route::Queue);
         }
     }
-    x = queue.left() - 8.0;
 
-    // Lyrics: what this player is for, so it says so.
-    let label = "Lyrics";
-    let font = theme::semibold(13.0);
-    let text_w = widgets::measure(ui, label, font.clone()).x;
-    let pill_w = if x - (text_w + 50.0) > limit { text_w + 50.0 } else { 40.0 };
-    let pill = Rect::from_min_max(pos2(x - pill_w, cy - 18.0), pos2(x, cy + 18.0));
-    let response = ui.interact(pill, Id::unique("bar-lyrics"), Sense::click());
+    // Lyrics: what this player is for, so it says so. The same button goes in and out of them,
+    // and is white while they are open.
+    let pill = spots.lyrics;
+    let cy = pill.center().y;
+    let response = ui
+        .interact(pill, Id::unique("bar-lyrics"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
+    let open = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("open"), on.lyrics(), 0.22);
+    let fill = theme::mix(app.accent, theme::TEXT, open);
+    let ink = theme::mix(theme::on(app.accent), theme::on(theme::TEXT), open);
     if hover > 0.0 {
-        let glow = app.accent.gamma_multiply(0.45 * hover);
+        let glow = fill.gamma_multiply(0.45 * hover);
         ui.painter().add(widgets::halo(pill, 18.0, 20, 2, glow));
     }
+    let press = if response.is_pointer_button_down_on() { 0.10 } else { 0.0 };
     ui.painter().rect_filled(
         pill,
         CornerRadius::same(18),
-        theme::mix(app.accent, Color32::WHITE, 0.12 * hover),
+        theme::mix(theme::mix(fill, Color32::WHITE, 0.12 * hover), Color32::BLACK, press),
     );
-    let ink = theme::on(app.accent);
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(pill.left() + 20.0, cy), vec2(18.0, 18.0)),
-        Icon::Lyrics,
-        ink,
-    );
-    if pill_w > 41.0 {
-        ui.painter()
-            .text(pos2(pill.left() + 35.0, cy), Align2::LEFT_CENTER, label, font, ink);
-    }
-    if response
-        .on_hover_text("Lyrics  (Ctrl L)")
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
-    {
-        app.open_lyrics();
-    }
-    x = pill.left() - 12.0;
-
-    // What is streaming, when there is room to say.
-    if let Some(label) = quality_label(app) {
-        let font = theme::semibold(9.5);
-        let size = widgets::measure(ui, &label, font.clone());
-        let badge = Rect::from_min_max(pos2(x - size.x - 14.0, cy - 9.0), pos2(x, cy + 9.0));
-        if badge.left() > limit {
-            let lossless = label.contains("LOSSLESS") || label.starts_with("FLAC");
-            let color = if lossless {
-                app.accent
-            } else {
-                theme::TEXT_FAINT
-            };
-            ui.painter().rect_stroke(
-                badge,
-                CornerRadius::same(5),
-                Stroke::new(1.0, color.gamma_multiply(0.7)),
-                StrokeKind::Inside,
-            );
-            ui.painter()
-                .text(badge.center(), Align2::CENTER_CENTER, &label, font, color);
-            ui.interact(badge, Id::unique("bar-quality"), Sense::hover())
-                .on_hover_text(match app.player.kind {
-                    Some(super::playback::EngineKind::Soloist) => {
-                        "Streaming through Spotify Soloist"
-                    }
-                    _ => "Streaming through Psst's built-in player",
-                });
+    let mark = Rect::from_center_size(pos2(pill.left() + 20.0, cy), vec2(18.0, 18.0));
+    for (icon, seen) in [(Icon::Lyrics, 1.0 - open), (Icon::ChevronDown, open)] {
+        if seen > 0.01 {
+            icons::paint(ui.painter(), mark, icon, ink.gamma_multiply(seen));
         }
     }
+    if pill.width() > 41.0 {
+        ui.painter().text(
+            pos2(pill.left() + 35.0, cy),
+            Align2::LEFT_CENTER,
+            LYRICS,
+            theme::semibold(13.0),
+            ink,
+        );
+    }
+    let tip = if on.lyrics() { "Close lyrics  (Ctrl L)" } else { "Lyrics  (Ctrl L)" };
+    if on.tip(response, tip).clicked() {
+        app.toggle_lyrics();
+    }
+}
+
+/// How long the speaker gives way to the number after the volume changed, and how long the
+/// number takes to go again.
+const LOUD_FOR: (f32, f32) = (0.9, 0.2);
+
+fn volume(app: &mut App, ui: &mut Ui, spots: &Spots, on: On) {
+    let mut volume = app.player.volume as f32;
+    let mut child = ui.new_child(UiBuilder::new().max_rect(spots.slider));
+    let quiet = if on.lyrics() { on.quiet() } else { theme::SURFACE_TOP };
+    if widgets::slider_on(&mut child, &mut volume, spots.slider.width(), app.accent, quiet).changed() {
+        app.set_volume(volume as f64);
+    }
+    // The wheel does it too: around here in the dock, and over the lyrics where they say.
+    if !on.lyrics() && child.rect_contains_pointer(spots.slider.expand2(vec2(40.0, 12.0))) {
+        app.scroll_volume(ui.input(|i| i.smooth_scroll_delta.y));
+    }
+
+    let response = ui
+        .interact(spots.mute, Id::unique("bar-mute"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    // While it changes, the number stands where the speaker is.
+    let (hold, fade) = LOUD_FOR;
+    let number = app.volume_at.map_or(0.0, |at| {
+        let age = at.elapsed().as_secs_f32();
+        if age < hold {
+            ui.ctx().request_repaint_after(Duration::from_secs_f32(hold - age));
+        } else if age < hold + fade {
+            ui.ctx().request_repaint();
+        }
+        1.0 - ((age - hold) / fade).clamp(0.0, 1.0)
+    });
+    let icon = match app.player.volume {
+        v if v <= 0.001 => Icon::Muted,
+        v if v < 0.5 => Icon::VolumeLow,
+        _ => Icon::Volume,
+    };
+    let mut speaker = ui.new_child(UiBuilder::new().max_rect(spots.mute));
+    speaker.multiply_opacity(1.0 - number);
+    widgets::paint_icon_button(&speaker, spots.mute, &response, icon, on.ink(), true);
+    if number > 0.0 {
+        ui.painter().text(
+            spots.mute.center(),
+            Align2::CENTER_CENTER,
+            format!("{:.0}", app.player.volume * 100.0),
+            theme::semibold(13.0),
+            theme::TEXT.gamma_multiply(number),
+        );
+    }
+    let tip = if icon == Icon::Muted { "Unmute  (M)" } else { "Mute  (M)" };
+    if on.tip(response, tip).clicked() {
+        app.toggle_mute();
+    }
+}
+
+/// What is streaming, when there is room to say.
+fn streaming(app: &App, ui: &Ui, spots: &Spots) {
+    let Some(label) = quality_label(app) else {
+        return;
+    };
+    let font = theme::semibold(9.5);
+    let size = widgets::measure(ui, &label, font.clone());
+    let (x, cy) = (spots.rest.end, spots.play.y);
+    let badge = Rect::from_min_max(pos2(x - size.x - 14.0, cy - 9.0), pos2(x, cy + 9.0));
+    if badge.left() <= spots.rest.start {
+        return;
+    }
+    let lossless = label.contains("LOSSLESS") || label.starts_with("FLAC");
+    let color = if lossless {
+        app.accent
+    } else {
+        theme::TEXT_FAINT
+    };
+    ui.painter().rect_stroke(
+        badge,
+        CornerRadius::same(5),
+        Stroke::new(1.0, color.gamma_multiply(0.7)),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .text(badge.center(), Align2::CENTER_CENTER, &label, font, color);
+    ui.interact(badge, Id::unique("bar-quality"), Sense::hover())
+        .on_hover_text(match app.player.kind {
+            Some(super::playback::EngineKind::Soloist) => "Streaming through Spotify Soloist",
+            _ => "Streaming through Psst's built-in player",
+        });
 }
 
 fn quality_label(app: &App) -> Option<String> {
@@ -724,6 +886,42 @@ mod tests {
             assert_eq!(wave.bar(0, n), if n == 1 { 0.9 } else { 0.2 });
             assert_eq!(wave.bar(n - 1, n), 0.9, "{n} bars");
         }
+    }
+
+    /// Every button can be hit, and only that one, down to the smallest window at the largest
+    /// interface size.
+    #[test]
+    fn the_players_parts_stand_clear_of_each_other() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for width in (720..=2600).step_by(20) {
+                let dock = place(Rect::from_min_size(Pos2::ZERO, vec2(width as f32, 580.0)));
+                let at = Spots::of(ui, dock);
+                let transport = Rect::from_center_size(at.play, vec2(2.0 * (92.0 + 17.0), 44.0));
+                let row = [at.cover, at.song, transport, at.lyrics, at.queue, at.mute, at.slider];
+                for pair in row.windows(2) {
+                    assert!(pair[0].right() < pair[1].left(), "{pair:?} at {width}");
+                }
+                assert!(row.iter().all(|part| dock.contains_rect(*part)), "at {width}");
+            }
+        });
+    }
+
+    /// The foot the lyrics keep clear holds everything that is drawn over it.
+    #[test]
+    fn the_lyrics_keep_clear_of_the_player() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1320.0, 860.0));
+            let dock = place(screen);
+            let at = Spots::of(ui, dock);
+            assert_eq!(screen.bottom() - dock.top(), WHOLE);
+            for part in [at.lyrics, at.queue, at.mute, at.slider] {
+                assert!(part.top() > screen.bottom() - ROW);
+            }
+        });
     }
 
     #[test]

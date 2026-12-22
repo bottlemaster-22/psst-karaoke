@@ -30,6 +30,32 @@ pub fn round_corners(window: &Window) {
     let _ = window;
 }
 
+/// How far one notch of the mouse wheel scrolls, in points: as far as in a web browser, by the
+/// number of lines set in the system.
+pub fn wheel_notch() -> f32 {
+    const LINE: f32 = 100.0 / 3.0;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETWHEELSCROLLLINES,
+        };
+        let mut lines: u32 = 3;
+        let read = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                &mut lines as *mut u32 as *mut _,
+                0,
+            )
+        };
+        // Above that it stands for a screenful at a time.
+        if read != 0 {
+            return lines.min(15) as f32 * LINE;
+        }
+    }
+    3.0 * LINE
+}
+
 /// Asks the system to run Psst after other programs, such as a game, when both want the CPU.
 pub fn lower_priority() {
     #[cfg(windows)]

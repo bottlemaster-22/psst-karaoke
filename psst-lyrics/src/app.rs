@@ -441,8 +441,9 @@ impl App {
             Action::PlayPause => self.play_pause(),
             Action::Next => self.skip(1),
             Action::Previous => self.skip(-1),
-            // This window has no library to save to, and shows no heart.
-            Action::Like => {}
+            // This window has no library to save to and shows no heart, and nothing behind the
+            // lyrics to go back to.
+            Action::Like | Action::Close => {}
         }
     }
 

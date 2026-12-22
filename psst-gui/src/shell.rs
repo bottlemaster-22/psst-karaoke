@@ -428,6 +428,7 @@ impl Running {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.set_zoom_factor(config.ui_scale);
+        ctx.options_mut(|o| o.input_options.line_scroll_speed = crate::platform::wheel_notch());
         {
             let proxy = proxy.clone();
             ctx.set_request_repaint_callback(move |info| {
@@ -709,6 +710,7 @@ impl Running {
         textures.clear();
         self.last_frame = Some(started);
         self.must_draw = false;
+        self.app.framed(started.elapsed());
         if let Some(perf) = &mut self.perf {
             perf.frame(run_ui, staged, prepared);
         }

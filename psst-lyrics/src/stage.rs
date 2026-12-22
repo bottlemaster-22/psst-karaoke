@@ -77,6 +77,11 @@ impl Stage {
         self.scene.resize(width as f32, height as f32, scale);
     }
 
+    /// What the window draws over the foot of the stage: the words keep clear of it.
+    pub fn set_foot(&mut self, foot: Foot) {
+        self.scene.set_foot(foot);
+    }
+
     /// Lyrics text size (1 is the default) and whether lines are centred.
     pub fn set_text_style(&mut self, scale: f32, center: bool) {
         self.scene.set_text_style(scale, center);
@@ -277,4 +282,4 @@ pub fn decode_cover(bytes: &[u8]) -> Cover {
     crate::cover::decode(bytes).unwrap_or_else(crate::cover::placeholder)
 }
 
-pub use crate::scene::Action as StageAction;
+pub use crate::scene::{wide, Action as StageAction, Foot};

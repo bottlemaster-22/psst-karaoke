@@ -87,8 +87,13 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    fn is_empty(&self) -> bool {
+        self.w <= 0.0 || self.h <= 0.0
+    }
+
     fn contains(&self, x: f32, y: f32, slop: f32) -> bool {
-        x >= self.x - slop
+        !self.is_empty()
+            && x >= self.x - slop
             && x <= self.x + self.w + slop
             && y >= self.y - slop
             && y <= self.y + self.h + slop
@@ -122,6 +127,8 @@ pub enum Target {
     Button(Button),
     /// The progress bar, at a fraction of the track.
     Bar(f32),
+    /// The sleeve.
+    Cover,
     Line(usize),
 }
 
@@ -136,6 +143,24 @@ pub enum Action {
     Previous,
     /// Saves the song to the listener's library, or takes it out.
     Like,
+    /// Leaves the lyrics: the sleeve closes them as the cover in the player opens them.
+    Close,
+}
+
+/// What the window around the stage draws over its foot, in pixels. Nothing in a window that has
+/// only the stage in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Foot {
+    /// How high the buttons beside the sleeve stand, while the controls show.
+    pub beside: f32,
+    /// How high the whole player stands in a narrow window, where it takes the sleeve's place.
+    pub whole: f32,
+}
+
+/// Whether a window of this many pixels, `s` of them to a point, has room for the sleeve beside
+/// the words.
+pub fn wide(w: f32, h: f32, s: f32) -> bool {
+    w >= h * 1.2 && w >= 760.0 * s
 }
 
 /// How often the window needs new frames.
@@ -186,19 +211,26 @@ pub struct Layout {
     /// How far right the sleeve and its controls go to stand in the middle of the window, when
     /// there are no words to stand beside.
     pub alone: f32,
+    /// The song's name, its line and its buttons are here, and not in the window's own foot.
+    pub card: bool,
+    /// Where the words end while the controls show.
+    floor: f32,
 }
 
 impl Layout {
     #[cfg(test)]
     pub fn compute(width: f32, height: f32, s: f32) -> Layout {
-        Self::compute_scaled(width, height, s, 1.0)
+        Self::compute_scaled(width, height, s, 1.0, Foot::default())
     }
 
-    /// `text` scales the lyrics alone, for the text size setting.
-    pub fn compute_scaled(width: f32, height: f32, s: f32, text: f32) -> Layout {
+    /// `text` scales the lyrics alone, for the text size setting; `foot` is what the window
+    /// draws over them.
+    pub fn compute_scaled(width: f32, height: f32, s: f32, text: f32, foot: Foot) -> Layout {
         let (w, h) = (width.max(1.0), height.max(1.0));
+        let cinema = wide(w, h, s);
         let mut l = Layout {
-            cinema: w >= h * 1.2 && w >= 760.0 * s,
+            cinema,
+            card: cinema || foot.whole <= 0.0,
             height: h,
             scale: s,
             time_size: (12.0 * s).round(),
@@ -235,7 +267,25 @@ impl Layout {
             l.anchor = (h * 0.37).round();
             l.top = 0.0;
             l.fade = [h * 0.03, h * 0.19, h * 0.7, h * 0.95];
+            l.floor = l.fade[3].min(h - foot.beside);
             l.stand(l.title.h);
+        } else if !l.card {
+            // The words have all of it down to the player. Without words there is the sleeve.
+            let pad = 24.0 * s;
+            l.floor = h - foot.whole;
+            let side = (w * 0.62).min((l.floor - 56.0 * s) * 0.66).max(80.0 * s).round();
+            l.cover = Rect::new(
+                ((w - side) * 0.5).round(),
+                ((l.floor + 24.0 * s - side) * 0.5).round(),
+                side,
+                side,
+            );
+            l.cover_radius = 10.0 * s;
+            l.alone = 100.0;
+            l.column_x = pad.round();
+            l.column_w = (w - 2.0 * l.column_x).max(100.0 * s);
+            l.anchor = (h * 0.28).round();
+            l.fade = [h * 0.03, h * 0.14, l.floor - h * 0.17, l.floor - 4.0 * s];
         } else {
             let pad = 20.0 * s;
             let thumb = (46.0 * s).round();
@@ -280,6 +330,7 @@ impl Layout {
                 h * 0.78,
                 l.times_y - 4.0 * s,
             ];
+            l.floor = l.fade[3];
         }
         // Whole steps of 2 px, so resizing a window rarely changes the size of the text.
         let font =
@@ -418,6 +469,7 @@ pub struct Scene {
     width: f32,
     height: f32,
     scale: f32,
+    foot: Foot,
 
     track: Option<TrackInfo>,
     duration: f64,
@@ -442,7 +494,7 @@ pub struct Scene {
 
     pointer: Option<(f32, f32)>,
     hover: Target,
-    hover_glow: [Spring; 5],
+    hover_glow: [Spring; 6],
     controls: Spring,
     /// The mouse moved lately, so the controls should show.
     controls_wanted: bool,
@@ -496,6 +548,8 @@ pub struct Scene {
     shown_seconds: (i64, i64),
     animating: bool,
     backdrop_moved: bool,
+    /// Its light or its size changed since the last frame.
+    relit: bool,
 
     lyric_glyphs: Vec<GlyphInstance>,
     /// The lyric glyph instances changed: upload them again.
@@ -516,7 +570,8 @@ impl Scene {
     pub fn new(width: f32, height: f32, scale: f32) -> Self {
         let fade = |v: f32| Spring::new(v, 2.4, 1.0);
         Self {
-            layout: Layout::compute_scaled(width, height, scale, 1.0),
+            layout: Layout::compute_scaled(width, height, scale, 1.0, Foot::default()),
+            foot: Foot::default(),
             text_scale: 1.0,
             center: false,
             width,
@@ -582,6 +637,7 @@ impl Scene {
             shown_seconds: (-1, -1),
             animating: true,
             backdrop_moved: true,
+            relit: true,
             lyric_glyphs: Vec::new(),
             lyrics_changed: true,
             labels_changed: true,
@@ -597,18 +653,30 @@ impl Scene {
         if (width, height, scale) == (self.width, self.height, self.scale) {
             return;
         }
-        let old = (self.layout.font, self.layout.column_w);
         self.width = width;
         self.height = height;
         self.scale = scale;
-        self.layout = Layout::compute_scaled(width, height, scale, self.text_scale);
+        self.lay_out();
+        self.relit = true;
+    }
+
+    /// What the window draws over the foot of the stage.
+    pub fn set_foot(&mut self, foot: Foot) {
+        if self.foot != foot {
+            self.foot = foot;
+            self.lay_out();
+        }
+    }
+
+    fn lay_out(&mut self) {
+        let old = (self.layout.font, self.layout.column_w);
+        self.layout = Layout::compute_scaled(self.width, self.height, self.scale, self.text_scale, self.foot);
         if (self.layout.font, self.layout.column_w) != old {
             self.lyrics_dirty = true;
         }
         self.dirty = DIRTY_LABELS;
         self.snap = true;
         self.animating = true;
-        self.backdrop_moved = true;
     }
 
     /// Lyrics text size (1 is the default) and whether lines are centred.
@@ -618,11 +686,8 @@ impl Scene {
         }
         self.text_scale = scale;
         self.center = center;
-        self.layout = Layout::compute_scaled(self.width, self.height, self.scale, scale);
         self.lyrics_dirty = true;
-        self.dirty = DIRTY_LABELS;
-        self.snap = true;
-        self.animating = true;
+        self.lay_out();
     }
 
     pub fn set_track(&mut self, track: Option<TrackInfo>) {
@@ -745,7 +810,7 @@ impl Scene {
         self.art_mix.snap(0.0);
         self.art_mix.target = 1.0;
         self.animating = true;
-        self.backdrop_moved = true;
+        self.relit = true;
     }
 
     fn mixed_light(&self) -> Light {
@@ -882,6 +947,7 @@ impl Scene {
             Target::Button(Button::PlayPause) => Some(Action::PlayPause),
             Target::Button(Button::Next) => Some(Action::Next),
             Target::Button(Button::Like) => Some(Action::Like),
+            Target::Cover => Some(Action::Close),
             Target::Bar(fraction) => Some(Action::Seek(fraction as f64 * self.duration)),
             Target::Line(index) => {
                 self.end_free_scroll();
@@ -919,12 +985,12 @@ impl Scene {
         let s = self.scale;
         if self.track.is_some() {
             let x = x - self.panel_x();
-            if self.controls.value > 0.3 {
-                let buttons = [Button::Previous, Button::PlayPause, Button::Next];
-                for (rect, button) in l.buttons.iter().zip(buttons) {
-                    if rect.contains(x, y, 8.0 * s) {
-                        return Target::Button(button);
-                    }
+            // They are where they are, seen or not: a click on a button that has just faded
+            // means that button.
+            let buttons = [Button::Previous, Button::PlayPause, Button::Next];
+            for (rect, button) in l.buttons.iter().zip(buttons) {
+                if rect.contains(x, y, 8.0 * s) {
+                    return Target::Button(button);
                 }
             }
             if l.cinema && self.liked.is_some() && l.heart.contains(x, y, 7.0 * s) {
@@ -932,6 +998,11 @@ impl Scene {
             }
             if self.duration > 0.0 && l.bar.contains(x, y, 9.0 * s) {
                 return Target::Bar(((x - l.bar.x) / l.bar.w).clamp(0.0, 1.0));
+            }
+            // Only a window with a player of its own can close the lyrics.
+            let hosted = self.foot != Foot::default();
+            if hosted && (l.card || self.aside() > 0.5) && l.cover.contains(x, y, 0.0) {
+                return Target::Cover;
             }
         }
         if self.song.synced && y >= l.fade[0] && y <= l.fade[3] {
@@ -952,9 +1023,16 @@ impl Scene {
 
     /// How far right of its place the sleeve's side of the window is.
     fn panel_x(&self) -> f32 {
-        // The narrow window's header stands still.
-        let from = if self.layout.cinema { 90.0 * self.scale } else { 0.0 };
-        self.shift.value - (1.0 - self.arrive.value) * from
+        // A narrow window's header stands still, and so does its sleeve.
+        if !self.layout.cinema {
+            return 0.0;
+        }
+        self.shift.value - (1.0 - self.arrive.value) * 90.0 * self.scale
+    }
+
+    /// How far the sleeve has the window to itself, there being no words, 0..1.
+    fn aside(&self) -> f32 {
+        (self.shift.value / self.layout.alone.max(1.0)).clamp(0.0, 1.0)
     }
 
     /// The wall of words as it stands now.
@@ -1003,7 +1081,8 @@ impl Scene {
         self.wall = wall;
         self.now = song_t;
         let dt = dt.clamp(0.0, 0.1);
-        self.backdrop_moved = self.playing;
+        // The room stands still with the song, unless it has another light since the last frame.
+        self.backdrop_moved = self.playing || std::mem::take(&mut self.relit);
         if self.playing {
             self.backdrop_time += dt as f64;
         }
@@ -1142,9 +1221,12 @@ impl Scene {
             glow: [r, g, b, 0.9],
             bg: [0.14, 0.0, 0.0, 0.0],
             fade: {
-                // The words give way to the tabs above them while those show.
-                let down = self.controls.value.clamp(0.0, 1.0) * 0.055 * l.height;
-                [l.fade[0] + down, l.fade[1] + down * 0.6, l.fade[2], l.fade[3]]
+                // The words give way to the tabs above them and the buttons below them while
+                // those show.
+                let shown = self.controls.value.clamp(0.0, 1.0);
+                let down = shown * 0.055 * l.height;
+                let up = shown * (l.fade[3] - l.floor).max(0.0);
+                [l.fade[0] + down, l.fade[1] + down * 0.6, l.fade[2] - up * 0.6, l.fade[3] - up]
             },
             text: [l.font * 0.075, l.font * 0.3, 0.0, l.font * 0.01],
             wall: [wall.x, wall.y, wall.turn, wall.far],
@@ -1304,7 +1386,7 @@ impl Scene {
     }
 
     fn layout_track(&mut self, text: &mut TextEngine) {
-        let Some(track) = self.track.clone() else {
+        let Some(track) = self.track.clone().filter(|_| self.layout.card) else {
             self.show(SLOT_TITLE, 0.0);
             self.show(SLOT_ARTIST, 0.0);
             return;
@@ -1347,7 +1429,7 @@ impl Scene {
 
     fn layout_times(&mut self, text: &mut TextEngine) {
         let l = self.layout.clone();
-        if self.track.is_none() || self.duration <= 0.0 || self.shown_seconds.0 < 0 {
+        if self.track.is_none() || !l.card || self.duration <= 0.0 || self.shown_seconds.0 < 0 {
             self.show(SLOT_ELAPSED, 0.0);
             self.show(SLOT_REMAINING, 0.0);
             return;
@@ -1395,7 +1477,7 @@ impl Scene {
         let unsynced = self.lyrics == LyricsState::Ready(LyricsStatus::Unsynced);
         // A word on what there is not stays out of the way of the sleeve, which has the window
         // to itself then.
-        let aside = l.cinema && self.track.is_some() && wordless;
+        let aside = (l.cinema || !l.card) && self.track.is_some() && wordless;
         let size = if aside {
             15.0 * s
         } else if unsynced {
@@ -1409,7 +1491,9 @@ impl Scene {
             weight: if aside { Weight::MEDIUM } else { Weight::BOLD },
         };
         let block = text.layout(message, style, Some(l.column_w));
-        let (x, y) = if aside {
+        let (x, y) = if aside && !l.card {
+            ((self.width - block.width) * 0.5, l.cover.y + l.cover.h + 24.0 * s)
+        } else if aside {
             ((self.width - block.width) * 0.5, self.height - 46.0 * s)
         } else if self.track.is_none() {
             ((self.width - block.width) * 0.5, (self.height - block.height) * 0.5)
@@ -1425,7 +1509,7 @@ impl Scene {
     /// Where lyrics without times start, y.
     fn unsynced_top(&self) -> f32 {
         let l = &self.layout;
-        let clear = if l.cinema { 60.0 } else { 8.0 } * self.scale;
+        let clear = if l.cinema || !l.card { 60.0 } else { 8.0 } * self.scale;
         (l.top + clear + l.font * 0.5 + l.gap).round()
     }
 
@@ -1735,6 +1819,8 @@ impl Scene {
             Target::Button(Button::Next) => Some(2),
             Target::Bar(_) => Some(3),
             Target::Button(Button::Like) => Some(4),
+            // It is there to be looked at once the pointer has come to rest.
+            Target::Cover if self.controls.target > 0.0 => Some(5),
             _ => None,
         };
         for (index, glow) in self.hover_glow.iter_mut().enumerate() {
@@ -1780,7 +1866,9 @@ impl Scene {
         // The lamp goes after the voice as long as there is one; that alone asks for no frames.
         for (spring, close) in self.voice.iter_mut().zip([0.5, 0.5, 0.004]) {
             spring.step(dt);
-            moving |= !spring.settle(close);
+            let lit = !spring.settle(close);
+            moving |= lit;
+            self.backdrop_moved |= lit;
         }
         moving |= !self.playing && self.beat > 0.0;
 
@@ -1821,14 +1909,20 @@ impl Scene {
     fn build_shapes(&mut self) {
         self.shapes.clear();
         if self.track.is_some() {
-            if self.layout.cinema {
-                self.push_sleeve();
-                self.push_contour();
-                self.push_heart();
+            if !self.layout.card {
+                if self.shift.value > 0.2 {
+                    self.push_sleeve(self.aside());
+                }
             } else {
-                self.push_header();
+                if self.layout.cinema {
+                    self.push_sleeve(1.0);
+                    self.push_contour();
+                    self.push_heart();
+                } else {
+                    self.push_header();
+                }
+                self.push_transport();
             }
-            self.push_transport();
         }
         if self.song.synced {
             self.push_interludes();
@@ -1877,10 +1971,10 @@ impl Scene {
 
     /// The cover as a thing in the room: it stands in its own light, sways, and turns over to
     /// the next song's.
-    fn push_sleeve(&mut self) {
+    fn push_sleeve(&mut self, shown: f32) {
         let l = &self.layout;
         let s = self.scale;
-        let shown = self.arrive.value.clamp(0.0, 1.0);
+        let shown = shown * self.arrive.value.clamp(0.0, 1.0);
         let over = self.flip.value * PI;
         // Past the edge the other side shows: the new cover, the right way round.
         let (art, turned) = if self.flip.value > 0.5 {
@@ -1889,7 +1983,7 @@ impl Scene {
             (0.0, over)
         };
         let t = self.backdrop_time as f32;
-        let beside = 1.0 - (self.shift.value / l.alone.max(1.0)).clamp(0.0, 1.0);
+        let beside = 1.0 - self.aside();
         let sway = 0.085 * (t * 0.46).sin() + 0.04 * (t * 0.27 + 1.3).sin();
         let lean = turned + 0.13 * beside + sway;
         let facing = lean.cos().abs();
@@ -1917,13 +2011,26 @@ impl Scene {
             kind: [shape::SHADOW, radius, blur * 1.6, lean],
         });
         let edge = turned.sin().abs();
+        // Pointed at, it goes dark behind the sign that it closes the lyrics.
+        let pointed = self.hover_glow[5].value.clamp(0.0, 1.0);
+        let bright = (1.0 - 0.35 * lean.sin().abs()) * (1.0 - 0.52 * pointed);
         self.shapes.push(ShapeInstance {
             rect: rect.arr(),
             color: [1.0, 1.0, 1.0, shown],
             // Where light glides over it, how much, and how bright it is the way it is turned.
-            params: [art, 0.42 + lean * 3.4, 0.10 + 0.3 * edge, 1.0 - 0.35 * lean.sin().abs()],
+            params: [art, 0.42 + lean * 3.4, 0.10 + 0.3 * edge, bright],
             kind: [shape::COVER, radius, 2.0 * s, lean],
         });
+        if pointed > 0.004 {
+            let size = (side * 0.2).clamp(28.0 * s, 72.0 * s) * (0.86 + 0.14 * pointed);
+            let middle = [rect.x + side * 0.5, rect.y + side * 0.5];
+            self.shapes.push(ShapeInstance {
+                rect: [middle[0] - size * 0.5, middle[1] - size * 0.5, size, size],
+                color: [PAPER[0], PAPER[1], PAPER[2], shown * pointed],
+                params: [0.0; 4],
+                kind: [shape::DOWN, 0.0, 1.0, lean],
+            });
+        }
     }
 
     /// The song from end to end, played up to where it is.
@@ -2425,6 +2532,91 @@ mod tests {
             scene.update(text, t, t, 1.0 / 60.0);
             t += 1.0 / 60.0;
         }
+    }
+
+    /// What Psst draws over the foot of the lyrics, at a scale.
+    fn foot(s: f32) -> Foot {
+        Foot { beside: 64.0 * s, whole: 96.0 * s }
+    }
+
+    #[test]
+    fn the_words_end_above_the_player_in_every_window() {
+        for s in [1.0f32, 1.25, 1.5, 2.0] {
+            for (w, h) in [(900.0, 580.0), (900.0, 1000.0), (960.0, 1040.0), (1320.0, 860.0), (2560.0, 1440.0)] {
+                let (w, h) = (w * s, h * s);
+                let l = Layout::compute_scaled(w, h, s, 1.0, foot(s));
+                assert_eq!(l.card, wide(w, h, s), "{w}×{h}: one of the two says what plays");
+                let top = h - if l.card { 64.0 } else { 96.0 } * s;
+                assert!(l.floor <= top, "{w}×{h}: {} under {top}", l.floor);
+                assert!(l.fade.windows(2).all(|f| f[0] < f[1]), "{w}×{h}: {:?}", l.fade);
+                assert!(l.anchor > l.fade[1] && l.anchor + l.font < l.fade[2], "{w}×{h}");
+                assert!(l.column_x >= 0.0 && l.column_x + l.column_w <= w, "{w}×{h}");
+                assert!(l.cover.x >= 0.0 && l.cover.x + l.cover.w <= w, "{w}×{h}");
+                assert!(l.cover.y >= 0.0 && l.cover.y + l.cover.h < l.floor, "{w}×{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sleeve_closes_the_lyrics_only_where_there_is_a_player_to_open_them() {
+        let mut text = TextEngine::new();
+        let mut scene = Scene::new(1600.0, 900.0, 1.0);
+        scene.set_track(Some(track()));
+        scene.set_lyrics(&lyrics());
+        scene.set_playing(true);
+        run(&mut scene, &mut text, 0.0, 6.0);
+        let middle = |scene: &Scene| {
+            let cover = scene.layout.cover;
+            (cover.x + scene.panel_x() + cover.w * 0.5, cover.y + cover.h * 0.5)
+        };
+        let (x, y) = middle(&scene);
+        assert_eq!(scene.click(x, y), None, "a window with nothing but the lyrics");
+        scene.set_foot(foot(1.0));
+        run(&mut scene, &mut text, 6.0, 7.0);
+        let (x, y) = middle(&scene);
+        assert_eq!(scene.click(x, y), Some(Action::Close));
+        // In a narrow window the words are where the sleeve would be.
+        scene.resize(960.0, 1040.0, 1.0);
+        run(&mut scene, &mut text, 7.0, 9.0);
+        let (x, y) = middle(&scene);
+        assert_ne!(scene.click(x, y), Some(Action::Close));
+    }
+
+    #[test]
+    fn a_button_that_has_faded_still_works() {
+        let mut text = TextEngine::new();
+        let mut scene = Scene::new(1600.0, 900.0, 1.0);
+        scene.set_track(Some(track()));
+        scene.set_lyrics(&lyrics());
+        scene.set_playing(true);
+        scene.set_controls_visible(false);
+        run(&mut scene, &mut text, 0.0, 6.0);
+        assert!(scene.controls.value < 0.01);
+        let play = scene.layout.buttons[1];
+        let x = play.x + scene.panel_x() + play.w * 0.5;
+        assert_eq!(scene.click(x, play.y + play.h * 0.5), Some(Action::PlayPause));
+    }
+
+    #[test]
+    fn a_paused_room_takes_the_light_it_is_given() {
+        let mut text = TextEngine::new();
+        let mut scene = Scene::new(1600.0, 900.0, 1.0);
+        scene.set_track(Some(track()));
+        let still = |scene: &mut Scene, text: &mut TextEngine, frames: usize| {
+            for frame in 0..frames {
+                scene.update(text, frame as f64 / 60.0, 5.0, 1.0 / 60.0);
+            }
+        };
+        still(&mut scene, &mut text, 200);
+        assert!(!scene.backdrop_moved(), "it stands still");
+        let mut light = scene.light;
+        light.accent = [0.2, 0.7, 0.1];
+        assert_ne!(light, scene.light);
+        scene.set_light(light);
+        still(&mut scene, &mut text, 1);
+        assert!(scene.backdrop_moved(), "it is painted in its new light");
+        still(&mut scene, &mut text, 200);
+        assert!(!scene.backdrop_moved());
     }
 
     #[test]

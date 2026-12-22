@@ -319,13 +319,19 @@ fn row_inner(
     link: Option<(&str, Color32)>,
     control: impl FnOnce(&mut Ui),
 ) -> bool {
+    const GAP: f32 = 16.0;
     let width = ui.available_width();
     let mut clicked = false;
     ui.add_space(12.0);
+    // How wide the control is, once it has run into the text: in a narrow window the text then
+    // leaves it that much room.
+    let id = ui.scope_id().with(("control", label));
+    let wide = ui.data(|d| d.get_temp::<f32>(id));
     ui.horizontal(|ui| {
         ui.set_width(width);
         let text_w = (width * 0.55).min(width - 280.0).max(220.0);
-        ui.vertical(|ui| {
+        let text_w = wide.map_or(text_w, |w| text_w.min(width - w - GAP).max(120.0));
+        let text = ui.vertical(|ui| {
             ui.set_width(text_w);
             ui.label(
                 egui::RichText::new(label)
@@ -348,7 +354,14 @@ fn row_inner(
                 clicked = widgets::link(ui, link, accent, 12.0).clicked();
             }
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let control = ui.with_layout(layout, control).response.rect;
+        if text.response.rect.left() + text_w + GAP > control.left() + 0.5
+            && wide.is_none_or(|w| (w - control.width()).abs() > 0.5)
+        {
+            ui.data_mut(|d| d.insert_temp(id, control.width()));
+            ui.ctx().request_discard("a control ran into its text");
+        }
     });
     ui.add_space(12.0);
     super::hairline(ui);
@@ -1353,24 +1366,28 @@ fn storage(app: &mut App, ui: &mut Ui) {
             continue;
         }
         let w = bar.width() * size as f32 / total as f32;
+        // The ends of the bar are round.
+        let (first, last) = (x < bar.left() + 0.5, x + w > bar.right() - 0.5);
+        let (west, east) = (if first { 5 } else { 0 }, if last { 5 } else { 0 });
         ui.painter().rect_filled(
             Rect::from_min_max(pos2(x, bar.top()), pos2(x + w, bar.bottom())),
-            CornerRadius::ZERO,
+            CornerRadius { nw: west, sw: west, ne: east, se: east },
             color,
         );
         x += w;
     }
     ui.add_space(10.0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+        ui.spacing_mut().item_spacing = vec2(20.0, 6.0);
         for (label, size, color) in parts {
-            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 4.0, color);
-            ui.label(
-                egui::RichText::new(format!("{label}  {}", widgets::bytes(size)))
-                    .font(theme::body(12.5))
-                    .color(theme::TEXT_DIM),
-            );
+            // Each in one piece, so none is broken across two lines.
+            let text = format!("{label}  {}", widgets::bytes(size));
+            let text = ui.painter().layout_no_wrap(text, theme::body(12.5), theme::TEXT_DIM);
+            let (at, _) = ui.allocate_exact_size(vec2(15.0 + text.size().x, 16.0), Sense::hover());
+            ui.painter()
+                .circle_filled(pos2(at.left() + 4.0, at.center().y), 4.0, color);
+            let top = at.center().y - text.size().y * 0.5;
+            ui.painter().galley(pos2(at.left() + 15.0, top), text, theme::TEXT_DIM);
         }
     });
     if let Some(at) = storage.measured_at {
@@ -1846,18 +1863,22 @@ fn shortcuts(ui: &mut Ui) {
     let rows: Vec<(String, &str)> = vec![
         ("Space".into(), "Play or pause"),
         ("← →".into(), "Seek back or forward"),
-        ("Shift ← →".into(), "Previous or next song"),
+        (format!("{ctrl} ← →"), "Previous or next song"),
+        (format!("{ctrl} ↑ ↓"), "Louder or quieter"),
+        ("M".into(), "Mute"),
         ("Alt ← →".into(), "Back or forward a page"),
         (format!("{ctrl} F"), "Search"),
-        (format!("{ctrl} L"), "Lyrics"),
+        (format!("{ctrl} L"), "Open or close the lyrics"),
         (format!("{ctrl} A"), "Select every song in a list"),
         ("Esc".into(), "Leave the lyrics, or clear a selection"),
         ("F5".into(), "Reload the page"),
+        ("F".into(), "In lyrics: full screen"),
         ("↑ ↓".into(), "In lyrics: jump a line"),
         (
             "[ ]".into(),
             "In lyrics: lyrics earlier or later for this song",
         ),
+        ("Wheel".into(), "In Dynamic Lyrics: louder or quieter"),
         ("Double-click".into(), "Play a song"),
         (
             "Right-click".into(),
