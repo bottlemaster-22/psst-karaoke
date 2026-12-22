@@ -315,42 +315,58 @@ impl Stager<'_> {
         bar.filter(|b| *b <= t + most).or(beat.filter(|b| *b <= t + most)).unwrap_or(t)
     }
 
-    /// A last look that takes in the whole line opens with it instead: on what has been sung,
-    /// and wider as the rest comes.
-    pub fn widen(&mut self, st: &mut Station) {
-        let Some(last) = st.looks.last().cloned() else { return };
-        if last.cut || last.points != (0..st.points.len()) {
+    /// The camera begins on the first of what is sung and backs off as the rest comes: a look
+    /// that takes in words still to come opens on those that are there, large and in the middle.
+    pub fn follow(&mut self, st: &mut Station) {
+        if !st.levels.is_empty() || self.calm {
             return;
         }
+        let bounds = |c: &[Vec3]| c.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         let mut words: Vec<(f32, [Vec3; 4])> = st.words().map(|p| (p.sung, p.corners())).collect();
         words.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let there = last.at + last.dur;
-        let by = |t: f32| words.iter().take_while(|w| w.0 <= t).count();
-        let mut shown = by(there + 0.3).max(1);
-        if words.len() < shown + 2 {
-            return;
-        }
-        let whole: Vec<Vec3> = st.points.clone();
-        st.looks.pop();
-        let (mut at, mut dur) = (last.at, last.dur);
-        loop {
-            let a = st.points.len();
-            if shown < words.len() {
-                let on: Vec<Vec3> = words[..shown].iter().flat_map(|w| w.1).collect();
-                let middle = on.iter().copied().sum::<Vec3>() / on.len() as f32;
-                st.points.extend(on);
-                // Not so close that a small word fills the picture.
-                st.points.extend(whole.iter().map(|c| middle.lerp(*c, 0.42)));
-            } else {
-                st.points.extend(whole.iter().copied());
+        let looks = std::mem::take(&mut st.looks);
+        for (i, look) in looks.iter().enumerate() {
+            let until = looks.get(i + 1).map_or(st.end, |l| l.at);
+            let whole: Vec<Vec3> = st.points[look.points.clone()].to_vec();
+            let (lo, hi) = bounds(&whole);
+            let middle = (lo + hi) * 0.5;
+            let own: Vec<&(f32, [Vec3; 4])> = words
+                .iter()
+                .filter(|w| {
+                    let m = w.1.iter().copied().sum::<Vec3>() * 0.25;
+                    m.cmpge(lo - 0.08).all() && m.cmple(hi + 0.08).all()
+                })
+                .collect();
+            let by = |t: f32| own.iter().take_while(|w| w.0 <= t).count();
+            let mut shown = by(look.at + look.dur + 0.2).max(1);
+            if look.tight || shown >= own.len() {
+                st.looks.push(look.clone());
+                continue;
             }
-            st.looks.push(Look { at, dur, points: a..st.points.len(), ..last.clone() });
-            if shown >= words.len() {
-                return;
+            let (mut at, mut dur, mut cut) = (look.at, look.dur, look.cut);
+            loop {
+                let a = st.points.len();
+                let all = shown >= own.len();
+                if all {
+                    st.points.extend(whole.iter().copied());
+                } else {
+                    let on: Vec<Vec3> = own[..shown].iter().flat_map(|w| w.1).collect();
+                    let (a, b) = bounds(&on);
+                    st.points.extend(on);
+                    // Not so close that a small word fills the picture.
+                    st.points.extend(whole.iter().map(|c| (a + b) * 0.5 + (*c - middle) * 0.34));
+                }
+                st.looks.push(Look { at, dur, cut, points: a..st.points.len(), ..look.clone() });
+                if all {
+                    break;
+                }
+                let next = own[shown].0;
+                (at, dur, cut) = ((next - 0.24).max(at + dur), 0.36, false);
+                if at > until - 0.1 {
+                    break;
+                }
+                shown = by(next + 0.42).max(shown + 1);
             }
-            let next = words[shown].0;
-            (at, dur) = ((next - 0.24).max(at + dur), 0.36);
-            shown = by(next + 0.42);
         }
     }
 

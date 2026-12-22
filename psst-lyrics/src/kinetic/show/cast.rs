@@ -290,7 +290,10 @@ pub fn cast(film: &Film) -> Cast {
                 let had = quiet.entry(text.clone()).or_default();
                 *had += 1;
                 let turn = *had - 1;
-                (if turn % 3 == 2 { None } else { fixed }, seed ^ turn.wrapping_mul(0x9E37_79B9))
+                // Nor is one small line after another, but in a song that is all like that.
+                let run = recent.iter().rev().take_while(|s| **s == Staging::Quiet).count();
+                let most = if soft { 3 } else if film.mood == Mood::Bleak { 2 } else { 1 };
+                (if turn % 3 == 2 || run >= most { None } else { fixed }, seed ^ turn.wrapping_mul(0x9E37_79B9))
             }
             _ => (fixed, seed),
         };

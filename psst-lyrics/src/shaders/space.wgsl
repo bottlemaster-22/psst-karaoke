@@ -385,8 +385,8 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         let q = in.world * 0.9 + in.fx.w * 9.0;
         let rough = noise3(q) * 0.5 + noise3(q * 3.7) * 0.3 + noise3(q * 13.0) * 0.2;
         base = base * (0.62 + 0.62 * rough);
-        let pit = smoothstep(0.72, 0.8, noise3(q * 7.0));
-        base = base * (1.0 - 0.45 * pit);
+        let pit = smoothstep(0.66, 0.9, noise3(q * 7.0));
+        base = base * (1.0 - 0.3 * pit);
         n = normalize(n + (vec3<f32>(noise3(q * 9.0), noise3(q * 9.0 + 5.0), noise3(q * 9.0 + 11.0)) - 0.5) * 0.22);
     } else if (kind == 6) {
         // A building: floors and piers, rows of windows, some of them lit and some of those

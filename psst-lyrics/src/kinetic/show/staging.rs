@@ -787,8 +787,9 @@ impl Stager<'_> {
             if self.covered && matches!(staging, Staging::Poster | Staging::Echo | Staging::Stairs | Staging::Tower | Staging::Heavy) {
                 self.cover(&mut st);
             }
-            if matches!(staging, Staging::Poster | Staging::Echo | Staging::Align | Staging::Quiet) {
-                self.widen(&mut st);
+            use Staging::*;
+            if matches!(staging, Poster | Echo | Align | Quiet | Heavy | Stairs | Tower | Queue | Corridor | Floor | Track) {
+                self.follow(&mut st);
             }
             if self.apart.is_none() {
                 self.hush(&mut st, staging);

@@ -500,8 +500,8 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             s.key_come = hard(&[Come::Slam], Come::Turn);
         }
         World::Room => {
-            s.word = Finish { keep: 0.55, ..print(t.ink, mul(t.ink, 0.18)) };
-            s.key = Finish { keep: 0.6, ..print(t.pop, shade(t.pop)) };
+            s.word = Finish { keep: 0.86, ..print(t.ink, mul(t.ink, 0.14)) };
+            s.key = lit(t.pop, 1.15);
             s.deep = 0.5;
             s.come = pick(&[Come::Grow, Come::Rise, Come::Fade]);
             s.key_come = hard(&[Come::Slam, Come::Drop], Come::Grow);
@@ -1002,15 +1002,19 @@ fn room(b: &mut Builder) -> Rig {
     let c = Vec3::new(hi.x + pad, (hi.y + 2.6).max(8.5), hi.z + pad);
     let mid = (a + c) * 0.5;
     let size = c - a;
-    let plaster = mix(mix(t.ground, [0.2, 0.19, 0.18], 0.75), t.pop, 0.05);
-    let sun = if b.film.mood == Mood::Bleak { [1.0, 0.93, 0.84] } else { mix([1.0, 0.78, 0.5], t.pop, 0.25) };
+    let plaster = mix(mix(t.ground, [0.3, 0.29, 0.28], 0.8), t.air, 0.12);
+    // What falls in through the window is the song's colour, as if a sign hung outside it.
+    let sun = {
+        let c = mix([1.0, 0.86, 0.68], t.pop, if b.film.mood == Mood::Bleak { 0.4 } else { 0.66 });
+        mul(c, 1.0 / c[0].max(c[1]).max(c[2]).max(0.05))
+    };
     {
         let g = &mut rig.globals;
         g.light = four(Vec3::new(0.62, 0.52, 0.58).normalize().to_array(), 0.95);
-        g.key = [sun[0] * 1.9, sun[1] * 1.9, sun[2] * 1.9, 0.0035];
-        g.high = four(mix([0.1; 3], mul(t.air, 0.72), 0.7), 0.0);
-        g.low = four(mix([0.07; 3], mul(t.air, 0.42), 0.55), 0.0);
-        g.rim = [0.7, 0.8, 1.0, 0.3];
+        g.key = [sun[0] * 2.7, sun[1] * 2.7, sun[2] * 2.7, 0.0035];
+        g.high = four(mix([0.07; 3], mul(t.pop2, 0.3), 0.6), 0.0);
+        g.low = four(mix([0.05; 3], mul(t.air, 0.36), 0.6), 0.0);
+        g.rim = four(mix(t.pop2, [0.8, 0.9, 1.0], 0.5), 0.35);
         g.sky_high = four(mul(plaster, 0.1), 0.0);
         g.sky_low = four(mul(plaster, 0.1), 2.0);
         g.fog = [0.008, 8.0, 0.4, 0.0];
@@ -1022,8 +1026,8 @@ fn room(b: &mut Builder) -> Rig {
         g.dust_col = four(sun, 0.5);
         rig.dust = 240;
     }
-    rig.post.bloom = [0.95, 0.5, 0.4, 0.0];
-    rig.post.grade = [1.0, 1.06, 0.92, 0.6];
+    rig.post.bloom = [0.95, 0.6, 0.4, 0.0];
+    rig.post.grade = [1.16, 1.1, 1.14, 0.6];
     let wall = |b: &mut Builder, at: Vec3, size: Vec3| {
         b.solid(kit.cube, How::SET, at, Quat::IDENTITY, size, plaster, plaster, Stuff::Stone, 0.0);
     };
@@ -1080,7 +1084,7 @@ fn room(b: &mut Builder) -> Rig {
         let m = Mat4::from_rotation_translation(ry(turn), at);
         let (w, h) = b.sign(&title, face, Make::Tube, m, width, 1.7, color, 1.9, 0.35);
         if w > 0.0 {
-            b.air(Air::Glow, kit.quad, How::LIGHT, at + ry(turn) * Vec3::Z * 0.1, ry(turn), Vec3::new(w * 1.6, h * 4.6, 1.0), color, 0.34, 1.0);
+            b.air(Air::Glow, kit.quad, How::LIGHT, at + ry(turn) * Vec3::Z * 0.1, ry(turn), Vec3::new(w * 1.9, h * 6.5, 1.0), color, 0.6, 1.0);
         }
     }
     // Televisions left on along the walls.
