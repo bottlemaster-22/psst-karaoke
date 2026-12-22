@@ -1,7 +1,11 @@
 //! What stands in the world for one line of the song: its words as solid pieces, the props
 //! that belong to them, and how the camera looks at it all over the time it is sung.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    f32::consts::{PI, TAU},
+    ops::Range,
+    sync::Arc,
+};
 
 use glam::{Mat4, Quat, Vec3};
 
@@ -9,6 +13,7 @@ use super::{
     camera::{frame, Angle, Pose},
     letters::{Make, Word},
     motion::smoother,
+    staging::Staging,
     world::Tones,
 };
 use crate::{
@@ -79,13 +84,23 @@ pub enum Come {
 }
 
 impl Come {
-    /// How long before its word is sung a piece sets off, to be there with the voice.
-    pub fn lead(self) -> f32 {
+    /// How long before its word is sung a piece of so many letters sets off, for most of it to
+    /// be there with the voice.
+    pub fn lead(self, letters: usize) -> f32 {
+        // Letters that come one after the other: how long the last waits for the first.
+        let late = |step: f32| (letters.min(9) as f32 - 1.0).max(0.0) * step * 0.6;
         match self {
             Come::Slam => 0.13,
-            Come::Drop | Come::Gather | Come::Fly => 0.2,
-            Come::Rise | Come::Flip | Come::Turn | Come::Swing | Come::Grow | Come::Fade => 0.13,
-            Come::Pop | Come::Type => 0.08,
+            Come::Drop => 0.13 + late(0.022),
+            Come::Rise => 0.13 + late(0.032),
+            Come::Flip => 0.09 + late(0.03),
+            Come::Turn => 0.13 + late(0.045),
+            Come::Pop => 0.08 + late(0.022),
+            Come::Gather => 0.3,
+            Come::Fade => 0.28,
+            Come::Fly => 0.17,
+            Come::Swing | Come::Grow => 0.11,
+            Come::Type => 0.06,
             Come::Flicker => 0.04,
         }
     }
@@ -122,7 +137,8 @@ pub struct Piece {
     pub size: f32,
     pub deep: f32,
     pub finish: Finish,
-    /// When it is sung, how long it is held, when it goes.
+    /// When it is sung; when it sets off to be there by then; how long it is held; when it goes.
+    pub sung: f32,
     pub on: f32,
     pub hold: f32,
     pub off: f32,
@@ -189,8 +205,26 @@ pub struct Look {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Travel {
     Cut,
-    /// Flies there, taking this long, and pulling back this much on the way.
-    Fly { dur: f32, hump: f32 },
+    /// Flies there, setting off at `from` and taking `dur`, pulling back by `hump` on the way.
+    Fly { from: f32, dur: f32, hump: f32 },
+}
+
+impl Travel {
+    /// When the camera has come over from the line before to one that starts at `start`.
+    pub fn there(self, start: f32) -> f32 {
+        match self {
+            Travel::Cut => start,
+            Travel::Fly { from, dur, .. } => from + dur,
+        }
+    }
+
+    /// When it leaves the line before.
+    pub fn sets_off(self, start: f32) -> f32 {
+        match self {
+            Travel::Cut => start,
+            Travel::Fly { from, .. } => from,
+        }
+    }
 }
 
 /// Something lands: when, where, how hard.
@@ -204,6 +238,8 @@ pub struct Knock {
 #[derive(Clone, Debug)]
 pub struct Station {
     pub shot: usize,
+    /// How it is set.
+    pub staging: Staging,
     pub start: f32,
     pub end: f32,
     pub pieces: Vec<Piece>,
@@ -224,6 +260,8 @@ pub struct Station {
     pub soft: f32,
     /// How much closer the camera creeps from start to end.
     pub push: f32,
+    /// It turns before the camera, as on a table, where the camera would go round it.
+    pub table: bool,
     /// The ground the camera stays above.
     pub ground: f32,
     /// Its colours, and how far the lights go down for it.
@@ -266,12 +304,33 @@ impl Prop {
 impl Station {
     /// The camera at song time `t`, on this line alone.
     pub fn pose(&self, t: f32, aspect: f32) -> Pose {
+        let (mut pose, round) = self.posed(t, aspect);
+        if self.table {
+            // It stays in front, and the line comes round to it.
+            pose.focus = self.base + Quat::from_rotation_y(-round) * (pose.focus - self.base);
+            pose.angle.yaw -= round;
+        }
+        pose
+    }
+
+    /// How a line on a table has turned at `t`.
+    pub fn spin(&self, t: f32, aspect: f32) -> Option<Mat4> {
+        if !self.table {
+            return None;
+        }
+        let (_, round) = self.posed(t, aspect);
+        Some(Mat4::from_translation(self.base) * Mat4::from_rotation_y(-round) * Mat4::from_translation(-self.base))
+    }
+
+    /// The camera as it goes round the line, and how far round it has gone.
+    fn posed(&self, t: f32, aspect: f32) -> (Pose, f32) {
         let p = (t - self.start) / (self.end - self.start).max(0.3);
         // On past the end at the pace it had, for as long as the camera takes to leave.
         let k = if p < 1.0 { p.max(-0.4) } else { 1.0 + (p - 1.0).min(0.6) * 0.7 };
         let angle = self.angle[0].mix(self.angle[1], k);
         let k_push = k.clamp(-0.4, 1.4) - 0.5;
         let mut pose: Option<Pose> = None;
+        let mut round = 0.0;
         for look in &self.looks {
             let k = match pose {
                 None => 1.0,
@@ -294,12 +353,14 @@ impl Station {
                 Some(p) if k < 1.0 => p.mix(&next, k),
                 _ => next,
             });
+            round += ((look.turn[0] - round + PI).rem_euclid(TAU) - PI) * k.min(1.0);
         }
-        pose.unwrap_or(Pose {
+        let pose = pose.unwrap_or(Pose {
             focus: self.base,
             dist: 10.0,
             angle,
-        })
+        });
+        (pose, round)
     }
 
     /// Moves everything from the line's own frame to where it stands in the world.
@@ -324,9 +385,24 @@ impl Station {
         self.yaw += yaw;
     }
 
-    /// The last time anything of it comes on.
-    pub fn settled(&self) -> f32 {
-        self.pieces.iter().map(|p| p.on + 0.4).fold(self.start, f32::max)
+    /// Its words, without pictograms, labels and ad-libs.
+    pub fn words(&self) -> impl Iterator<Item = &Piece> {
+        self.pieces.iter().filter(|p| p.of != usize::MAX && p.life.is_none())
+    }
+
+    /// When its first word is sung.
+    pub fn first(&self) -> f32 {
+        let first = self.words().map(|p| p.sung).fold(f32::MAX, f32::min);
+        if first == f32::MAX {
+            self.start
+        } else {
+            first
+        }
+    }
+
+    /// When all of its words have been sung and read.
+    pub fn read(&self) -> f32 {
+        self.words().map(|p| p.sung + p.hold.clamp(0.2, 0.42)).fold(self.start, f32::max)
     }
 
 }
@@ -345,7 +421,7 @@ pub fn between(from: &Pose, to: &Pose, k: f32, hump: f32) -> Pose {
     pose
 }
 
-/// How far a flight that takes `dur` and should end just after `start` has come at `t`.
-pub fn flown(t: f32, start: f32, dur: f32) -> f32 {
-    ((t - start + dur * 0.62) / dur.max(0.01)).clamp(0.0, 1.0)
+/// How far a flight that sets off at `from` and takes `dur` has come at `t`.
+pub fn flown(t: f32, from: f32, dur: f32) -> f32 {
+    ((t - from) / dur.max(0.01)).clamp(0.0, 1.0)
 }

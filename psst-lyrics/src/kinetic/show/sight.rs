@@ -1,0 +1,592 @@
+//! Whether what is sung can be read. For a frame the show has laid out: how much of each word
+//! is in the picture, with nothing in front of it, and how large it is. For tests and for
+//! whoever tunes the staging; nothing of this runs while a song plays.
+
+use std::collections::HashMap;
+
+use glam::{Mat4, Vec3, Vec4};
+
+use super::{
+    kit::Kit,
+    motion::smooth,
+    staging::Staging,
+    station::{Piece, Station},
+    Show,
+};
+use crate::{
+    kinetic::film::Film,
+    space::{Body, Camera, Engine, List, MeshId},
+    text::TextEngine,
+};
+
+/// Something solid, near enough for judging a line by: a box, or an upright drum.
+struct Lump {
+    back: Mat4,
+    lo: Vec3,
+    hi: Vec3,
+    round: bool,
+    middle: Vec3,
+    radius: f32,
+    on: f32,
+    off: f32,
+    /// Which piece it is, or none.
+    piece: usize,
+}
+
+impl Lump {
+    fn new(m: Mat4, lo: Vec3, hi: Vec3) -> Self {
+        let half = (hi - lo) * 0.5;
+        Self {
+            back: m.inverse(),
+            lo,
+            hi,
+            round: false,
+            middle: m.transform_point3((lo + hi) * 0.5),
+            radius: (m.x_axis.truncate() * half.x).length() + (m.y_axis.truncate() * half.y).length() + (m.z_axis.truncate() * half.z).length(),
+            on: f32::MIN,
+            off: f32::MAX,
+            piece: usize::MAX,
+        }
+    }
+
+    /// The solids of one of the kit's meshes, when it hides anything.
+    fn of(kit: &Kit, mesh: MeshId, m: Mat4) -> Option<Self> {
+        if [kit.pipe, kit.arch, kit.gothic, kit.hoop, kit.donut, kit.frame, kit.ray].contains(&mesh) || m.determinant().abs() < 1e-9 {
+            return None;
+        }
+        let half = Vec3::new(0.5, 0.5, if mesh == kit.quad { 0.01 } else { 0.5 });
+        let mut lump = Self::new(m, -half, half);
+        lump.round = mesh == kit.drum || mesh == kit.ball || mesh == kit.cone;
+        Some(lump)
+    }
+
+    /// Whether it stands between `eye` and `at`.
+    fn hides(&self, eye: Vec3, at: Vec3) -> bool {
+        let d = at - eye;
+        let k = ((self.middle - eye).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+        if (eye + d * k).distance_squared(self.middle) > self.radius * self.radius {
+            return false;
+        }
+        let (a, w) = (self.back.transform_point3(eye), self.back.transform_vector3(d));
+        let (mut near, mut far) = (0.0f32, 0.985f32);
+        for i in 0..3 {
+            if w[i].abs() < 1e-9 {
+                if a[i] < self.lo[i] || a[i] > self.hi[i] {
+                    return false;
+                }
+                continue;
+            }
+            let (p, q) = ((self.lo[i] - a[i]) / w[i], (self.hi[i] - a[i]) / w[i]);
+            near = near.max(p.min(q));
+            far = far.min(p.max(q));
+        }
+        if near > far {
+            return false;
+        }
+        if !self.round {
+            return true;
+        }
+        // Through the drum itself, not only the box round it.
+        let (ax, az, wx, wz) = (a.x, a.z, w.x, w.z);
+        let len = wx * wx + wz * wz;
+        let k = if len > 1e-9 { (-(ax * wx + az * wz) / len).clamp(near, far) } else { near };
+        (ax + wx * k).hypot(az + wz * k) < 0.5
+    }
+}
+
+/// The place of a point of a word, `x` and `y` of the way from its middle to its edges.
+fn point(p: &Piece, x: f32, y: f32, z: f32) -> Vec3 {
+    let (w, h) = (p.word.width() * p.size * 0.5, p.word.height() * p.size * 0.5);
+    let (x, y) = (x * w, y * h);
+    let local = if p.bend != 0.0 {
+        let r = 1.0 / p.bend;
+        let a = x / r;
+        Vec3::new((r + z) * a.sin(), y, (r + z) * a.cos() - r)
+    } else {
+        Vec3::new(x, y, z)
+    };
+    p.place.transform_point3(local)
+}
+
+/// The points of a word its reader needs.
+const POINTS: [[f32; 2]; 9] = [[-0.86, -0.5], [-0.86, 0.5], [-0.45, 0.0], [0.0, -0.5], [0.0, 0.5], [0.45, 0.0], [0.86, -0.5], [0.86, 0.5], [0.2, 0.0]];
+
+fn lumps(st: &Station, kit: &Kit) -> Vec<Lump> {
+    let mut out = Vec::new();
+    for p in &st.props {
+        if p.how.clear {
+            continue;
+        }
+        if let Some(mut l) = Lump::of(kit, p.mesh, p.place) {
+            (l.on, l.off) = (p.on, p.off);
+            out.push(l);
+        }
+    }
+    for (i, p) in st.pieces.iter().enumerate() {
+        let (w, h) = (p.word.width() * p.size * 0.5, p.word.height() * p.size * 0.5);
+        let mut add = |m: Mat4, half: f32| {
+            let mut l = Lump::new(m, Vec3::new(-half, -h * 0.94, -p.deep), Vec3::new(half, h * 0.94, 0.0));
+            (l.on, l.off, l.piece) = (p.sung - 0.03, p.off, i);
+            out.push(l);
+        };
+        if p.bend == 0.0 {
+            add(p.place, w * 0.98);
+            continue;
+        }
+        let n = 5;
+        for k in 0..n {
+            let x = ((k as f32 + 0.5) / n as f32 * 2.0 - 1.0) * w;
+            let r = 1.0 / p.bend;
+            let turn = glam::Quat::from_rotation_y(x / r);
+            let at = Vec3::new(r * (x / r).sin(), 0.0, r * (x / r).cos() - r);
+            add(p.place * Mat4::from_rotation_translation(turn, at), w / n as f32);
+        }
+    }
+    out
+}
+
+/// How well a line can be read from where its camera is as each word is sung: near 1 when
+/// every one is in the picture, uncovered, facing the reader and large enough.
+pub(super) fn judge(st: &Station, kit: &Kit, aspect: f32, until: f32) -> f32 {
+    let lumps = lumps(st, kit);
+    let (mut sum, mut least, mut n) = (0.0f32, 1.0f32, 0);
+    for (i, p) in st.pieces.iter().enumerate() {
+        if p.of == usize::MAX || p.life.is_some() {
+            continue;
+        }
+        let (mut own, mut moments) = (0.0, 0);
+        for d in [0.1, 0.28, 0.46] {
+            let t = p.sung + d;
+            if moments > 0 && t > until - 0.05 {
+                break;
+            }
+            moments += 1;
+            let camera = st.pose(t, aspect).camera();
+            let mut seen = 0;
+            for [x, y] in POINTS {
+                let at = point(p, x, y, 0.0);
+                let (px, py, z) = camera.project(at, aspect);
+                if z <= 0.1 || px.abs() > 0.985 || py.abs() > 0.985 {
+                    continue;
+                }
+                if !lumps.iter().any(|l| l.piece != i && t >= l.on && t < l.off && l.hides(camera.eye, at)) {
+                    seen += 1;
+                }
+            }
+            let to = (camera.eye - p.middle()).normalize_or_zero();
+            let square = if p.bend != 0.0 { 1.0 } else { p.place.transform_vector3(Vec3::Z).normalize_or_zero().dot(to) };
+            let (a, b) = (camera.project(point(p, 0.0, -1.0, 0.0), aspect), camera.project(point(p, 0.0, 1.0, 0.0), aspect));
+            let high = ((b.0 - a.0) * aspect).hypot(b.1 - a.1) * 0.5;
+            let large = smooth((high - 0.022) / 0.026);
+            own += seen as f32 / POINTS.len() as f32 * large * smooth((square - 0.12) / 0.3);
+        }
+        let own = own / moments.max(1) as f32;
+        sum += own;
+        least = least.min(own);
+        n += 1;
+    }
+    if n == 0 {
+        return 1.0;
+    }
+    0.65 * sum / n as f32 + 0.35 * least
+}
+
+/// Takes away what stands between the camera and a word as it is sung, and what hangs on it.
+pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspect: f32) -> usize {
+    // From the eye to every word, with how much room it takes there.
+    let mut ways: Vec<(Vec3, Vec3, f32, usize, usize, Mat4)> = Vec::new();
+    for (j, st) in stations.iter().enumerate() {
+        for (i, p) in st.pieces.iter().enumerate() {
+            if p.of == usize::MAX && p.life.is_none() {
+                continue;
+            }
+            let last = (p.sung + 0.5).min(st.end - 0.02).max(p.sung + 0.05);
+            for t in [p.sung + 0.05, last] {
+                let spin = st.spin(t, aspect).unwrap_or(Mat4::IDENTITY);
+                ways.push((st.pose(t, aspect).camera().eye, spin.transform_point3(p.middle()), p.radius(), j, i, spin));
+            }
+        }
+    }
+    let mut gone: Vec<Lump> = Vec::new();
+    list.retain(|mesh, how, body| {
+        if how.clear {
+            return true;
+        }
+        let m = matrix(body);
+        let Some(lump) = Lump::of(kit, mesh, m) else { return true };
+        // The walls and the ground stay.
+        if lump.radius > 14.0 {
+            return true;
+        }
+        let blocks = ways.iter().any(|(eye, middle, r, j, i, spin)| {
+            let d = *middle - *eye;
+            let k = ((lump.middle - *eye).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            if (*eye + d * k).distance(lump.middle) > lump.radius + r * k + 0.1 {
+                return false;
+            }
+            let p = &stations[*j].pieces[*i];
+            POINTS.iter().any(|[x, y]| lump.hides(*eye, spin.transform_point3(point(p, *x, *y, 0.0))))
+        });
+        if blocks {
+            gone.push(lump);
+        }
+        !blocks
+    });
+    if !gone.is_empty() {
+        // A screen without its box, a cone without its speaker.
+        list.retain(|_, _, body| {
+            let at = body.at();
+            !gone.iter().any(|l| {
+                let p = l.back.transform_point3(at);
+                p.x.abs() < 0.62 && p.y.abs() < 0.62 && p.z.abs() < 0.75
+            })
+        });
+    }
+    gone.len()
+}
+
+/// What stands in front of a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum By {
+    /// Another word of the same line, or of one before it.
+    Line,
+    Before,
+    /// Something that belongs to a line: a block, a photograph.
+    Prop,
+    /// The place itself.
+    Set,
+}
+
+/// How well one word can be read at one moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Sight {
+    pub shot: usize,
+    pub word: usize,
+    /// The parts of it that can be seen, that are outside the picture, and that are covered.
+    pub seen: f32,
+    pub out: f32,
+    pub hidden: f32,
+    pub by: Option<(By, MeshId)>,
+    /// Its height in heights of the picture.
+    pub high: f32,
+    /// How squarely it faces the camera, 0 edge-on, below that from behind.
+    pub square: f32,
+}
+
+/// Which bodies of a frame belong to which word.
+#[derive(Clone, Debug)]
+pub(super) struct Mark {
+    pub station: usize,
+    /// The piece, or none for a prop.
+    pub piece: Option<usize>,
+    pub bodies: std::ops::Range<usize>,
+}
+
+/// A body as rays meet it.
+struct Solid {
+    mesh: MeshId,
+    middle: Vec3,
+    radius: f32,
+    /// From the world into the mesh.
+    back: Mat4,
+    lo: Vec3,
+    hi: Vec3,
+    owner: usize,
+}
+
+fn matrix(b: &Body) -> Mat4 {
+    Mat4::from_cols(Vec4::from(b.rows[0]), Vec4::from(b.rows[1]), Vec4::from(b.rows[2]), Vec4::W).transpose()
+}
+
+/// The share of the way from `a` to `b` at which the triangle is met.
+fn meets(a: Vec3, d: Vec3, [p, q, r]: [Vec3; 3]) -> Option<f32> {
+    let (e, f) = (q - p, r - p);
+    let h = d.cross(f);
+    let det = e.dot(h);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let s = (a - p) / det;
+    let u = s.dot(h);
+    let k = s.cross(e);
+    let v = d.dot(k);
+    let t = f.dot(k);
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then_some(t)
+}
+
+/// A letter that is asked about: its place among the solids, its mesh and where it stands.
+type Asked = (usize, MeshId, Mat4);
+
+struct Room<'a> {
+    engine: &'a Engine,
+    solids: Vec<Solid>,
+    bounds: HashMap<MeshId, (Vec3, Vec3)>,
+}
+
+impl<'a> Room<'a> {
+    fn new(engine: &'a Engine) -> Self {
+        Self {
+            engine,
+            solids: Vec::new(),
+            bounds: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, mesh: MeshId, body: &Body, owner: usize) {
+        // What has crumbled hides nothing.
+        if body.fx[0] > 0.5 && body.fx[0] <= 1.0 {
+            return;
+        }
+        let engine = self.engine;
+        let (lo, hi) = *self.bounds.entry(mesh).or_insert_with(|| {
+            engine
+                .triangles(mesh)
+                .flatten()
+                .fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)))
+        });
+        if lo.x > hi.x {
+            return;
+        }
+        let m = matrix(body);
+        if m.determinant().abs() < 1e-9 {
+            return;
+        }
+        let half = (hi - lo) * 0.5;
+        let radius = (m.x_axis.truncate() * half.x).length() + (m.y_axis.truncate() * half.y).length() + (m.z_axis.truncate() * half.z).length();
+        self.solids.push(Solid {
+            mesh,
+            middle: m.transform_point3((lo + hi) * 0.5),
+            radius,
+            back: m.inverse(),
+            lo: lo - 1e-3,
+            hi: hi + 1e-3,
+            owner,
+        });
+    }
+
+    /// What is met first on the way from `eye` to `at`, leaving out body `own`.
+    fn between(&self, eye: Vec3, at: Vec3, own: usize) -> Option<usize> {
+        let d = at - eye;
+        let len = d.length_squared().max(1e-6);
+        self.solids.iter().enumerate().position(|(i, s)| {
+            if i == own {
+                return false;
+            }
+            let k = ((s.middle - eye).dot(d) / len).clamp(0.0, 1.0);
+            if (eye + d * k).distance_squared(s.middle) > s.radius * s.radius {
+                return false;
+            }
+            let (a, w) = (s.back.transform_point3(eye), s.back.transform_vector3(d));
+            // The box first.
+            let (mut near, mut far) = (0.0f32, 0.995f32);
+            for i in 0..3 {
+                if w[i].abs() < 1e-9 {
+                    if a[i] < s.lo[i] || a[i] > s.hi[i] {
+                        return false;
+                    }
+                    continue;
+                }
+                let (p, q) = ((s.lo[i] - a[i]) / w[i], (s.hi[i] - a[i]) / w[i]);
+                near = near.max(p.min(q));
+                far = far.min(p.max(q));
+            }
+            near <= far && self.engine.triangles(s.mesh).any(|tri| meets(a, w, tri).is_some_and(|t| t > 1e-3 && t < 0.995))
+        })
+    }
+}
+
+/// Points spread over the face of a letter, in its mesh.
+fn face(engine: &Engine, mesh: MeshId) -> Vec<Vec3> {
+    let mut parts: Vec<(f32, Vec3)> = Vec::new();
+    let mut total = 0.0;
+    for [a, b, c] in engine.face(mesh) {
+        total += (b - a).cross(c - a).length();
+        parts.push((total, (a + b + c) / 3.0));
+    }
+    let n = 7;
+    (0..n)
+        .filter_map(|i| {
+            let want = total * (i as f32 + 0.5) / n as f32;
+            parts.iter().find(|p| p.0 >= want).map(|p| p.1)
+        })
+        .collect()
+}
+
+impl Show {
+    /// Keeps what [`Self::sights`] needs of every frame from here on.
+    pub fn watch(&mut self) {
+        self.watched = true;
+        self.built.clear();
+    }
+
+    /// How well every word of the line that is on can be read in the frame laid out last, of
+    /// those sung by `t`.
+    pub fn sights(&self, engine: &Engine, film: &Film, t: f32) -> Vec<Sight> {
+        let Some(still) = &self.still else { return Vec::new() };
+        let Some(built) = self.act(still.act) else { return Vec::new() };
+        let camera: &Camera = &still.camera;
+        let aspect = self.aspect;
+        let mut room = Room::new(engine);
+        let mut owners: Vec<(By, usize)> = vec![(By::Set, usize::MAX)];
+        for (mesh, body) in &built.solids {
+            room.add(*mesh, body, 0);
+        }
+        let on = built.stations.iter().rposition(|s| s.start <= t + 1e-3).unwrap_or(0);
+        let items: Vec<_> = self.list.items().collect();
+        // Where each letter that is asked about stands among the solids.
+        let mut words: Vec<(usize, Vec<Asked>)> = Vec::new();
+        for m in &self.marks {
+            let by = match m.piece {
+                None => By::Prop,
+                Some(_) if m.station == on => By::Line,
+                Some(_) => By::Before,
+            };
+            owners.push((by, m.station));
+            let owner = owners.len() - 1;
+            let mut own = Vec::new();
+            for (mesh, how, body) in &items[m.bodies.clone()] {
+                if how.clear {
+                    continue;
+                }
+                let before = room.solids.len();
+                room.add(*mesh, body, owner);
+                if room.solids.len() > before {
+                    own.push((before, *mesh, matrix(body)));
+                }
+            }
+            if let (Some(k), true) = (m.piece, m.station == on) {
+                let p = &built.stations[on].pieces[k];
+                if p.of != usize::MAX && p.life.is_none() {
+                    // Copies behind it and sparks are not the word.
+                    own.truncate(p.word.letters.len() * (1 + p.trail.0 as usize));
+                    if p.trail.0 > 0 {
+                        own = own.into_iter().step_by(1 + p.trail.0 as usize).collect();
+                    }
+                    words.push((k, own));
+                }
+            }
+        }
+        let shot = built.stations[on].shot;
+        let mut out = Vec::new();
+        for (k, letters) in words {
+            let st = &built.stations[on];
+            let spin = st.spin(t, aspect).unwrap_or(Mat4::IDENTITY);
+            let p = &Piece { place: spin * st.pieces[k].place, ..st.pieces[k].clone() };
+            if film.shots[shot].words.get(p.of).is_none_or(|w| w.at > t) {
+                continue;
+            }
+            let (mut n, mut seen, mut off, mut hidden) = (0, 0, 0, 0);
+            let mut why: HashMap<(By, MeshId), usize> = HashMap::new();
+            for (own, mesh, m) in &letters {
+                for q in face(engine, *mesh) {
+                    let at = m.transform_point3(q);
+                    n += 1;
+                    let (x, y, z) = camera.project(at, aspect);
+                    if z <= 0.05 || x.abs() > 1.0 || y.abs() > 1.0 {
+                        off += 1;
+                        continue;
+                    }
+                    match room.between(camera.eye, at, *own) {
+                        Some(i) => {
+                            hidden += 1;
+                            let s = &room.solids[i];
+                            *why.entry((owners[s.owner].0, s.mesh)).or_default() += 1;
+                        }
+                        None => seen += 1,
+                    }
+                }
+            }
+            let part = |k: i32| if n == 0 { 0.0 } else { k as f32 / n as f32 };
+            let [a, _, _, d] = p.corners();
+            let (a, d) = (camera.project(a, aspect), camera.project(d, aspect));
+            let to = (camera.eye - p.middle()).normalize_or_zero();
+            out.push(Sight {
+                shot,
+                word: p.of,
+                seen: part(seen),
+                out: part(off),
+                hidden: part(hidden),
+                by: why.into_iter().max_by_key(|w| w.1).map(|w| w.0),
+                high: ((d.0 - a.0) * aspect).hypot(d.1 - a.1) * 0.5,
+                square: p.place.transform_vector3(Vec3::Z).normalize_or_zero().dot(to),
+            });
+        }
+        out
+    }
+
+    /// Looks at every word of the film as it is sung and says which cannot be read, one line
+    /// each, after a line with how many there are.
+    pub fn audit(&mut self, film: &Film, text: &mut TextEngine, engine: &mut Engine, size: [f32; 2], options: &super::Options) -> Vec<String> {
+        self.watch();
+        let mut bad: Vec<(Staging, String)> = Vec::new();
+        let (mut all, mut empty) = (0, 0);
+        for (i, shot) in film.shots.iter().enumerate() {
+            let end = film.shots.get(i + 1).map_or(film.duration, |s| s.start);
+            // A few moments from when it is sung on.
+            let mut looks: HashMap<usize, Vec<(f32, Sight)>> = HashMap::new();
+            let mut times: Vec<f32> = shot.words.iter().flat_map(|w| (3..=11).map(|d| w.at + d as f32 * 0.05)).filter(|t| *t < end - 0.02).collect();
+            times.sort_by(f32::total_cmp);
+            times.dedup_by(|a, b| *a - *b < 0.03);
+            let mut line: Vec<(f32, f32)> = Vec::new();
+            for t in times {
+                self.compose(film, text, engine, t, size, options);
+                let sights = self.sights(engine, film, t);
+                line.push((t, sights.iter().map(|s| if s.high > 0.03 { s.seen } else { 0.0 }).fold(0.0, f32::max)));
+                for s in sights {
+                    if s.shot == i && t > shot.words[s.word].at + 0.1 && t < shot.words[s.word].at + 0.62 {
+                        looks.entry(s.word).or_default().push((t - shot.words[s.word].at, s));
+                    }
+                }
+            }
+            empty += line.iter().filter(|l| l.1 < 0.5).count();
+            let what = self.describe(film, shot.start + 0.01);
+            let act = self.act_at(shot.start + 0.01);
+            let staging = self.act(act).and_then(|b| b.stations.iter().find(|s| s.shot == i)).map_or(Staging::Break, |s| s.staging);
+            if matches!(staging, Staging::Title | Staging::Break | Staging::Outro) {
+                continue;
+            }
+            for (k, w) in shot.words.iter().enumerate().filter(|(_, w)| !w.aside && w.at + 0.2 < end) {
+                all += 1;
+                let at = w.at;
+                let Some(own) = looks.get(&k) else {
+                    bad.push((staging, format!("{at:7.2} {what}: word {k} is not there")));
+                    continue;
+                };
+                let n = own.len() as f32;
+                let mean = |f: fn(&Sight) -> f32| own.iter().map(|(_, s)| f(s)).sum::<f32>() / n;
+                let (seen, out, hidden) = (mean(|s| s.seen), mean(|s| s.out), mean(|s| s.hidden));
+                let high = own.iter().map(|(_, s)| s.high).fold(0.0, f32::max);
+                let square = own.iter().map(|(_, s)| s.square).fold(-1.0, f32::max);
+                let by = own.iter().filter(|(_, s)| s.by.is_some()).max_by(|a, b| a.1.hidden.total_cmp(&b.1.hidden)).and_then(|(_, s)| s.by);
+                if seen < 0.7 || high < 0.034 || square < 0.25 {
+                    let steps: Vec<String> = own.iter().map(|(d, s)| format!("{d:.2}:{:.0}", s.seen * 100.0)).collect();
+                    bad.push((
+                        staging,
+                        format!(
+                            "{at:7.2} {what}: word {k} of {} seen {seen:.2} ({}), {out:.2} outside, {hidden:.2} hidden{}, {:.2} not there, {high:.3} high, faces {square:.2}",
+                            shot.words.len(),
+                            steps.join(" "),
+                            by.map_or(String::new(), |(b, m)| format!(" by {b:?} {}", self.kit.name(m))),
+                            1.0 - seen - out - hidden,
+                        ),
+                    ));
+                }
+            }
+        }
+        let mut count: Vec<(Staging, usize)> = Vec::new();
+        for (s, _) in &bad {
+            match count.iter_mut().find(|c| c.0 == *s) {
+                Some(c) => c.1 += 1,
+                None => count.push((*s, 1)),
+            }
+        }
+        count.sort_by_key(|c| std::cmp::Reverse(c.1));
+        let mut out = vec![format!(
+            "{} of {all} words cannot be read well ({:.1}%), {empty} moments with nothing to read; {count:?}",
+            bad.len(),
+            bad.len() as f32 * 100.0 / all.max(1) as f32
+        )];
+        out.extend(bad.into_iter().map(|b| b.1));
+        out
+    }
+}

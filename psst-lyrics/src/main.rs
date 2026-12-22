@@ -40,6 +40,7 @@ fn run() -> Result<(), String> {
     let mut shot = Shot::default();
     let mut film: Option<PathBuf> = None;
     let mut film_bench: Option<usize> = None;
+    let mut audit = false;
     let mut film_shot = FilmShot::default();
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
@@ -98,6 +99,7 @@ fn run() -> Result<(), String> {
                     .parse()
                     .map_err(|_| "--into needs seconds")?
             }
+            "--audit" => audit = true,
             "--all-kinds" => film_shot.all_kinds = true,
             "--song" => film_shot.song = Some(PathBuf::from(value("--song")?)),
             "--clip" => {
@@ -165,6 +167,10 @@ fn run() -> Result<(), String> {
     film_shot.width = shot.width;
     film_shot.height = shot.height;
     film_shot.track = shot.track;
+    if audit {
+        println!("{}", psst_lyrics::film_audit(&film_shot)?);
+        return Ok(());
+    }
     if let Some(out) = film {
         return psst_lyrics::film_sheet(&film_shot, &out);
     }

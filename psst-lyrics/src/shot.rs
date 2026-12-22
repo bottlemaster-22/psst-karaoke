@@ -833,6 +833,21 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         .map_err(|err| format!("cannot save {}: {err}", out.display()))
 }
 
+/// Which words of a song's film cannot be read as they are sung, one line each, without
+/// saying what they are.
+pub fn film_audit(shot: &FilmShot) -> Result<String, String> {
+    let (device, queue) = gpu()?;
+    let (film, photos) = match &shot.song {
+        Some(dir) => song_film(dir, shot)?,
+        None => demo_film(shot)?,
+    };
+    let mut player = Kinetic::new(kinetic::Backstage::new(device, queue, FORMAT), shot.width, shot.height);
+    let only = |name: &str| std::env::var(name).unwrap_or_default();
+    player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
+    player.set_film(Some(Arc::new(film)), &photos);
+    Ok(player.audit().join("\n"))
+}
+
 /// The CPU cost of Dynamic Lyrics frames: composing, uploading and recording.
 pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let (device, queue) = gpu()?;

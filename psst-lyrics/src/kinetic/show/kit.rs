@@ -70,6 +70,27 @@ fn torn(seed: u32, rough: f32, corner: f32, foot: f32) -> Mesh {
 }
 
 impl Kit {
+    /// What a mesh of the kit is called, for whoever checks the staging.
+    pub fn name(&self, id: MeshId) -> &'static str {
+        let all = [
+            (self.quad, "quad"),
+            (self.cube, "cube"),
+            (self.block, "block"),
+            (self.drum, "drum"),
+            (self.cone, "cone"),
+            (self.ball, "ball"),
+            (self.donut, "donut"),
+            (self.hoop, "hoop"),
+            (self.pipe, "pipe"),
+            (self.arch, "arch"),
+            (self.gothic, "gothic"),
+            (self.frame, "frame"),
+            (self.star, "star"),
+            (self.ray, "ray"),
+        ];
+        all.iter().find(|m| m.0 == id).map_or(if self.sheets.contains(&id) { "sheet" } else { "letter" }, |m| m.1)
+    }
+
     pub fn new(engine: &mut Engine) -> Self {
         let solid = |rings: Vec<Vec<Vec2>>| {
             mesh::extrude(

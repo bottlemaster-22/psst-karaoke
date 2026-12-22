@@ -273,29 +273,25 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
             last = [Some(way), last[0]];
         }
         let calm = 1.0 - energy;
-        let before = (i > 0).then(|| {
-            let s = &stations[i - 1];
-            (stations[i].start - s.settled().min(stations[i].start - 0.25)).max(0.25)
-        });
+        // There as the first word is; not off before the last one could be read.
+        let free = if i > 0 { stations[i - 1].read() } else { 0.0 };
         let st = &mut stations[i];
         st.travel = if i == 0 || parts[i].cut {
             Travel::Cut
         } else {
-            let dur = match way {
+            let want = match way {
                 Move::Here => lerp(0.34, 0.6, calm),
-                Move::Through => lerp(0.6, 1.25, calm),
-                Move::TurnLeft | Move::TurnRight => lerp(0.5, 1.1, calm),
-                _ => lerp(0.46, 1.0, calm),
+                Move::Through => lerp(0.55, 1.05, calm),
+                Move::TurnLeft | Move::TurnRight => lerp(0.46, 0.95, calm),
+                _ => lerp(0.42, 0.9, calm),
             };
-            let dur = dur.min(before.unwrap_or(1.0) / 0.62 + 0.12).max(0.3);
-            // A narrow picture shows less on the way: there by the time the first word is.
-            let first = st.pieces.iter().map(|p| p.on + p.come.lead()).fold(f32::MAX, f32::min) - st.start;
-            let dur = if aspect < 0.9 { dur.min((first.max(0.0) + 0.16) / 0.38) } else { dur };
+            let there = (st.first() + 0.05).max(st.start);
+            let from = (there - want).max(free).min(there - 0.28);
             let hump = match way {
                 Move::Through | Move::Here | Move::TurnLeft | Move::TurnRight => 0.0,
                 _ => rng.range(0.02, 0.22),
             };
-            Travel::Fly { dur, hump }
+            Travel::Fly { from, dur: there - from, hump }
         };
         if i > 0 {
             let (before, rest) = stations.split_at_mut(i);
@@ -311,8 +307,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
                     } else {
                         rng.weighted(&[(Go::Dust, 1.4), (Go::Fold, 0.7), (Go::Drop, 0.4)])
                     };
-                    let early = if go == Go::Cut { 0.0 } else { 0.16 };
-                    clear_out(old, next.start - early, go);
+                    clear_out(old, next.travel.sets_off(next.start), go);
                 }
             }
         }
@@ -332,11 +327,11 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
             let r = s.length() * 0.42;
             out.push((at, r, at, r));
         }
-        if let (Travel::Fly { dur, hump }, true) = (st.travel, i > 0) {
+        if let (Travel::Fly { from, dur, hump }, true) = (st.travel, i > 0) {
             let mut was: Option<Vec3> = None;
             for k in 0..=6 {
-                let t = st.start + (k as f32 / 6.0 - 0.62) * dur;
-                let pose = between(&stations[i - 1].pose(t, aspect), &st.pose(t, aspect), flown(t, st.start, dur), hump);
+                let t = from + k as f32 / 6.0 * dur;
+                let pose = between(&stations[i - 1].pose(t, aspect), &st.pose(t, aspect), flown(t, from, dur), hump);
                 let eye = pose.camera().eye;
                 if let Some(was) = was {
                     out.push((was, 1.1, eye, 1.1));

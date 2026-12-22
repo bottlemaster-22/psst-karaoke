@@ -157,6 +157,13 @@ impl Kinetic {
         self.film.as_ref().map_or(String::new(), |f| self.show.describe(f, t))
     }
 
+    /// Which words of the film cannot be read as they are sung.
+    pub fn audit(&mut self) -> Vec<String> {
+        let Some(film) = self.film.clone() else { return Vec::new() };
+        let size = [self.width as f32, self.height as f32];
+        self.show.audit(&film, &mut self.text, &mut self.engine, size, &self.options)
+    }
+
     /// How many bodies the last frame drew beside its set.
     pub fn bodies(&self) -> usize {
         self.show.bodies()

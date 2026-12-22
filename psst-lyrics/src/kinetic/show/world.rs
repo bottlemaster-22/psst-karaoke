@@ -421,6 +421,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
     let chrome = matches!(film.look, Look::Chrome);
     let mut s = Style {
         big: typo.big,
+        key_face: typo.key,
         small: typo.small,
         word: print(t.ink, black),
         key: print(t.pop, shade(t.pop)),

@@ -235,63 +235,35 @@ pub fn scheme_for(look: Look, energy: f32, cover: Option<CoverColour>, rng: &mut
 }
 
 /// The type for a look.
-pub fn typo_for(look: Look, rng: &mut Rng) -> Typo {
+pub fn typo_for(look: Look, mood: Mood, rng: &mut Rng) -> Typo {
     let pick = |rng: &mut Rng, faces: &[Face]| faces[rng.below(faces.len())];
-    match look {
-        Look::Poster | Look::Cover => Typo {
-            big: pick(rng, &[Face::Anton, Face::Anton, Face::BarlowCondensed]),
-            small: Face::Inter,
-            flair: pick(rng, &[Face::Caveat, Face::PermanentMarker]),
-            glow: false,
-        },
-        Look::Street | Look::Zine => Typo {
-            big: pick(rng, &[Face::Anton, Face::BarlowCondensed]),
-            small: Face::Inter,
-            flair: Face::PermanentMarker,
-            glow: false,
-        },
-        Look::Neon => Typo {
-            big: pick(rng, &[Face::Unbounded, Face::Syne]),
-            small: Face::Inter,
-            flair: Face::Pacifico,
-            glow: true,
-        },
-        Look::Chrome => Typo {
-            big: Face::Unbounded,
-            small: Face::Inter,
-            flair: Face::Pacifico,
-            glow: false,
-        },
-        Look::Gothic => Typo {
-            big: Face::Anton,
-            small: Face::Inter,
-            flair: Face::Pirata,
-            glow: false,
-        },
-        Look::Dream => Typo {
-            big: Face::DmSerif,
-            small: Face::Inter,
-            flair: Face::DmSerifItalic,
-            glow: true,
-        },
-        Look::Film | Look::Editorial => Typo {
-            big: pick(rng, &[Face::DmSerif, Face::YoungSerif]),
-            small: Face::Inter,
-            flair: Face::DmSerifItalic,
-            glow: false,
-        },
-        Look::Retro => Typo {
-            big: Face::Poppins,
-            small: Face::Poppins,
-            flair: Face::Shrikhand,
-            glow: false,
-        },
-        Look::Swiss => Typo {
-            big: Face::ArchivoBlack,
-            small: Face::Inter,
-            flair: Face::SpaceMono,
-            glow: false,
-        },
+    let hard = matches!(mood, Mood::Grim | Mood::Hype);
+    // Heavy capitals for what is stressed, and for the words between them something that is
+    // their opposite: an italic with thick and thin, a typewriter, a plain grotesque.
+    let (big, small, flair) = match look {
+        Look::Poster | Look::Cover => (pick(rng, &[Face::Anton, Face::Anton, Face::BarlowCondensed]), pick(rng, &[Face::Playfair, Face::Playfair, Face::Inter]), Face::PermanentMarker),
+        Look::Street => (pick(rng, &[Face::Anton, Face::BarlowCondensed]), Face::Playfair, Face::Pirata),
+        Look::Zine => (pick(rng, &[Face::Anton, Face::BarlowCondensed]), Face::SpecialElite, Face::PermanentMarker),
+        Look::Neon => (pick(rng, &[Face::Unbounded, Face::Syne]), Face::SpaceMono, Face::Pacifico),
+        Look::Chrome => (Face::Unbounded, Face::SpaceMono, Face::Pacifico),
+        Look::Gothic => (Face::Anton, Face::DmSerifItalic, Face::Pirata),
+        Look::Dream => (Face::DmSerif, Face::DmSerifItalic, Face::DmSerifItalic),
+        Look::Film | Look::Editorial => (pick(rng, &[Face::DmSerif, Face::YoungSerif]), Face::DmSerifItalic, Face::DmSerifItalic),
+        Look::Retro => (Face::Poppins, Face::Shrikhand, Face::Shrikhand),
+        Look::Swiss => (Face::ArchivoBlack, Face::Inter, Face::SpaceMono),
+    };
+    let key = match look {
+        Look::Gothic => Face::Pirata,
+        Look::Street if hard && rng.chance(0.35) => Face::Pirata,
+        Look::Retro => Face::Shrikhand,
+        _ => big,
+    };
+    Typo {
+        big,
+        key,
+        small,
+        flair,
+        glow: matches!(look, Look::Neon | Look::Dream),
     }
 }
 
@@ -440,7 +412,7 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
     if !film.schemes.is_empty() {
         film.worlds = worlds_for(&film.scenes);
     }
-    film.typo = typo_for(film.look, &mut rng);
+    film.typo = typo_for(film.look, film.mood, &mut rng);
     plan_pages(film, &mut rng);
 }
 

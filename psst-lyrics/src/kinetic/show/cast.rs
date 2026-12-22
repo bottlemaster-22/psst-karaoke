@@ -298,7 +298,7 @@ pub fn cast(film: &Film) -> Cast {
 }
 
 /// What a place has no room for, and what it is made for.
-fn room(world: World, staging: Staging) -> f32 {
+pub fn room(world: World, staging: Staging) -> f32 {
     use Staging::*;
     match (world, staging) {
         (World::Sky, Floor | Track | Cube) => 0.0,
@@ -308,12 +308,14 @@ fn room(world: World, staging: Staging) -> f32 {
         (World::Tunnel, Queue | Corridor) => 2.2,
         (World::Tunnel, Stairs | Tower | Track | Ring | Cube) => 0.0,
         (World::Nave, Queue) => 1.5,
-        (World::Nave, Track | Ring | Cube | Stairs) => 0.0,
+        (World::Nave, Track | Stairs) => 0.0,
+        (World::Nave, Ring | Cube) => 0.6,
         (World::City | World::Tunnel, Floor) => 0.35,
         (World::City, Track | Corridor) => 1.4,
         (World::City, Cube | Tower) => 1.1,
         (World::Room, Floor | Poster | Align) => 1.3,
-        (World::Room, Queue | Corridor | Track | Ring | Cube | Stairs | Tower) => 0.0,
+        (World::Room, Queue | Corridor | Track | Stairs) => 0.0,
+        (World::Room, Ring | Cube | Tower) => 0.6,
         (World::Water, Floor | Cube) => 0.0,
         (World::Stage, Queue | Corridor | Track | Stairs | Floor) => 0.0,
         (World::Screens, Queue | Corridor | Stairs | Track) => 0.0,

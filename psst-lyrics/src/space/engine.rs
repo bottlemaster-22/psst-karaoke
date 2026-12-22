@@ -171,6 +171,11 @@ impl List {
         self.items.iter_mut().map(|(_, m, h, b)| (*m, *h, b))
     }
 
+    /// The same to look at only, in the order they were pushed.
+    pub fn items(&self) -> impl Iterator<Item = (MeshId, How, &Body)> {
+        self.items.iter().map(|(_, m, h, b)| (*m, *h, b))
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(MeshId, How, &Body) -> bool) {
         self.items.retain(|(_, m, h, b)| keep(*m, *h, b));
     }
@@ -832,6 +837,25 @@ impl Engine {
         self.spans.truncate(id.0 as usize);
         self.sent.0 = self.sent.0.min(self.vertices.len());
         self.sent.1 = self.sent.1.min(self.indices.len());
+    }
+
+    /// The triangles of a mesh.
+    pub fn triangles(&self, id: MeshId) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+        self.corners(id).map(|t| t.map(|v| Vec3::from(v.pos)))
+    }
+
+    /// The triangles of the side of a mesh that is read, or all of them when it has none.
+    pub fn face(&self, id: MeshId) -> Vec<[Vec3; 3]> {
+        let front = |t: &[Vertex; 3]| t.iter().all(|v| v.normal[3] == 0);
+        let any = self.corners(id).any(|t| front(&t));
+        self.corners(id).filter(|t| !any || front(t)).map(|t| t.map(|v| Vec3::from(v.pos))).collect()
+    }
+
+    fn corners(&self, id: MeshId) -> impl Iterator<Item = [Vertex; 3]> + '_ {
+        let (first, count, base) = self.spans.get(id.0 as usize).map_or((0, 0, 0), |s| (s.first as usize, s.count as usize, s.base as usize));
+        self.indices[first..first + count]
+            .chunks_exact(3)
+            .map(move |t| [t[0], t[1], t[2]].map(|i| self.vertices[base + i as usize]))
     }
 
     /// How many meshes there are.

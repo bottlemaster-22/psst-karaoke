@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use super::music::Music;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 11;
+pub const FILM_VERSION: u32 = 12;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -283,8 +283,9 @@ impl Faces {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Face {
+    #[default]
     Anton,
     ArchivoBlack,
     BarlowCondensed,
@@ -894,6 +895,9 @@ impl Swatch {
 pub struct Typo {
     /// The words that matter, set big.
     pub big: Face,
+    /// The one word a line is built on: mostly the same face, now and then one of its own.
+    #[serde(default)]
+    pub key: Face,
     /// Small words, chips and captions.
     pub small: Face,
     /// Asides and the odd word set apart.
@@ -906,6 +910,7 @@ impl Default for Typo {
     fn default() -> Self {
         Self {
             big: Face::Anton,
+            key: Face::Anton,
             small: Face::Inter,
             flair: Face::Caveat,
             glow: false,
