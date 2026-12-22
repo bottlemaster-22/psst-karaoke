@@ -90,6 +90,49 @@ pub fn lch(l: f32, c: f32, h: f32) -> [f32; 3] {
     linear_of([l, c * cos, c * sin]).map(|v| to_srgb(v.clamp(0.0, 1.0)))
 }
 
+/// The most chroma a screen can show at lightness `l` and hue `h`.
+fn most(l: f32, h: f32) -> f32 {
+    let lab = oklab(lch(l, 0.4, h));
+    chroma(lab)
+}
+
+/// How light a hue is where it is most itself. Reds and blues are deep; a gold or a lime set as
+/// deep as they are is only olive.
+pub fn own_light(h: f32) -> f32 {
+    const AT: [[f32; 2]; 13] = [
+        [0.0, 0.65],
+        [28.0, 0.64],
+        [55.0, 0.73],
+        [80.0, 0.81],
+        [105.0, 0.87],
+        [125.0, 0.83],
+        [145.0, 0.77],
+        [170.0, 0.79],
+        [200.0, 0.80],
+        [235.0, 0.73],
+        [262.0, 0.66],
+        [320.0, 0.67],
+        [360.0, 0.65],
+    ];
+    let h = h.rem_euclid(360.0);
+    let i = AT.partition_point(|row| row[0] <= h).clamp(1, AT.len() - 1);
+    let (a, b) = (AT[i - 1], AT[i]);
+    a[1] + (b[1] - a[1]) * ((h - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0)
+}
+
+/// `c` with the light its hue needs, as rich there as it was, and never darker than it was. A
+/// dark song keeps it a shade deeper.
+pub fn alight(c: [f32; 3], mood: Mood) -> [f32; 3] {
+    let lab = oklab(c);
+    let (much, h) = (chroma(lab), hue(lab));
+    let l = own_light(h) - if mood.dark() { 0.03 } else { 0.0 };
+    if much < 0.03 || l <= lab[0] {
+        return c;
+    }
+    let rich = (much / most(lab[0], h).max(0.01)).min(0.97);
+    lch(l, rich * most(l, h), h)
+}
+
 fn chroma(lab: Lab) -> f32 {
     (lab[1] * lab[1] + lab[2] * lab[2]).sqrt()
 }
@@ -480,6 +523,21 @@ mod tests {
                 assert!((back[k] - c[k]).abs() < 1e-3, "{c:?} came back as {back:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_deep_gold_is_made_gold_and_a_red_stays_red() {
+        let ochre = lch(0.56, 0.2, 85.0);
+        let lit = oklab(alight(ochre, Mood::Grim));
+        assert!(lit[0] > 0.76, "light enough to be gold: {}", lit[0]);
+        assert!(chroma(lit) > chroma(oklab(ochre)) * 1.2, "and rich");
+        assert!(hue_gap(hue(lit), 85.0) < 3.0, "of the same hue");
+        let red = lch(0.6, 0.2, 27.0);
+        assert!((oklab(alight(red, Mood::Grim))[0] - 0.6).abs() < 0.03);
+        // Never darker, and a grey is left alone.
+        let pale = lch(0.9, 0.08, 250.0);
+        assert_eq!(alight(pale, Mood::Neutral), pale);
+        assert_eq!(alight([0.4; 3], Mood::Neutral), [0.4; 3]);
     }
 
     #[test]

@@ -50,7 +50,7 @@ fn chroma(c: [f32; 3]) -> f32 {
 fn whole(c: [f32; 3], mood: Mood) -> [f32; 3] {
     let lab = palette::oklab(super::encoded(c));
     let (much, hue) = (lab[1].hypot(lab[2]), lab[2].atan2(lab[1]).to_degrees());
-    let most = if mood.dark() { 0.62 } else { 0.8 };
+    let most = if mood.dark() { palette::own_light(hue) - 0.03 } else { 0.8 };
     if lab[0] <= most {
         return c;
     }
@@ -389,10 +389,12 @@ impl Stager<'_> {
 
     /// What goes on while a line that has been sung stays: other cameras on it, bar by bar, or
     /// for a quiet one slow moves; and on a ground of its own the line again in other colours.
-    pub fn linger(&mut self, st: &mut Station, staging: Staging) {
+    /// Gives which of the pieces are the line again.
+    pub fn linger(&mut self, st: &mut Station, staging: Staging) -> std::ops::Range<usize> {
         use Staging::*;
+        let first = st.pieces.len();
         if !matches!(staging, Poster | Echo | Align | Stairs | Tower | Heavy | Burst | Tiles | Portrait | Quiet) || !st.levels.is_empty() {
-            return;
+            return first..first;
         }
         let soft = matches!(self.film.look, crate::kinetic::film::Look::Dream | crate::kinetic::film::Look::Editorial | crate::kinetic::film::Look::Film);
         let loud = self.shot.energy > 0.4 && !soft && staging != Quiet;
@@ -401,7 +403,7 @@ impl Stager<'_> {
         // What is still there by then.
         let words: Vec<Piece> = st.pieces.iter().filter(|p| p.of != usize::MAX && p.life.is_none() && p.off > st.end).cloned().collect();
         if words.is_empty() {
-            return;
+            return first..first;
         }
         let largest = |a: &&Piece, b: &&Piece| (a.strong, a.radius()).partial_cmp(&(b.strong, b.radius())).unwrap_or(std::cmp::Ordering::Equal);
         let key: Vec<Vec3> = words.iter().max_by(largest).map(|p| p.corners().to_vec()).unwrap_or_default();
@@ -447,7 +449,8 @@ impl Stager<'_> {
             let a = st.points.len();
             st.points.extend(if close { &key } else { &all }.iter().map(|c| *c + shift));
             st.looks.push(Look {
-                zoom: if close { 0.66 } else { zoom },
+                zoom: if close { 1.12 } else { zoom },
+                tight: close,
                 turn: [yaw * much * DEG - if loud { mean.yaw } else { 0.0 }, pitch * much * DEG - if loud { mean.pitch } else { 0.0 }],
                 roll: roll * much * DEG - if loud { mean.roll } else { 0.0 },
                 lens: 1.0 + (lens - 1.0) * much,
@@ -455,6 +458,50 @@ impl Stager<'_> {
                 ..Look::new(at - 0.02, if loud { 0.0 } else { 1.5 }, a..st.points.len())
             });
             t = at + if loud { 1.35 } else { 2.7 };
+        }
+        first..st.pieces.len()
+    }
+
+    /// No look clips the edge of a word: one that is nearly all in the picture is taken in
+    /// whole. What is cut in two or more is meant to be. `again` are the pieces that are the
+    /// line once more.
+    pub fn tidy(&self, st: &mut Station, again: std::ops::Range<usize>) {
+        if !st.levels.is_empty() {
+            return;
+        }
+        for i in 0..st.looks.len() {
+            let there = st.looks[i].at + st.looks[i].dur;
+            let until = st.looks.get(i + 1).map_or(st.end, |l| l.at);
+            if until - there < 0.25 || st.looks[i].tight {
+                continue;
+            }
+            for _ in 0..3 {
+                let cameras = [there + 0.02, until - 0.04].map(|t| st.pose(t, self.aspect).camera());
+                let clipped = |p: &Piece| {
+                    cameras.iter().any(|camera| {
+                        let Some([l, b, r, t]) = p.seen(camera, self.aspect) else { return false };
+                        let inside = (r.min(1.0) - l.max(-1.0)).max(0.0) * (t.min(1.0) - b.max(-1.0)).max(0.0);
+                        let share = inside / ((r - l) * (t - b)).max(1e-6);
+                        (0.62..0.985).contains(&share)
+                    })
+                };
+                let more: Vec<Vec3> = st
+                    .pieces
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, p)| (p.of != usize::MAX && p.life.is_none()) || again.contains(k))
+                    .map(|(_, p)| p)
+                    .filter(|p| p.on < until - 0.15 && p.off > there + 0.1 && clipped(p))
+                    .flat_map(|p| p.corners())
+                    .collect();
+                if more.is_empty() {
+                    break;
+                }
+                let a = st.points.len();
+                st.points.extend_from_within(st.looks[i].points.clone());
+                st.points.extend(more);
+                st.looks[i].points = a..st.points.len();
+            }
         }
     }
 

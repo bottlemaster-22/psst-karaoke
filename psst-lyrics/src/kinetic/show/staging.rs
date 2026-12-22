@@ -773,7 +773,8 @@ impl Stager<'_> {
         if let Some((paint, _)) = self.apart {
             self.set_apart(&mut st, staging, &paint);
         }
-        self.linger(&mut st, staging);
+        let again = self.linger(&mut st, staging);
+        self.tidy(&mut st, again);
         st
     }
 

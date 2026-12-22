@@ -1096,7 +1096,10 @@ fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones
                 }
             }
         }
-        let i = art::inks(scheme, ground);
+        // Paper takes a deep accent; on every other ground, and as one, it has its own light.
+        let lit = ground != Swatch::Bg || luma(linear(scheme.bg)) < 0.2;
+        let accent = if lit { palette::alight(scheme.accent, film.mood) } else { scheme.accent };
+        let i = art::inks(&Scheme { accent, ..*scheme }, ground);
         return Tones {
             ground: linear(i.ground),
             ink: linear(i.ink),
@@ -1133,16 +1136,16 @@ fn dark_tones(scheme: &Scheme, mood: Mood) -> Tones {
         .iter()
         .copied()
         .skip(1)
-        .find(|c| colourful(*c) > 0.2 && (0..3).map(|i| (c[i] - first[i]).abs()).sum::<f32>() > 0.35)
+        .find(|c| colourful(*c) > 0.28 && (0..3).map(|i| (c[i] - first[i]).abs()).sum::<f32>() > 0.35)
         .unwrap_or(first);
-    let pop = lifted(first, ground, 4.2);
+    let pop = lifted(palette::alight(first, mood), ground, 4.2);
     let air = night_air(linear(pop), mood);
     // One colour alone has the colour of its own shadows beside it, made bright.
     let pop2 = if second == first {
         let lab = palette::oklab(encoded(air));
         palette::lch(0.72, lab[1].hypot(lab[2]) * 1.45, lab[2].atan2(lab[1]).to_degrees())
     } else {
-        lifted(second, ground, 3.2)
+        lifted(palette::alight(second, mood), ground, 3.2)
     };
     Tones {
         ground: linear(ground),

@@ -209,6 +209,8 @@ pub struct Look {
     pub lens: f32,
     /// The camera is there at once.
     pub cut: bool,
+    /// So close that what stands beside is meant to be cut off.
+    pub tight: bool,
 }
 
 impl Look {
@@ -223,6 +225,7 @@ impl Look {
             roll: 0.0,
             lens: 1.0,
             cut: false,
+            tight: false,
         }
     }
 }
