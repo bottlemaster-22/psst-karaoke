@@ -1,7 +1,9 @@
-//! The interface: one window with a title bar, a page and the player, or the lyrics taking
-//! the whole window over.
+//! The interface: one window with a page across all of it, the title bar and the player over
+//! that, or the lyrics taking the whole window over. The window is lit by the artwork of the
+//! page on screen, or of what plays.
 
 mod chrome;
+mod deck;
 pub mod images;
 pub mod jobs;
 pub(crate) mod library;
@@ -10,6 +12,7 @@ mod lyrics;
 mod pages;
 pub mod playback;
 mod player_bar;
+mod room;
 mod tracks;
 pub mod widgets;
 
@@ -27,7 +30,7 @@ use crate::{
     data::{config::Accent, AlbumLink, ArtistLink, Config, PlaylistLink, SpotifyUrl, Track},
     dynamic::Dynamic,
     shell::Gpu,
-    theme,
+    theme::{self, Look},
     webapi::WebApi,
 };
 
@@ -100,10 +103,20 @@ pub struct App {
     listen_song: Option<crate::listen::Song>,
     live_generation: u64,
     pub toasts: Vec<Toast>,
+    /// The colours of what is being drawn: the page's, or for the player the song's.
+    pub look: Look,
+    /// The look's accent.
     pub accent: Color32,
-    pub artwork_accent: Option<Color32>,
-    /// The playing song's cover, whose colour becomes the accent.
+    playing_look: Look,
+    page_look: Look,
+    /// The light the window stands in.
+    pub room: room::Room,
+    /// The playing song's cover, whose colours the window takes.
     artwork_url: Option<String>,
+    pub page: pages::PageState,
+    pub home: pages::HomeState,
+    /// The player's seek line.
+    wave: player_bar::Wave,
     pub select: tracks::Selection,
     pub settings: pages::SettingsUi,
     pub scroll_to_top: bool,
@@ -166,9 +179,15 @@ impl App {
             listen_song: None,
             live_generation: 0,
             toasts: Vec::new(),
-            accent: theme::EMBER,
-            artwork_accent: None,
+            look: Look::default(),
+            accent: Look::default().accent,
+            playing_look: Look::default(),
+            page_look: Look::default(),
+            room: room::Room::default(),
             artwork_url: None,
+            page: pages::PageState::default(),
+            home: pages::HomeState::default(),
+            wave: player_bar::Wave::default(),
             select: tracks::Selection::default(),
             settings: pages::SettingsUi::default(),
             perf: None,
@@ -545,71 +564,119 @@ impl App {
         self.lyrics.close();
     }
 
-    /// The accent: the artwork's color, or the one chosen in Settings.
+    /// Takes up the colours and the animation setting, after either was changed in Settings.
     pub fn apply_accent(&mut self) {
-        self.accent = match self.config.accent {
-            Accent::FromArtwork => self.artwork_accent.unwrap_or(theme::EMBER),
-            Accent::Ember => theme::EMBER,
-            Accent::Lagoon => theme::LAGOON,
-            Accent::Moss => theme::MOSS,
-            Accent::Iris => theme::IRIS,
-            Accent::Bone => theme::BONE,
-        };
-        let mut style = theme::style(self.accent);
+        let mut style = theme::style(self.page_look);
         if !self.config.animations {
             style.animation_time = 0.0;
         }
         self.ctx.set_global_style(style);
     }
 
-    pub fn set_artwork_accent(&mut self, accent: Option<Color32>) {
-        if self.artwork_accent != accent {
-            self.artwork_accent = accent;
-            if self.config.accent == Accent::FromArtwork {
-                self.apply_accent();
+    /// The colours around the accent chosen in Settings, when it is not the artwork's.
+    fn chosen_look(&self) -> Option<Look> {
+        Some(Look::around(match self.config.accent {
+            Accent::FromArtwork => return None,
+            Accent::Ember => theme::EMBER,
+            Accent::Lagoon => theme::LAGOON,
+            Accent::Moss => theme::MOSS,
+            Accent::Iris => theme::IRIS,
+            Accent::Bone => theme::BONE,
+        }))
+    }
+
+    /// Lights the window: by the picture of the page on screen when it has one, else by the
+    /// cover of what plays, else by the cover on Home.
+    fn light(&mut self) {
+        let animate = self.config.animations;
+        if let Some(look) = self.chosen_look() {
+            self.playing_look = look;
+            self.room.light_plain(&self.ctx, look, animate);
+            self.set_page_look(look);
+            return;
+        }
+        let playing = self.artwork_url.clone().or_else(|| {
+            let top = self.lib.top_tracks.ready()?;
+            let album = top.first()?.album.as_ref()?;
+            Some(album.image(64.0, 64.0)?.url.to_string())
+        });
+        // Ask for the small cover so its colours are known; it is cached either way.
+        let lit = playing.and_then(|url| {
+            let _ = self.images.get(&self.jobs, &url, 64.0);
+            Some((self.images.impression(&url)?, url))
+        });
+        if let Some((impression, _)) = &lit {
+            self.playing_look = impression.look;
+        }
+        let lit = match pages::light(self) {
+            pages::Light::Playing => lit,
+            // Its picture is on the way: the light stays as it is until then.
+            pages::Light::Waiting => return,
+            pages::Light::Own(url) => match self.images.impression(&url) {
+                Some(impression) => Some((impression, url)),
+                None => return,
+            },
+        };
+        match lit {
+            Some((impression, url)) => {
+                self.room.light(
+                    &self.ctx,
+                    &url,
+                    impression.look,
+                    Some(&impression.thumb),
+                    animate,
+                );
+                self.set_page_look(impression.look);
+            }
+            None => {
+                self.room
+                    .light_plain(&self.ctx, self.playing_look, animate);
+                self.set_page_look(self.playing_look);
             }
         }
+    }
+
+    fn set_page_look(&mut self, look: Look) {
+        if self.page_look != look {
+            self.page_look = look;
+            self.apply_accent();
+        }
+    }
+
+    fn wear(&mut self, look: Look) {
+        self.look = look;
+        self.accent = look.accent;
     }
 
     /// The whole interface for one frame.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.pump();
-        if let Some(url) = self.artwork_url.clone() {
-            // Ask for the small cover so its colour is known; it is cached either way.
-            let _ = self.images.get(&self.jobs, &url, 64.0);
-            if let Some(tint) = self.images.tint(&url) {
-                self.set_artwork_accent(Some(tint));
-            }
-        }
+        self.light();
         let now = Instant::now();
         self.toasts.retain(|t| t.until > now);
         self.keyboard(ui);
 
+        // The window is cleared to the background before the interface is drawn.
+        let whole = egui::CentralPanel::default().frame(egui::Frame::NONE);
         if !self.signed_in {
+            self.wear(self.page_look);
+            whole.show(ui, |ui| {
+                self.room.paint(ui.painter());
+                login::page(self, ui);
+            });
             chrome::title_bar(self, ui, false);
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| login::page(self, ui));
-            chrome::window_edges(self, ui);
-            widgets::toasts(self, ui);
-            self.images.end_frame();
-            return;
-        }
-
-        // The window is cleared to the background before the interface is drawn, so the
-        // panels leave it showing rather than painting it again over the whole window.
-        if self.lyrics.view.is_some() {
+        } else if self.lyrics.view.is_some() {
+            self.wear(self.playing_look);
             lyrics::takeover(self, ui);
         } else {
+            self.wear(self.page_look);
+            whole.show(ui, |ui| {
+                self.room.paint(ui.painter());
+                pages::page(self, ui);
+            });
             chrome::title_bar(self, ui, true);
-            egui::Panel::bottom("player")
-                .exact_size(theme::PLAYER_BAR)
-                .frame(egui::Frame::NONE)
-                .show_separator_line(false)
-                .show(ui, |ui| player_bar::bar(self, ui));
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| pages::page(self, ui));
+            self.wear(self.playing_look);
+            player_bar::dock(self, ui);
         }
         chrome::window_edges(self, ui);
         widgets::toasts(self, ui);

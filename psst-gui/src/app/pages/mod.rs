@@ -8,13 +8,14 @@ mod queue;
 mod search;
 mod settings;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Mesh, Rect, Response, Sense, Shape,
-    Stroke, Ui, Vec2,
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Mesh, Pos2, Rect, Response, Sense,
+    Shape, Stroke, Ui, Vec2,
 };
 
+pub use home::HomeState;
 pub use settings::{SettingsTab, SettingsUi};
 
 use super::{library::Tracks, playback::Origin, widgets, App, Route};
@@ -24,29 +25,103 @@ use crate::{
     theme,
 };
 
+/// Room under the title bar before a page starts.
+const TOP: f32 = theme::TITLE_BAR + 18.0;
+/// Room after a page's end, so its last row clears the player.
+const BOTTOM: f32 = theme::DOCK + theme::DOCK_GAP * 2.0 + 44.0;
+/// Seconds a page takes to come in.
+const ENTER: f32 = 0.24;
+
+/// Where a page is: when it opened, how far it is scrolled, and what sticks to the top once
+/// its header has gone.
+#[derive(Default)]
+pub struct PageState {
+    key: String,
+    /// When it opened, unless it did so without moving.
+    opened: Option<Instant>,
+    /// Points scrolled, as drawn last.
+    pub offset: f32,
+    sticky: Option<Sticky>,
+}
+
+struct Sticky {
+    title: String,
+    /// The foot of the header's buttons in the window.
+    foot: f32,
+    origin: Origin,
+    tracks: Option<Tracks>,
+}
+
+impl PageState {
+    /// Notes which page is on screen.
+    fn turn_to(&mut self, key: String, animate: bool) {
+        if self.key != key {
+            self.key = key;
+            self.opened = animate.then(Instant::now);
+        }
+    }
+
+    /// Seconds since the page opened; long ago when it is not to move.
+    pub fn age(&self) -> f32 {
+        self.opened
+            .map_or(f32::INFINITY, |at| at.elapsed().as_secs_f32())
+    }
+
+    /// The name that stays at the top once the header has scrolled away.
+    fn name(&mut self, title: &str) {
+        self.sticky = Some(Sticky {
+            title: title.to_string(),
+            foot: f32::INFINITY,
+            origin: Origin::None,
+            tracks: None,
+        });
+    }
+
+    /// How far the page has come in, 0..1.
+    fn entered(&self) -> f32 {
+        1.0 - (1.0 - (self.age() / ENTER).min(1.0)).powi(3)
+    }
+}
+
+/// The page, over the whole window: it scrolls under the title bar and the player.
 pub fn page(app: &mut App, ui: &mut Ui) {
     let route = app.route.clone();
-    if let Route::Settings(tab) = route {
-        settings::page(app, ui, tab);
-        return;
+    let screen = ui.max_rect();
+    app.page
+        .turn_to(route_key(&route), app.config.animations);
+    let entered = app.page.entered();
+    if entered < 1.0 {
+        ui.ctx().request_repaint();
     }
+    app.page.sticky = None;
     let mut area = egui::ScrollArea::vertical()
         .id_salt(route_key(&route))
-        .auto_shrink([false, false]);
+        .auto_shrink([false, false])
+        .scroll_bar_rect(Rect::from_min_max(
+            pos2(screen.left(), screen.top() + theme::TITLE_BAR + 8.0),
+            pos2(
+                screen.right() - 3.0,
+                screen.bottom() - theme::DOCK - theme::DOCK_GAP * 2.0 - 8.0,
+            ),
+        ));
     if std::mem::take(&mut app.scroll_to_top) {
         area = area.vertical_scroll_offset(0.0);
     }
-    area.show(ui, |ui| {
+    let out = area.show(ui, |ui| {
+        if entered < 1.0 {
+            ui.multiply_opacity(entered);
+        }
         let pad = theme::PAGE_PAD as i8;
         egui::Frame::NONE
             .inner_margin(egui::Margin {
                 left: pad,
                 right: pad,
                 top: 0,
-                bottom: 48,
+                bottom: BOTTOM as i8,
             })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.add_space(((1.0 - entered) * 18.0).round());
                 match &route {
                     Route::Home => home::page(app, ui),
                     Route::Search(query) => search::page(app, ui, query),
@@ -56,16 +131,129 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                     Route::Album(link) => collection::album(app, ui, link),
                     Route::Artist(link) => artist::page(app, ui, link),
                     Route::Queue => queue::page(app, ui),
-                    Route::Settings(_) => {}
+                    Route::Settings(tab) => settings::page(app, ui, *tab),
                 }
             });
     });
+    app.page.offset = out.state.clamped_offset().y;
+    curtain(app, ui, screen);
+}
+
+/// What scrolls away dissolves into the room at the top and under the player. Once a header
+/// has gone its name stays, with its play button.
+fn curtain(app: &mut App, ui: &mut Ui, screen: Rect) {
+    let bar = screen.top() + theme::TITLE_BAR;
+    let sticky = app.page.sticky.take();
+    let gone = sticky.as_ref().is_some_and(|s| s.foot < bar + 4.0);
+    let row = ui
+        .ctx()
+        .animate_bool_with_time(Id::unique("sticky"), gone, 0.16);
+    let strength = (app.page.offset / 40.0).clamp(0.0, 1.0);
+    if strength > 0.0 {
+        let solid = bar - 8.0 + 58.0 * row;
+        let painter = ui.painter();
+        app.room.veil(
+            painter,
+            Rect::from_min_max(screen.min, pos2(screen.right(), solid)),
+            [strength, strength],
+        );
+        app.room.veil(
+            painter,
+            Rect::from_min_max(pos2(screen.left(), solid), pos2(screen.right(), solid + 30.0)),
+            [strength, 0.0],
+        );
+    }
+    let foot = screen.bottom() - theme::DOCK * 0.6 - theme::DOCK_GAP;
+    let top = screen.bottom() - theme::DOCK - theme::DOCK_GAP * 2.0 - 34.0;
+    app.room.veil(
+        ui.painter(),
+        Rect::from_min_max(pos2(screen.left(), top), pos2(screen.right(), foot)),
+        [0.0, 1.0],
+    );
+    app.room.veil(
+        ui.painter(),
+        Rect::from_min_max(pos2(screen.left(), foot), screen.max),
+        [1.0, 1.0],
+    );
+
+    let Some(sticky) = sticky.filter(|_| row > 0.01) else {
+        return;
+    };
+    let y = bar + 22.0 - 10.0 * (1.0 - row);
+    let mut left = screen.left() + theme::PAGE_PAD;
+    let playing = here(app, &sticky.origin) && app.player.is_playing();
+    let centre = pos2(left + 21.0, y);
+    let button = Rect::from_center_size(centre, vec2(42.0, 42.0));
+    let response = ui
+        .interact(button, Id::unique("sticky-play"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("h"), response.hovered());
+    widgets::play_disc(ui, centre, 42.0 + 3.0 * hover, playing, app.accent, row);
+    if response.clicked() {
+        play_or_pause(app, sticky.tracks.as_ref(), &sticky.origin);
+    }
+    left = button.right() + 16.0;
+    let name = widgets::Poster::line(ui, &sticky.title, 34.0, screen.right() - left - 60.0);
+    name.paint(
+        ui.painter(),
+        pos2(left, y - name.height * 0.5),
+        theme::TEXT.gamma_multiply(row),
+    );
+}
+
+/// Whose light a page stands in.
+pub enum Light {
+    /// It has no picture: what plays lights it.
+    Playing,
+    /// It has one, not known yet.
+    Waiting,
+    Own(String),
+}
+
+pub fn light(app: &App) -> Light {
+    let url = |i: Option<&crate::data::Image>| i.map(|i| i.url.to_string());
+    let (own, waiting) = match &app.route {
+        Route::Playlist(link) => {
+            let page = app.lib.playlist_pages.get(&link.id);
+            let info = page.and_then(|p| p.info.ready());
+            let listed = app.lib.find_playlist(&link.id);
+            (
+                url(info.and_then(|p| p.image(320.0, 320.0)))
+                    .or_else(|| url(listed.as_ref()?.image(320.0, 320.0))),
+                page.is_none_or(|p| p.info.is_loading()),
+            )
+        }
+        Route::Album(link) => {
+            let page = app.lib.album_pages.get(&link.id);
+            (
+                url(page.and_then(|a| a.ready()?.image(320.0, 320.0)))
+                    .or_else(|| url(link.image(320.0, 320.0))),
+                page.is_none_or(|p| p.is_loading()),
+            )
+        }
+        Route::Artist(link) => {
+            let page = app.lib.artist_pages.get(&link.id);
+            (
+                page.and_then(artist::picture),
+                page.is_none_or(|p| p.overview.is_loading() || p.artist.is_loading()),
+            )
+        }
+        _ => (None, false),
+    };
+    match own {
+        Some(url) => Light::Own(url),
+        None if waiting => Light::Waiting,
+        None => Light::Playing,
+    }
 }
 
 fn route_key(route: &Route) -> String {
     match route {
         Route::Home => "home".into(),
-        Route::Search(q) => format!("search:{q}"),
+        // One key for every search, so that a page refined while typing does not come in anew.
+        Route::Search(_) => "search".into(),
         Route::Library(tab) => format!("library:{tab:?}"),
         Route::Liked => "liked".into(),
         Route::Playlist(l) => format!("playlist:{}", l.id),
@@ -79,20 +267,13 @@ fn route_key(route: &Route) -> String {
 // Cards.
 
 #[derive(Clone)]
-pub enum Target {
-    Route(Route),
-    Tracks(Tracks, usize, Origin),
-}
-
-#[derive(Clone)]
 pub struct Card {
     pub title: String,
     pub subtitle: String,
     pub image: Option<String>,
     pub round: bool,
-    pub target: Target,
-    /// Something "Play" on the card can start right away.
-    pub play: Option<Target>,
+    /// The page it opens, and whose songs its play button starts.
+    pub route: Route,
 }
 
 pub struct CardResponse {
@@ -100,12 +281,13 @@ pub struct CardResponse {
     pub play: bool,
 }
 
-/// A tile: artwork, a title and a quiet line under it.
+/// A tile: artwork, a title and a quiet line under it. Pointed at, it lifts and glows in its
+/// own colour.
 pub fn card(app: &mut App, ui: &mut Ui, card: &Card, width: f32) -> CardResponse {
     let art = width;
-    let height = art + 52.0;
+    let height = art + 56.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    if !ui.is_rect_visible(rect) {
+    if !ui.is_rect_visible(rect.expand(24.0)) {
         return CardResponse {
             response,
             play: false,
@@ -114,8 +296,22 @@ pub fn card(app: &mut App, ui: &mut Ui, card: &Card, width: f32) -> CardResponse
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
-    let cover = Rect::from_min_size(rect.min, vec2(art, art));
-    let radius = if card.round { art * 0.5 } else { 6.0 };
+    let cover = Rect::from_min_size(rect.min - vec2(0.0, 5.0 * hover), vec2(art, art));
+    let radius = if card.round { art * 0.5 } else { 10.0 };
+    if hover > 0.0 {
+        let tint = card
+            .image
+            .as_deref()
+            .and_then(|url| app.images.tint(url))
+            .unwrap_or(app.accent);
+        ui.painter().add(widgets::halo(
+            cover.shrink(2.0),
+            radius,
+            44,
+            12,
+            tint.gamma_multiply(0.5 * hover),
+        ));
+    }
     widgets::paint_cover(app, ui, cover, card.image.as_deref(), radius);
     if card.image.is_none() {
         let icon = if card.round { Icon::User } else { Icon::Disc };
@@ -126,96 +322,58 @@ pub fn card(app: &mut App, ui: &mut Ui, card: &Card, width: f32) -> CardResponse
             theme::TEXT_FAINT,
         );
     }
-    if hover > 0.0 {
-        ui.painter().rect_filled(
-            cover,
-            CornerRadius::same(radius.min(255.0) as u8),
-            Color32::from_black_alpha((40.0 * hover) as u8),
-        );
-    }
 
     // A play button rises in on hover.
-    let mut play = false;
-    if card.play.is_some() {
-        let size = 42.0;
-        let lift = 8.0 * (1.0 - hover);
-        let centre = if card.round {
-            pos2(
-                cover.right() - size * 0.5 - 4.0,
-                cover.bottom() - size * 0.5 - 4.0 + lift,
-            )
-        } else {
-            pos2(
-                cover.right() - size * 0.5 - 10.0,
-                cover.bottom() - size * 0.5 - 10.0 + lift,
-            )
-        };
-        let button = Rect::from_center_size(centre, Vec2::splat(size));
-        let hit = ui.interact(button, response.id.with("play"), Sense::click());
-        if hover > 0.01 {
-            let alpha = hover;
-            ui.painter().circle_filled(
-                button.center(),
-                size * 0.5 * if hit.hovered() { 1.06 } else { 1.0 },
-                app.accent.gamma_multiply(alpha),
-            );
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(button.center() + vec2(1.0, 0.0), Vec2::splat(17.0)),
-                Icon::Play,
-                theme::on(app.accent).gamma_multiply(alpha),
-            );
-        }
-        if hit.clicked() {
-            play = true;
-        }
+    let size = 48.0;
+    let inset = if card.round { 4.0 } else { 10.0 };
+    let centre = pos2(
+        cover.right() - size * 0.5 - inset,
+        cover.bottom() - size * 0.5 - inset + 10.0 * (1.0 - hover),
+    );
+    let button = Rect::from_center_size(centre, Vec2::splat(size));
+    let hit = ui.interact(button, response.id.with("play"), Sense::click());
+    if hover > 0.01 {
+        let grown = size * if hit.hovered() { 1.08 } else { 1.0 };
+        let disc = Rect::from_center_size(centre, Vec2::splat(grown));
+        ui.painter().add(widgets::halo(
+            disc,
+            grown * 0.5,
+            16,
+            4,
+            Color32::from_black_alpha((120.0 * hover) as u8),
+        ));
+        widgets::play_disc(ui, centre, grown, false, app.accent, hover);
     }
 
-    let text_y = cover.bottom() + 10.0;
-    let align_x = if card.round {
-        cover.center().x
-    } else {
-        rect.left()
-    };
-    let title_font = theme::semibold(13.5);
-    let sub_font = theme::body(12.0);
+    let text_y = rect.top() + art + 12.0;
+    let title_font = theme::semibold(14.0);
+    let sub_font = theme::body(12.5);
     if card.round {
-        let t = clip(ui, &card.title, title_font.clone(), width);
-        ui.painter().text(
-            pos2(align_x, text_y),
-            Align2::CENTER_TOP,
-            t,
-            title_font,
-            theme::TEXT,
-        );
-        let s = clip(ui, &card.subtitle, sub_font.clone(), width);
-        ui.painter().text(
-            pos2(align_x, text_y + 20.0),
-            Align2::CENTER_TOP,
-            s,
-            sub_font,
-            theme::TEXT_DIM,
-        );
+        let middle = cover.center().x;
+        for (text, font, color, dy) in [
+            (&card.title, title_font, theme::TEXT, 0.0),
+            (&card.subtitle, sub_font, theme::TEXT_DIM, 21.0),
+        ] {
+            let text = clip(ui, text, font.clone(), width);
+            ui.painter()
+                .text(pos2(middle, text_y + dy), Align2::CENTER_TOP, text, font, color);
+        }
     } else {
+        let at = pos2(rect.left(), text_y);
+        widgets::text_clipped(ui, at, &card.title, title_font, theme::TEXT, width);
         widgets::text_clipped(
             ui,
-            pos2(align_x, text_y),
-            &card.title,
-            title_font,
-            theme::TEXT,
-            width,
-        );
-        widgets::text_clipped(
-            ui,
-            pos2(align_x, text_y + 20.0),
+            at + vec2(0.0, 21.0),
             &card.subtitle,
             sub_font,
             theme::TEXT_DIM,
             width,
         );
     }
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    CardResponse { response, play }
+    CardResponse {
+        response: response.on_hover_cursor(CursorIcon::PointingHand),
+        play: hit.clicked(),
+    }
 }
 
 fn clip(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> String {
@@ -229,38 +387,17 @@ fn clip(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> String {
     format!("{}…", out.trim_end())
 }
 
-/// Runs what a card points at.
-pub fn open_target(app: &mut App, target: &Target) {
-    match target {
-        Target::Route(route) => app.navigate(route.clone()),
-        Target::Tracks(tracks, i, origin) => {
-            app.player
-                .play(tracks.as_ref().clone(), *i, origin.clone(), &app.config)
-        }
-    }
-}
-
-/// Starts what a card's play button means: a page's songs, loading them first if needed.
-pub fn play_target(app: &mut App, target: &Target) {
-    match target {
-        Target::Tracks(..) => open_target(app, target),
-        Target::Route(route) => collection::play_route(app, route),
-    }
-}
-
 fn handle_card(app: &mut App, card: &Card, out: CardResponse) {
     if out.play {
-        if let Some(target) = &card.play {
-            play_target(app, target);
-        }
+        collection::play_route(app, &card.route);
     } else if out.response.clicked() {
-        open_target(app, &card.target);
+        app.navigate(card.route.clone());
     }
 }
 
 /// Cards in rows filling the width. Returns where each card went.
 pub fn grid(app: &mut App, ui: &mut Ui, cards: &[Card], min_width: f32) -> Vec<Rect> {
-    let gap = 22.0;
+    let gap = 24.0;
     let width = ui.available_width();
     let columns = ((width + gap) / (min_width + gap)).floor().max(1.0) as usize;
     let card_w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
@@ -287,10 +424,10 @@ pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card])
     if cards.is_empty() {
         return;
     }
-    let gap = 20.0;
+    let gap = 22.0;
     let width = ui.available_width();
-    let columns = ((width + gap) / (156.0 + gap)).floor().clamp(1.0, 10.0);
-    let card_w = ((width - gap * (columns - 1.0)) / columns).min(230.0);
+    let columns = ((width + gap) / (178.0 + gap)).floor().clamp(1.0, 10.0);
+    let card_w = ((width - gap * (columns - 1.0)) / columns).min(250.0);
     let pitch = card_w + gap;
     let id = Id::unique(("shelf", key));
     let seen_id = id.with("seen");
@@ -300,16 +437,13 @@ pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card])
     let mut target = None;
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(title)
-                .font(theme::display(21.0))
-                .color(theme::TEXT),
-        );
+        let room = ui.available_width() - 90.0;
+        widgets::Poster::line(ui, title, SECTION, room).show(ui, theme::TEXT);
         if !overflows {
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
             let page = columns * pitch;
             if pager_button(ui, Icon::ChevronRight, offset < furthest - 1.0) {
                 target = Some(snap(offset + page, pitch).min(furthest));
@@ -319,7 +453,8 @@ pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card])
             }
         });
     });
-    ui.add_space(12.0);
+    // Inside the row's own clip there has to be room for a card to lift and glow.
+    ui.add_space(4.0);
     let out = egui::ScrollArea::horizontal()
         .id_salt(id)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -327,6 +462,9 @@ pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card])
             if let Some(target) = target {
                 ui.scroll_with_delta(vec2(offset - target, 0.0));
             }
+            let clip = ui.clip_rect();
+            ui.set_clip_rect(clip.expand2(vec2(theme::PAGE_PAD * 0.8, 0.0)));
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for card in cards {
@@ -345,8 +483,11 @@ pub fn shelf(app: &mut App, ui: &mut Ui, key: &str, title: &str, cards: &[Card])
         // The arrows were drawn from last frame's numbers.
         ui.ctx().request_repaint();
     }
-    ui.add_space(26.0);
+    ui.add_space(30.0);
 }
+
+/// The size of the titles over sections.
+pub const SECTION: f32 = 34.0;
 
 /// The nearest card edge to an offset.
 fn snap(offset: f32, pitch: f32) -> f32 {
@@ -359,7 +500,9 @@ fn pager_button(ui: &mut Ui, icon: Icon, enabled: bool) -> bool {
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), sense);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), sense);
+    ui.painter()
+        .circle_filled(rect.center(), 17.0, theme::SURFACE);
     widgets::paint_icon_button(ui, rect, &response, icon, None, enabled);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -369,10 +512,7 @@ fn pager_button(ui: &mut Ui, icon: Icon, enabled: bool) -> bool {
 }
 
 fn card_menu(app: &mut App, response: &Response, card: &Card) {
-    let Target::Route(route) = &card.target else {
-        return;
-    };
-    let route = route.clone();
+    let route = card.route.clone();
     response.context_menu(|ui| {
         ui.set_min_width(200.0);
         if super::tracks::menu_item(ui, Icon::Play, "Play") {
@@ -421,91 +561,57 @@ pub enum Meta {
     Link(String, Route),
 }
 
-/// The top of a playlist, album or Liked Songs: artwork, the name large, and a quiet line of
-/// facts. The artwork's color washes the top of the page.
+/// The top of a playlist, album or Liked Songs: the artwork glowing into the room, the name
+/// as large as it goes, and a quiet line of facts.
 pub fn header(app: &mut App, ui: &mut Ui, header: Header) {
-    let wash = ui.painter().add(Shape::Noop);
-    let top = ui.cursor().top();
-    ui.add_space(32.0);
-    let art = if ui.available_width() > 760.0 {
-        216.0
+    ui.add_space(TOP + 14.0);
+    let width = ui.available_width();
+    let art = (width * 0.22).clamp(196.0, 276.0);
+    let gap = 36.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, art), Sense::hover());
+    let cover = Rect::from_min_size(rect.min, Vec2::splat(art));
+    let radius = if header.round { art * 0.5 } else { 14.0 };
+    let painter = ui.painter();
+    painter.add(widgets::halo(cover, radius, 90, 22, app.accent.gamma_multiply(0.34)));
+    painter.add(widgets::halo(cover, radius, 34, 14, Color32::from_black_alpha(130)));
+    if header.liked {
+        liked_tile(ui, cover, app.look.accent, app.look.second);
     } else {
-        168.0
-    };
-    let tint = header
-        .image
-        .as_deref()
-        .and_then(|url| app.images.tint(url))
-        .unwrap_or(if header.liked {
-            app.accent
-        } else {
-            theme::SURFACE_TOP
-        });
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 28.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(art), Sense::hover());
-        if header.liked {
-            liked_tile(ui, rect, app.accent);
-        } else {
-            let radius = if header.round { art * 0.5 } else { 8.0 };
-            widgets::paint_cover(app, ui, rect, header.image.as_deref(), radius);
-        }
-        ui.vertical(|ui| {
-            ui.set_min_height(art);
-            ui.add_space((art - 150.0).max(0.0) * 0.6);
-            ui.label(
-                egui::RichText::new(header.kind)
-                    .font(theme::semibold(11.0))
-                    .color(theme::TEXT_DIM)
-                    .extra_letter_spacing(1.2),
-            );
-            ui.add_space(4.0);
-            let available = ui.available_width();
-            let size = title_size(ui, header.title, available);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(header.title)
-                        .font(theme::display(size))
-                        .color(theme::TEXT),
-                )
-                .wrap(),
-            );
-            if let Some(description) = header.description.filter(|d| !d.trim().is_empty()) {
-                ui.add_space(4.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(description)
-                            .font(theme::body(13.0))
-                            .color(theme::TEXT_DIM),
-                    )
-                    .truncate(),
-                );
-            }
-            ui.add_space(8.0);
-            meta_line(app, ui, header.meta);
-        });
-    });
-    // The wash, now that the header's height is known.
-    let full = ui.max_rect();
-    let pad = theme::PAGE_PAD;
-    let rect = Rect::from_min_max(
-        pos2(full.left() - pad, top),
-        pos2(full.right() + pad, ui.cursor().top() + 120.0),
-    );
-    ui.painter().set(
-        wash,
-        gradient(rect, tint.gamma_multiply(0.28), Color32::TRANSPARENT),
-    );
-    ui.add_space(24.0);
-}
-
-fn title_size(ui: &Ui, title: &str, width: f32) -> f32 {
-    for size in [52.0, 44.0, 36.0, 30.0] {
-        if widgets::measure(ui, title, theme::display(size)).x <= width {
-            return size;
-        }
+        widgets::paint_cover(app, ui, cover, header.image.as_deref(), radius);
     }
-    28.0
+
+    // Upward from the artwork's foot: the facts, the description, the name.
+    let left = cover.right() + gap;
+    let room = rect.right() - left;
+    let mut foot = rect.bottom() - 2.0;
+    let line = Rect::from_min_max(pos2(left, foot - 20.0), pos2(rect.right(), foot));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(line)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    meta_line(app, &mut child, header.meta);
+    foot = line.top() - 10.0;
+    if let Some(description) = header.description.filter(|d| !d.trim().is_empty()) {
+        let at = pos2(left, foot - 18.0);
+        widgets::text_clipped(
+            ui,
+            at,
+            description,
+            theme::body(14.0),
+            theme::TEXT_DIM,
+            room.min(760.0),
+        );
+        foot = at.y - 10.0;
+    }
+    let kind_h = 26.0;
+    let space = vec2(room, foot - rect.top() - kind_h - 8.0);
+    let name = widgets::Poster::fit(ui, header.title, space, 2, 34.0..=148.0);
+    let top = foot - 6.0 - name.height;
+    name.paint(ui.painter(), pos2(left, top), theme::TEXT);
+    widgets::eyebrow(ui, pos2(left, top - 24.0), header.kind, theme::TEXT_DIM);
+    app.page.name(header.title);
+    ui.add_space(26.0);
 }
 
 fn meta_line(app: &mut App, ui: &mut Ui, meta: Vec<Meta>) {
@@ -515,7 +621,7 @@ fn meta_line(app: &mut App, ui: &mut Ui, meta: Vec<Meta>) {
             if i > 0 {
                 ui.label(
                     egui::RichText::new("  ·  ")
-                        .font(theme::body(13.0))
+                        .font(theme::body(13.5))
                         .color(theme::TEXT_FAINT),
                 );
             }
@@ -523,12 +629,12 @@ fn meta_line(app: &mut App, ui: &mut Ui, meta: Vec<Meta>) {
                 Meta::Text(text) => {
                     ui.label(
                         egui::RichText::new(text)
-                            .font(theme::body(13.0))
+                            .font(theme::body(13.5))
                             .color(theme::TEXT_DIM),
                     );
                 }
                 Meta::Link(text, route) => {
-                    if widgets::link(ui, &text, theme::TEXT, 13.0).clicked() {
+                    if widgets::link(ui, &text, theme::TEXT, 13.5).clicked() {
                         app.navigate(route);
                     }
                 }
@@ -537,17 +643,18 @@ fn meta_line(app: &mut App, ui: &mut Ui, meta: Vec<Meta>) {
     });
 }
 
-pub fn liked_tile(ui: &Ui, rect: Rect, accent: Color32) {
-    let radius = (rect.width() * 0.04).clamp(4.0, 8.0) as u8;
-    ui.painter().add(gradient_rounded(
+/// The Liked Songs artwork: a heart on the room's two colours.
+pub fn liked_tile(ui: &Ui, rect: Rect, accent: Color32, second: Color32) {
+    let radius = (rect.width() * 0.05).clamp(6.0, 14.0);
+    ui.painter().add(blend_rounded(
         rect,
-        theme::mix(accent, Color32::WHITE, 0.12),
-        theme::mix(accent, Color32::BLACK, 0.35),
         radius,
+        widgets::lift(accent, 0.02),
+        widgets::lift(second, -0.14),
     ));
     icons::paint(
         ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.36)),
+        Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.4)),
         Icon::HeartFilled,
         theme::on(accent),
     );
@@ -565,43 +672,68 @@ pub fn gradient(rect: Rect, top: Color32, bottom: Color32) -> Shape {
     Shape::mesh(mesh)
 }
 
-/// A diagonal fade clipped to a rounded rect, made of thin strips.
-fn gradient_rounded(rect: Rect, a: Color32, b: Color32, radius: u8) -> Shape {
-    // Rounded corners from a plain rect underneath and the gradient inset by the radius at
-    // the corners would need a custom mesh; a rect with the average color under a slightly
-    // inset gradient reads the same at these sizes.
-    let r = radius as f32;
-    let mut shapes = vec![Shape::rect_filled(
-        rect,
-        CornerRadius::same(radius),
-        theme::mix(a, b, 0.5),
-    )];
-    let inner = rect.shrink2(vec2(0.0, r));
+/// A rounded rect fading across from `a` at the top left to `b` at the bottom right.
+pub fn blend_rounded(rect: Rect, radius: f32, a: Color32, b: Color32) -> Shape {
+    let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
     let mut mesh = Mesh::default();
-    mesh.colored_vertex(inner.left_top(), a);
-    mesh.colored_vertex(inner.right_top(), theme::mix(a, b, 0.5));
-    mesh.colored_vertex(inner.left_bottom(), theme::mix(a, b, 0.5));
-    mesh.colored_vertex(inner.right_bottom(), b);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    shapes.push(Shape::mesh(mesh));
-    shapes.push(Shape::rect_filled(
-        Rect::from_min_max(
-            rect.left_top() + vec2(r, 0.0),
-            pos2(rect.right() - r, rect.top() + r),
-        ),
-        CornerRadius::ZERO,
-        theme::mix(a, b, 0.25),
-    ));
-    shapes.push(Shape::rect_filled(
-        Rect::from_min_max(
-            pos2(rect.left() + r, rect.bottom() - r),
-            rect.right_bottom() - vec2(r, 0.0),
-        ),
-        CornerRadius::ZERO,
-        theme::mix(a, b, 0.75),
-    ));
-    Shape::Vec(shapes)
+    let color = |p: Pos2| {
+        let t = ((p.x - rect.left()) / rect.width() + (p.y - rect.top()) / rect.height()) * 0.5;
+        theme::mix(a, b, t)
+    };
+    mesh.colored_vertex(rect.center(), color(rect.center()));
+    let corners = [
+        (rect.right_bottom() - vec2(radius, radius), 0.0f32),
+        (rect.left_bottom() + vec2(radius, -radius), 0.25),
+        (rect.left_top() + vec2(radius, radius), 0.5),
+        (rect.right_top() + vec2(-radius, radius), 0.75),
+    ];
+    // Two rings: the shape, and half a pixel out where it has faded, for a smooth edge.
+    const ARC: usize = 7;
+    for (centre, turn) in corners {
+        for i in 0..=ARC {
+            let angle = (turn + 0.25 * i as f32 / ARC as f32) * std::f32::consts::TAU;
+            let out = vec2(angle.cos(), angle.sin());
+            let p = centre + out * (radius - 0.4);
+            mesh.colored_vertex(p, color(p));
+            mesh.colored_vertex(centre + out * (radius + 0.5), Color32::TRANSPARENT);
+        }
+    }
+    let n = (corners.len() * (ARC + 1)) as u32;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (p, q) = (1 + i * 2, 1 + j * 2);
+        mesh.add_triangle(0, p, q);
+        mesh.add_triangle(p, p + 1, q + 1);
+        mesh.add_triangle(p, q + 1, q);
+    }
+    Shape::mesh(mesh)
+}
+
+/// Whether what plays came from `origin`.
+fn here(app: &App, origin: &Origin) -> bool {
+    app.player.origin == *origin && *origin != Origin::None && app.player.now().is_some()
+}
+
+/// Starts a page's songs, or pauses and resumes them when they are what plays.
+fn play_or_pause(app: &mut App, tracks: Option<&Tracks>, origin: &Origin) {
+    if here(app, origin) {
+        if app.player.is_playing() {
+            app.player.pause();
+        } else {
+            app.player.resume(&app.config);
+        }
+    } else if let Some(tracks) = tracks.filter(|t| !t.is_empty()) {
+        app.player
+            .play(tracks.as_ref().clone(), 0, origin.clone(), &app.config);
+    } else if origin.context().is_some() {
+        // No songs to hand, as with the DJ, or not loaded yet: Spotify runs it.
+        app.player.play_context(origin.clone());
+    }
+}
+
+/// Plays Liked Songs from the start.
+pub fn play_liked(app: &mut App) {
+    collection::play_route(app, &Route::Liked);
 }
 
 /// The row under a header: play, shuffle, and whatever else the page offers.
@@ -614,28 +746,19 @@ pub fn actions(
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
-        let playing_here =
-            app.player.is_playing() && app.player.origin == *origin && *origin != Origin::None;
-        if widgets::play_button(ui, 52.0, playing_here, app.accent)
-            .on_hover_text(if playing_here { "Pause" } else { "Play" })
-            .clicked()
-        {
-            let resumable =
-                app.player.origin == *origin && app.player.now().is_some() && *origin != Origin::None;
-            if playing_here {
-                app.player.pause();
-            } else if resumable {
-                app.player.resume(&app.config);
-            } else if let Some(tracks) = tracks.filter(|t| !t.is_empty()) {
-                app.player
-                    .play(tracks.as_ref().clone(), 0, origin.clone(), &app.config);
-            } else if origin.context().is_some() {
-                // No songs to hand, as with the DJ, or not loaded yet: Spotify runs it.
-                app.player.play_context(origin.clone());
-            }
+        let playing = here(app, origin) && app.player.is_playing();
+        let button = widgets::play_button(ui, 60.0, playing, app.accent)
+            .on_hover_text(if playing { "Pause" } else { "Play" });
+        if button.clicked() {
+            play_or_pause(app, tracks, origin);
+        }
+        if let Some(sticky) = &mut app.page.sticky {
+            sticky.foot = button.rect.bottom();
+            sticky.origin = origin.clone();
+            sticky.tracks = tracks.cloned();
         }
         if let Some(tracks) = tracks {
-            if widgets::icon_button(ui, Icon::Shuffle, 36.0, "Shuffle play").clicked()
+            if widgets::icon_button(ui, Icon::Shuffle, 40.0, "Shuffle play").clicked()
                 && !tracks.is_empty()
             {
                 app.player.set_shuffle(true);
@@ -647,7 +770,7 @@ pub fn actions(
         }
         extra(app, ui);
     });
-    ui.add_space(18.0);
+    ui.add_space(22.0);
 }
 
 /// Processing a whole list for Dynamic Lyrics, with how far along it is.
@@ -675,8 +798,8 @@ fn dynamic_button(app: &mut App, ui: &mut Ui, tracks: &Tracks) {
         // A thin line showing the share processed.
         let r = response.rect;
         let line = Rect::from_min_max(
-            pos2(r.left() + 16.0, r.bottom() - 4.0),
-            pos2(r.right() - 16.0, r.bottom() - 2.0),
+            pos2(r.left() + 18.0, r.bottom() - 5.0),
+            pos2(r.right() - 18.0, r.bottom() - 3.0),
         );
         ui.painter()
             .rect_filled(line, CornerRadius::same(1), theme::SURFACE_TOP);
@@ -716,15 +839,20 @@ fn fastrand_index(n: usize) -> usize {
     nanos % n.max(1)
 }
 
-/// A small header for sections inside a page.
+/// The name of a page that has no artwork, as large as it goes.
+pub fn page_title(ui: &mut Ui, title: &str) {
+    ui.add_space(TOP + 10.0);
+    let room = vec2(ui.available_width(), 84.0);
+    widgets::Poster::fit(ui, title, room, 1, 40.0..=108.0).show(ui, theme::TEXT);
+    ui.add_space(26.0);
+}
+
+/// A title over a section inside a page.
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.label(
-        egui::RichText::new(title)
-            .font(theme::display(21.0))
-            .color(theme::TEXT),
-    );
     ui.add_space(12.0);
+    let room = ui.available_width();
+    widgets::Poster::line(ui, title, SECTION, room).show(ui, theme::TEXT);
+    ui.add_space(16.0);
 }
 
 pub fn hairline(ui: &mut Ui) {

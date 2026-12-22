@@ -63,6 +63,9 @@ sanitize_html = "0.9.0"
 rustfm-scrobble = "1.1.1"
 # Reads the clipboard for the Paste buttons; egui-winit already builds it.
 arboard = { version = "3.7", default-features = false }
+# The system's own faces for Japanese, Korean, Chinese and other titles.
+memmap2 = "0.9"
+ttf-parser = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Performance", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

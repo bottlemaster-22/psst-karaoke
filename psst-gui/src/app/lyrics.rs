@@ -13,8 +13,12 @@ use egui::{
     Shape, Stroke, StrokeKind, Ui, ViewportCommand,
 };
 use psst_lyrics::{
-    kinetic::{self, Backstage, Film, Kinetic},
-    Cover, LyricsPayload, Photo, Stage, StageAction, TextEngine, TrackInfo,
+    kinetic::{
+        self,
+        music::{Music, Source, ENERGY_STEP},
+        Backstage, Film, Kinetic,
+    },
+    Cover, LyricsPayload, Photo, Song, Stage, StageAction, TextEngine, TrackInfo,
 };
 
 use super::{chrome, jobs::Jobs, playback::Player, widgets, App};
@@ -56,12 +60,16 @@ pub struct Lyrics {
     /// Bumped on every song change, so late answers for an earlier song are dropped.
     generation: u64,
     payload: Option<LyricsPayload>,
+    /// The words with their times, for the parts of the interface that follow the song.
+    song: Option<Arc<Song>>,
+    /// The song's shape along its length, for the player's seek line.
+    contour: Arc<Vec<f32>>,
     cover: Option<Arc<Cover>>,
     film: FilmState,
     offset_ms: i32,
     song_offset_ms: i32,
     /// The beat heard live, with the song it belongs to.
-    live: Option<(String, Arc<kinetic::music::Music>)>,
+    live: Option<(String, Arc<Music>)>,
     text_scale: f32,
     center: bool,
     options: kinetic::Options,
@@ -93,6 +101,8 @@ impl Lyrics {
             key: None,
             generation: 0,
             payload: None,
+            song: None,
+            contour: Arc::default(),
             cover: None,
             film: FilmState::None,
             offset_ms: config.lyrics_offset_ms,
@@ -177,9 +187,43 @@ impl Lyrics {
     }
 
     /// The beat heard live of song `key`.
-    pub fn set_live_music(&mut self, key: &str, music: Option<Arc<kinetic::music::Music>>) {
+    pub fn set_live_music(&mut self, key: &str, music: Option<Arc<Music>>) {
         self.live = music.map(|m| (key.to_string(), m));
         self.give_live();
+        self.shape();
+    }
+
+    /// The words of the song that plays, once Spotify has given them with their times.
+    pub fn song(&self) -> Option<&Arc<Song>> {
+        self.song.as_ref().filter(|song| song.synced)
+    }
+
+    /// Seconds the words run ahead of the music, from the listener's own timing.
+    pub fn song_time(&self, position: Duration) -> f64 {
+        position.as_secs_f64() - self.offset_ms as f64 / 1000.0
+    }
+
+    /// The song from start to end in [`CONTOUR`] steps, 0..1 each: how loud it is where Psst
+    /// has heard it, and how much is sung elsewhere. Empty when nothing is known.
+    pub fn contour(&self) -> &Arc<Vec<f32>> {
+        &self.contour
+    }
+
+    fn shape(&mut self) {
+        let duration = self.track.as_ref().map_or(0.0, |t| t.duration.as_secs_f32());
+        let live = match (&self.live, &self.key) {
+            (Some((key, music)), Some(own)) if key == own => Some(music.as_ref()),
+            _ => None,
+        };
+        let filmed = match &self.film {
+            FilmState::Ready(film, _) if film.music.source == Source::Audio => Some(&film.music),
+            _ => None,
+        };
+        self.contour = Arc::new(contour(
+            duration,
+            live.or(filmed).filter(|m| !m.energy.is_empty()),
+            self.song.as_deref(),
+        ));
     }
 
     fn give_live(&mut self) {
@@ -214,9 +258,11 @@ impl Lyrics {
         self.track = track.clone();
         self.key = key.clone();
         self.payload = None;
+        self.song = None;
         self.cover = None;
         self.film = FilmState::None;
         self.synced = None;
+        self.shape();
         let info = self.info();
         if let Some(stage) = &mut self.stage {
             stage.set_track(info);
@@ -287,6 +333,7 @@ impl Lyrics {
                     Some((film, cover)) => FilmState::Ready(film, cover),
                     None => FilmState::None,
                 };
+                app.lyrics.shape();
             })
         });
         if self.view.is_some() {
@@ -305,6 +352,7 @@ impl Lyrics {
     pub fn film_removed(&mut self, key: &str) {
         if self.key.as_deref() == Some(key) {
             self.film = FilmState::None;
+            self.shape();
             if let Some(kinetic) = &mut self.kinetic {
                 kinetic.set_film(None, &[]);
             }
@@ -318,7 +366,10 @@ impl Lyrics {
         if let Some(stage) = &mut self.stage {
             stage.set_lyrics(&payload);
         }
+        let duration = self.track.as_ref().map_or(0.0, |t| t.duration.as_secs_f64());
+        self.song = Some(Arc::new(Song::build(payload.status, &payload.lines, duration)));
         self.payload = Some(payload);
+        self.shape();
     }
 
     fn got_cover(&mut self, generation: u64, cover: Option<Arc<Cover>>) {
@@ -554,6 +605,52 @@ impl Lyrics {
             kinetic.toggled();
         }
     }
+}
+
+/// How many steps [`Lyrics::contour`] has.
+pub const CONTOUR: usize = 256;
+
+fn contour(duration: f32, heard: Option<&Music>, song: Option<&Song>) -> Vec<f32> {
+    let song = song.filter(|song| song.synced);
+    if duration <= 0.0 || (heard.is_none() && song.is_none()) {
+        return Vec::new();
+    }
+    let step = duration / CONTOUR as f32;
+    // How much is sung: the share of each step with a word in it, and how quick the words are.
+    let mut sung = vec![0.0f32; CONTOUR];
+    for word in song.iter().flat_map(|s| &s.lines).flat_map(|l| &l.words) {
+        let (a, b) = (word.start as f32 / step, (word.end as f32 / step).max(word.start as f32 / step));
+        let quick = (0.34 / (word.end - word.start).max(0.12) as f32).clamp(0.55, 1.5);
+        for (i, v) in sung.iter_mut().enumerate().take(b as usize + 1).skip(a as usize) {
+            *v += (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0) * quick;
+        }
+    }
+    let most = sung.iter().copied().fold(0.0f32, f32::max).max(0.01);
+    let mut out: Vec<f32> = sung.iter().map(|v| 0.1 + 0.8 * (v / most).powf(0.8)).collect();
+
+    if let Some(music) = heard {
+        // The loudest of each step, against the song's own quiet and loud.
+        let loud: Vec<f32> = (0..CONTOUR)
+            .map(|i| {
+                let a = (i as f32 * step / ENERGY_STEP) as usize;
+                let b = (((i + 1) as f32 * step / ENERGY_STEP) as usize).max(a + 1);
+                let part = music.energy.get(a..b.min(music.energy.len())).unwrap_or(&[]);
+                part.iter().map(|&v| v as f32).sum::<f32>() / part.len().max(1) as f32
+            })
+            .collect();
+        let mut known: Vec<f32> = loud.iter().copied().filter(|&v| v > 0.0).collect();
+        known.sort_by(f32::total_cmp);
+        if let (Some(&low), Some(&high)) = (
+            known.get(known.len() / 12),
+            known.get(known.len().saturating_sub(1 + known.len() / 40)),
+        ) {
+            for (v, loud) in out.iter_mut().zip(loud).filter(|(_, loud)| *loud > 0.0) {
+                let t = ((loud - low) / (high - low).max(1.0)).clamp(0.0, 1.0);
+                *v = 0.16 + 0.84 * t.powf(1.25);
+            }
+        }
+    }
+    out
 }
 
 const BAR_H: f32 = 56.0;
@@ -1185,5 +1282,54 @@ fn unavailable(app: &mut App, ui: &mut Ui, screen: Rect, shown: f32) {
             app.dynamic
                 .enqueue_forced(vec![track], &app.jobs, &app.config);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use psst_lyrics::{LyricLine, LyricsStatus};
+
+    use super::*;
+
+    fn song() -> Song {
+        let line = |start_ms: u64, text: &str| LyricLine {
+            start_ms,
+            end_ms: 0,
+            text: text.into(),
+            words: Vec::new(),
+        };
+        Song::build(
+            LyricsStatus::Synced,
+            &[line(20_000, "one two three four"), line(24_000, "five six"), line(60_000, "seven")],
+            100.0,
+        )
+    }
+
+    #[test]
+    fn the_shape_follows_the_words() {
+        let shape = contour(100.0, None, Some(&song()));
+        assert_eq!(shape.len(), CONTOUR);
+        let at = |t: f32| shape[(t / 100.0 * CONTOUR as f32) as usize];
+        assert!(at(21.0) > 0.4, "sung: {}", at(21.0));
+        assert!(at(5.0) < 0.2, "before the words: {}", at(5.0));
+        assert!(at(45.0) < 0.2, "between them: {}", at(45.0));
+    }
+
+    #[test]
+    fn the_shape_follows_what_was_heard() {
+        // Heard for the first half only, loud in its second quarter.
+        let mut music = Music { source: Source::Audio, ..Music::default() };
+        music.energy = (0..1000)
+            .map(|i| match i {
+                0..=249 => 60,
+                250..=499 => 220,
+                _ => 0,
+            })
+            .collect();
+        let shape = contour(100.0, Some(&music), Some(&song()));
+        let at = |t: f32| shape[(t / 100.0 * CONTOUR as f32) as usize];
+        assert!(at(10.0) < 0.3 && at(40.0) > 0.9, "{} {}", at(10.0), at(40.0));
+        assert!(at(60.5) > 0.3, "not heard there yet, so the words stand in: {}", at(60.5));
+        assert!(contour(100.0, None, None).is_empty());
     }
 }

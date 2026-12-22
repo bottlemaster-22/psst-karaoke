@@ -1,10 +1,10 @@
 //! The small pieces every page is made of.
 
-use std::time::Duration;
+use std::{ops::RangeInclusive, sync::Arc, time::Duration};
 
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Response, Sense,
-    Stroke, StrokeKind, TextureHandle, Ui, Vec2,
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Painter, Pos2, Rect,
+    Response, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
 };
 
 use super::App;
@@ -12,6 +12,220 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
+
+/// Words set like a poster: the big narrow face in capitals, broken into lines and sized to
+/// fill the room they are given.
+pub struct Poster {
+    lines: Vec<String>,
+    size: f32,
+    /// Where a line is cut off with an ellipsis, when it does not fit even at the smallest.
+    room: f32,
+    pub width: f32,
+    /// From the top of the first line's capitals to the foot of the last line's.
+    pub height: f32,
+}
+
+impl Poster {
+    /// The height of the face's capitals, and from one line to the next, as shares of its size.
+    const CAPS: f32 = 0.655;
+    const LEADING: f32 = 0.79;
+
+    /// Sets `text` as large as it fits into `room` within `sizes`, on up to `max_lines` lines.
+    pub fn fit(ui: &Ui, text: &str, room: Vec2, max_lines: usize, sizes: RangeInclusive<f32>) -> Self {
+        const REF: f32 = 48.0;
+        let text = text.trim().to_uppercase();
+        let pieces = pieces(&text);
+        let wide = |s: &str| measure(ui, s, theme::poster(REF)).x / REF;
+        let space = wide("A A") - wide("AA");
+        let widths: Vec<f32> = pieces.iter().map(|(word, _)| wide(word)).collect();
+        let mut best: Option<(f32, f32, Vec<String>)> = None;
+        for n in 1..=max_lines.max(1) {
+            let (widest, lines) = break_evenly(&pieces, &widths, space, n);
+            let tall = Self::CAPS + Self::LEADING * (lines.len().max(1) - 1) as f32;
+            let size = (room.x / widest.max(0.01)).min(room.y / tall).min(*sizes.end());
+            // Another line has to earn its place.
+            if best.as_ref().is_none_or(|(had, ..)| size > had * 1.1) {
+                best = Some((size, widest, lines));
+            }
+        }
+        let (size, widest, lines) = best.unwrap_or_default();
+        let size = (size.max(*sizes.start()) * 0.5).floor() * 2.0;
+        Self {
+            width: (widest * size).min(room.x),
+            height: size * (Self::CAPS + Self::LEADING * (lines.len().max(1) - 1) as f32),
+            room: room.x + 2.0,
+            lines,
+            size,
+        }
+    }
+
+    /// One line at a given size.
+    pub fn line(ui: &Ui, text: &str, size: f32, width: f32) -> Self {
+        Self::fit(ui, text, vec2(width, f32::INFINITY), 1, size..=size)
+    }
+
+    /// Paints it with the top left of its capitals at `at`.
+    pub fn paint(&self, painter: &Painter, at: Pos2, color: Color32) {
+        for (i, line) in self.lines.iter().enumerate() {
+            let foot = at.y + self.size * (Self::CAPS + Self::LEADING * i as f32);
+            let galley = poster_line(painter, line, self.size, self.room, color);
+            painter.galley(pos2(at.x - self.size * 0.03, foot - baseline(&galley)), galley, color);
+        }
+    }
+
+    /// Takes the room it needs in a layout and paints it there.
+    pub fn show(self, ui: &mut Ui, color: Color32) -> Rect {
+        let (rect, _) = ui.allocate_exact_size(vec2(self.width, self.height), Sense::hover());
+        self.paint(ui.painter(), rect.min, color);
+        rect
+    }
+}
+
+fn poster_line(painter: &Painter, line: &str, size: f32, width: f32, color: Color32) -> Arc<Galley> {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(line.to_owned(), theme::poster(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    painter.ctx().fonts_mut(|f| f.layout_job(job))
+}
+
+/// How far under a line's top its letters stand.
+fn baseline(galley: &Galley) -> f32 {
+    galley
+        .rows
+        .first()
+        .and_then(|row| row.row.glyphs.first().map(|glyph| row.pos.y + glyph.pos.y))
+        .unwrap_or(galley.size().y * 0.75)
+}
+
+/// One line of the poster face standing with its middle at `at`: numerals, short labels.
+pub fn poster_text(painter: &Painter, at: Pos2, align: egui::Align, text: &str, size: f32, color: Color32) -> Rect {
+    let galley = poster_line(painter, text, size, f32::INFINITY, color);
+    let x = at.x
+        - match align {
+            egui::Align::Min => 0.0,
+            egui::Align::Center => galley.size().x * 0.5,
+            egui::Align::Max => galley.size().x,
+        };
+    let top = at.y + size * Poster::CAPS * 0.5 - baseline(&galley);
+    let rect = Rect::from_center_size(
+        pos2(x + galley.size().x * 0.5, at.y),
+        vec2(galley.size().x, size * Poster::CAPS),
+    );
+    painter.galley(pos2(x, top), galley, color);
+    rect
+}
+
+/// The words of a title, and whether a space stands before each. Scripts written without
+/// spaces may break between any two characters.
+fn pieces(text: &str) -> Vec<(String, bool)> {
+    let solid = |c: char| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xF900..=0xFAFF);
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for word in text.split_whitespace() {
+        let mut spaced = true;
+        let mut current = String::new();
+        for c in word.chars() {
+            if solid(c) && !current.is_empty() {
+                out.push((std::mem::take(&mut current), spaced));
+                spaced = false;
+            }
+            current.push(c);
+        }
+        if !current.is_empty() {
+            out.push((current, spaced));
+        }
+    }
+    out
+}
+
+/// Breaks words into at most `n` lines so that the widest is as narrow as can be. Gives its
+/// width and the lines.
+fn break_evenly(words: &[(String, bool)], widths: &[f32], space: f32, n: usize) -> (f32, Vec<String>) {
+    let m = words.len();
+    if m == 0 {
+        return (0.0, vec![String::new()]);
+    }
+    let n = n.min(m);
+    let wide = |a: usize, b: usize| -> f32 {
+        (a..b)
+            .map(|i| widths[i] + if i > a && words[i].1 { space } else { 0.0 })
+            .sum()
+    };
+    // least[k][i]: the widest line when the first i words take k lines, and where the last starts.
+    let mut least = vec![vec![(f32::INFINITY, 0usize); m + 1]; n + 1];
+    least[0][0] = (0.0, 0);
+    for k in 1..=n {
+        for i in k..=m {
+            for j in k - 1..i {
+                let w = least[k - 1][j].0.max(wide(j, i));
+                if w < least[k][i].0 {
+                    least[k][i] = (w, j);
+                }
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    let mut end = m;
+    for k in (1..=n).rev() {
+        let start = least[k][end].1;
+        let mut line = String::new();
+        for (i, (word, spaced)) in words.iter().enumerate().take(end).skip(start) {
+            if i > start && *spaced {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        lines.push(line);
+        end = start;
+    }
+    lines.reverse();
+    (least[n][m].0, lines)
+}
+
+/// The small spaced capitals over a title. `at` is the top left.
+pub fn eyebrow(ui: &Ui, at: Pos2, text: &str, color: Color32) -> Rect {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text.to_uppercase(),
+        0.0,
+        egui::TextFormat {
+            extra_letter_spacing: 1.6,
+            ..egui::TextFormat::simple(theme::semibold(11.5), color)
+        },
+    );
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let rect = Rect::from_min_size(at, galley.size());
+    ui.painter().galley(at, galley, color);
+    rect
+}
+
+/// A soft light or shadow around something that floats.
+pub fn halo(rect: Rect, radius: f32, reach: u8, down: i8, color: Color32) -> Shape {
+    egui::epaint::Shadow {
+        offset: [0, down],
+        blur: reach,
+        spread: 0,
+        color,
+    }
+    .as_shape(rect, CornerRadius::same(radius.clamp(0.0, 255.0) as u8))
+    .into()
+}
+
+/// The accent disc that starts things, at any size, with `shown` of it there.
+pub fn play_disc(ui: &Ui, centre: Pos2, size: f32, playing: bool, accent: Color32, shown: f32) {
+    let r = size * 0.5;
+    let painter = ui.painter();
+    painter.circle_filled(centre, r, accent.gamma_multiply(shown));
+    let icon = if playing { Icon::Pause } else { Icon::Play };
+    icons::paint(
+        painter,
+        Rect::from_center_size(
+            centre + vec2(if playing { 0.0 } else { size * 0.03 }, 0.0),
+            Vec2::splat(size * 0.44),
+        ),
+        icon,
+        theme::on(accent).gamma_multiply(shown),
+    );
+}
 
 /// A square icon button with a soft hover.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, tip: &str) -> Response {
@@ -47,10 +261,10 @@ pub fn paint_icon_button(
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered() && enabled);
     if hover > 0.0 {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same((rect.height() * 0.5).min(8.0) as u8),
-            Color32::from_white_alpha((14.0 * hover) as u8),
+        ui.painter().circle_filled(
+            rect.center(),
+            rect.height() * (0.42 + 0.08 * hover),
+            Color32::from_white_alpha((24.0 * hover) as u8),
         );
     }
     let base = tint.unwrap_or(theme::TEXT_DIM);
@@ -65,35 +279,45 @@ pub fn paint_icon_button(
     icons::paint(ui.painter(), rect.shrink(inset), icon, color);
 }
 
-/// A text tab in the title bar.
+/// The heart on a song: it swells as it fills.
+pub fn paint_heart(ui: &Ui, rect: Rect, response: &Response, liked: bool, accent: Color32) {
+    let full = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("full"), liked, 0.28);
+    let swell = 1.0 + 0.35 * (full * std::f32::consts::PI).sin();
+    let icon = if full > 0.35 {
+        Icon::HeartFilled
+    } else {
+        Icon::Heart
+    };
+    let rect = Rect::from_center_size(rect.center(), rect.size() * swell);
+    paint_icon_button(ui, rect, response, icon, (full > 0.35).then_some(accent), true);
+}
+
+/// A section in the title bar, set in the poster face, the one you are in marked by the accent.
 pub fn nav_tab(ui: &mut Ui, label: &str, active: bool, accent: Color32) -> Response {
-    let font = theme::medium(13.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, theme::TEXT);
-    let size = vec2(galley.size().x + 20.0, 30.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    const SIZE: f32 = 21.0;
+    let label = label.to_uppercase();
+    let width = measure(ui, &label, theme::poster(SIZE)).x;
+    let (rect, response) = ui.allocate_exact_size(vec2(width + 22.0, 34.0), Sense::click());
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
-    let color = if active {
-        theme::TEXT
-    } else {
-        theme::mix(theme::TEXT_DIM, theme::TEXT, hover)
-    };
-    if active {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(15), theme::SURFACE_HI);
-    } else if hover > 0.0 {
+    let on = ui.ctx().animate_bool(response.id.with("on"), active);
+    let color = theme::mix(theme::TEXT_DIM, theme::TEXT, hover.max(on));
+    let word = poster_text(ui.painter(), rect.center(), egui::Align::Center, &label, SIZE, color);
+    if on > 0.0 {
+        let half = word.width() * 0.5 * on;
+        let y = word.bottom() + 6.0;
         ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(15),
-            Color32::from_white_alpha((8.0 * hover) as u8),
+            Rect::from_min_max(
+                pos2(word.center().x - half, y),
+                pos2(word.center().x + half, y + 3.0),
+            ),
+            CornerRadius::same(1),
+            accent,
         );
     }
-    ui.painter()
-        .galley(rect.center() - galley.size() * 0.5, galley, color);
-    let _ = accent;
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -113,8 +337,8 @@ pub fn button_with_icon(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, theme::TEXT);
-    let icon_w = if icon.is_some() { 22.0 } else { 0.0 };
-    let size = vec2(galley.size().x + 32.0 + icon_w, 34.0);
+    let icon_w = if icon.is_some() { 23.0 } else { 0.0 };
+    let size = vec2(galley.size().x + 36.0 + icon_w, 38.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hover = ui
         .ctx()
@@ -131,9 +355,13 @@ pub fn button_with_icon(
             theme::TEXT,
         )
     };
-    let rect = if pressed { rect.shrink(0.5) } else { rect };
-    ui.painter().rect_filled(rect, CornerRadius::same(17), fill);
-    let mut x = rect.left() + 16.0;
+    let rect = rect.expand(if pressed { -1.0 } else { hover });
+    if primary && hover > 0.0 {
+        let glow = accent.gamma_multiply(0.4 * hover);
+        ui.painter().add(halo(rect, 19.0, 22, 4, glow));
+    }
+    ui.painter().rect_filled(rect, CornerRadius::same(19), fill);
+    let mut x = rect.center().x - (galley.size().x + icon_w) * 0.5;
     if let Some(icon) = icon {
         icons::paint(
             ui.painter(),
@@ -157,14 +385,16 @@ pub fn play_button(ui: &mut Ui, size: f32, playing: bool, accent: Color32) -> Re
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
-    let r = size * 0.5 * (1.0 + 0.04 * hover);
-    ui.painter().circle_filled(rect.center(), r, accent);
-    let icon = if playing { Icon::Pause } else { Icon::Play };
-    let inner = Rect::from_center_size(
-        rect.center() + vec2(if playing { 0.0 } else { size * 0.03 }, 0.0),
-        Vec2::splat(size * 0.46),
-    );
-    icons::paint(ui.painter(), inner, icon, theme::on(accent));
+    let size = size * (1.0 + 0.06 * hover) * if response.is_pointer_button_down_on() { 0.94 } else { 1.0 };
+    let disc = Rect::from_center_size(rect.center(), Vec2::splat(size));
+    ui.painter().add(halo(
+        disc,
+        size * 0.5,
+        (14.0 + 16.0 * hover) as u8,
+        5,
+        theme::mix(Color32::from_black_alpha(70), accent.gamma_multiply(0.5), hover),
+    ));
+    play_disc(ui, rect.center(), size, playing, accent, 1.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -377,12 +607,13 @@ pub fn slider(ui: &mut Ui, value: &mut f32, width: f32, accent: Color32) -> Resp
 
 /// A field with a hint and an optional "secret" mode.
 pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, secret: bool) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let width = width.min(ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
     let id = ui.next_auto_id();
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter().rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(10),
         theme::SURFACE,
         Stroke::new(
             1.0,
@@ -394,7 +625,14 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, secret: boo
         ),
         StrokeKind::Inside,
     );
-    let inner = rect.shrink2(vec2(12.0, 8.0));
+    typed(ui, rect.shrink2(vec2(13.0, 0.0)), id, text, hint, secret)
+}
+
+/// The text of a field, standing in the middle of `rect`.
+pub fn typed(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str, secret: bool) -> Response {
+    // A text edit is never lower than this, and centres its text within itself.
+    let size = vec2(rect.width(), ui.spacing().interact_size.y);
+    let rect = Rect::from_center_size(rect.center(), size);
     let edit = egui::TextEdit::singleline(text)
         .id(id)
         .hint_text(egui::RichText::new(hint).color(theme::TEXT_FAINT))
@@ -402,8 +640,11 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, secret: boo
         .font(theme::body(13.5))
         .text_color(theme::TEXT)
         .password(secret)
-        .desired_width(inner.width());
-    ui.put(inner, edit)
+        .align(Align2::LEFT_CENTER)
+        .desired_width(size.x);
+    let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout))
+        .add(edit)
 }
 
 /// A text field with a small button inside its right end, such as Paste, for people who
@@ -418,12 +659,13 @@ pub fn field_with_action(
     action: &str,
     accent: Color32,
 ) -> (Response, bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let width = width.min(ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
     let id = ui.next_auto_id();
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter().rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(10),
         theme::SURFACE,
         Stroke::new(
             1.0,
@@ -459,18 +701,11 @@ pub fn field_with_action(
     );
     ui.painter().galley(label, galley, accent);
     let inner = Rect::from_min_max(
-        rect.min + vec2(12.0, 8.0),
-        pos2(button.left() - 8.0, rect.bottom() - 8.0),
+        rect.min + vec2(13.0, 0.0),
+        pos2(button.left() - 8.0, rect.bottom()),
     );
-    let edit = egui::TextEdit::singleline(text)
-        .id(id)
-        .hint_text(egui::RichText::new(hint).color(theme::TEXT_FAINT))
-        .frame(egui::Frame::NONE)
-        .font(theme::body(13.5))
-        .text_color(theme::TEXT)
-        .password(secret)
-        .desired_width(inner.width());
-    (ui.put(inner, edit), response.clicked())
+    let field = typed(ui, inner, id, text, hint, secret);
+    (field, response.clicked())
 }
 
 /// The text on the system clipboard, trimmed, or why there is none.
@@ -589,11 +824,7 @@ pub fn frame_cost(app: &App, ui: &Ui) {
         ),
         vec2(width, height),
     );
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(10),
-        theme::SURFACE_TOP.gamma_multiply(0.96),
-    );
+    painter.rect_filled(rect, CornerRadius::same(10), app.look.panel);
     painter.rect_stroke(
         rect,
         CornerRadius::same(10),
@@ -620,7 +851,7 @@ pub fn toasts(app: &mut App, ui: &mut Ui) {
     let screen = ctx.content_rect();
     let mut bottom = screen.bottom() - 18.0;
     if app.signed_in && app.lyrics.view.is_none() {
-        bottom -= theme::PLAYER_BAR;
+        bottom -= theme::DOCK + theme::DOCK_GAP;
     }
     let mut animating = false;
     let mut closed = None;
@@ -665,7 +896,7 @@ pub fn toasts(app: &mut App, ui: &mut Ui) {
                         theme::DANGER,
                     )
                 } else {
-                    (theme::SURFACE_TOP, theme::BORDER, app.accent)
+                    (lift(app.look.panel, 0.04), theme::BORDER, app.accent)
                 };
                 painter.rect(
                     rect,
@@ -720,6 +951,12 @@ pub fn toasts(app: &mut App, ui: &mut Ui) {
     if animating || closed.is_some() {
         ctx.request_repaint();
     }
+}
+
+/// `color` a little lighter, in the same hue.
+pub fn lift(color: Color32, by: f32) -> Color32 {
+    let [l, c, h] = theme::to_oklch(color);
+    theme::oklch((l + by).clamp(0.0, 1.0), c, h)
 }
 
 pub fn duration(d: Duration) -> String {
@@ -858,4 +1095,29 @@ pub fn empty(ui: &mut Ui, title: &str, detail: &str) {
                 .color(theme::TEXT_DIM),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(text: &str, n: usize) -> Vec<String> {
+        let pieces = pieces(text);
+        let widths: Vec<f32> = pieces.iter().map(|(w, _)| w.chars().count() as f32).collect();
+        break_evenly(&pieces, &widths, 1.0, n).1
+    }
+
+    #[test]
+    fn titles_break_evenly() {
+        assert_eq!(lines("NEON IN THE REARVIEW", 1), ["NEON IN THE REARVIEW"]);
+        assert_eq!(lines("NEON IN THE REARVIEW", 2), ["NEON IN THE", "REARVIEW"]);
+        assert_eq!(lines("SAD", 3), ["SAD"]);
+        assert_eq!(lines("", 2), [""]);
+    }
+
+    #[test]
+    fn titles_without_spaces_break_between_characters() {
+        assert_eq!(lines("夜に駆ける", 2), ["夜に", "駆ける"]);
+        assert_eq!(lines("LOVE夜", 1), ["LOVE夜"]);
+    }
 }

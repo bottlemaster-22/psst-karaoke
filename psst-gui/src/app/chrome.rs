@@ -18,12 +18,12 @@ use crate::{
 const CONTROL_W: f32 = 46.0;
 const SEARCH_DELAY: Duration = Duration::from_millis(380);
 
+/// The title bar, over the page: call it after the page is drawn.
 pub fn title_bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
-    egui::Panel::top("title-bar")
-        .exact_size(theme::TITLE_BAR)
-        .frame(egui::Frame::NONE)
-        .show_separator_line(false)
-        .show(ui, |ui| bar(app, ui, show_nav));
+    let screen = ui.ctx().content_rect();
+    let rect = Rect::from_min_size(screen.min, vec2(screen.width(), theme::TITLE_BAR));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    bar(app, &mut ui, show_nav);
 }
 
 fn bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
@@ -74,17 +74,18 @@ fn bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
     }
 
     // The mark.
-    let left = rect.left() + 16.0;
-    let logo = Rect::from_center_size(pos2(left + 10.0, rect.center().y), vec2(20.0, 20.0));
+    let left = rect.left() + 18.0;
+    let logo = Rect::from_center_size(pos2(left + 11.0, rect.center().y), vec2(22.0, 22.0));
     icons::logo(ui.painter(), logo, app.accent);
 
     if !show_nav {
-        ui.painter().text(
-            pos2(logo.right() + 10.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            "Psst",
-            theme::semibold(13.0),
-            theme::TEXT_DIM,
+        widgets::poster_text(
+            ui.painter(),
+            pos2(logo.right() + 11.0, rect.center().y),
+            egui::Align::Min,
+            "PSST",
+            21.0,
+            theme::TEXT,
         );
         return;
     }
@@ -165,12 +166,12 @@ fn bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
     }
 
     // Search, centred in the window when there is room.
-    let width = 360.0_f32.min((gear.left() - tabs_end - 40.0).max(160.0));
+    let width = 400.0_f32.min((gear.left() - tabs_end - 40.0).max(160.0));
     let centre = rect.center().x.clamp(
         tabs_end + 20.0 + width * 0.5,
         (gear.left() - 16.0 - width * 0.5).max(tabs_end + 20.0 + width * 0.5),
     );
-    let search = Rect::from_center_size(pos2(centre, rect.center().y), vec2(width, 32.0));
+    let search = Rect::from_center_size(pos2(centre, rect.center().y), vec2(width, 36.0));
     search_box(app, ui, search);
 }
 
@@ -214,7 +215,7 @@ fn search_box(app: &mut App, ui: &mut Ui, rect: Rect) {
     };
     ui.painter().rect(
         rect,
-        CornerRadius::same(16),
+        CornerRadius::same(18),
         fill,
         Stroke::new(
             1.0,
@@ -230,19 +231,12 @@ fn search_box(app: &mut App, ui: &mut Ui, rect: Rect) {
     icons::paint(ui.painter(), icon, Icon::Search, theme::TEXT_FAINT);
 
     let inner = Rect::from_min_max(
-        pos2(rect.left() + 34.0, rect.top() + 6.0),
-        pos2(rect.right() - 30.0, rect.bottom() - 6.0),
+        pos2(rect.left() + 36.0, rect.top()),
+        pos2(rect.right() - 44.0, rect.bottom()),
     );
     let before = app.search_input.clone();
-    let edit = egui::TextEdit::singleline(&mut app.search_input)
-        .id(id)
-        .hint_text(egui::RichText::new("Search songs, artists, albums").color(theme::TEXT_FAINT))
-        .frame(egui::Frame::NONE)
-        .font(theme::body(13.0))
-        .text_color(theme::TEXT)
-        .align(egui::Align2::LEFT_CENTER)
-        .desired_width(inner.width());
-    let response = ui.put(inner, edit);
+    let hint = "Search songs, artists, albums";
+    let response = widgets::typed(ui, inner, id, &mut app.search_input, hint, false);
     if app.focus_search {
         app.focus_search = false;
         response.request_focus();
@@ -253,8 +247,8 @@ fn search_box(app: &mut App, ui: &mut Ui, rect: Rect) {
     if app.search_input.is_empty() {
         if !focused {
             ui.painter().text(
-                end.center(),
-                Align2::CENTER_CENTER,
+                pos2(rect.right() - 14.0, rect.center().y),
+                Align2::RIGHT_CENTER,
                 if cfg!(target_os = "macos") {
                     "⌘K"
                 } else {

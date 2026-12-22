@@ -32,6 +32,7 @@ pub const WINDOW_FLAG: &str = "--lyrics-window";
 pub use cover::{decode_photo, keep_photo, placeholder as placeholder_cover, Cover, KeptPhoto, Photo};
 pub use ipc::{LyricLine, LyricsPayload, LyricsStatus, TrackInfo};
 pub use kinetic::Kinetic;
+pub use model::{Focus, Song};
 pub use shot::{bench, film_bench, film_sheet, screenshot, FilmShot, Shot};
 pub use stage::{decode_cover, Stage, StageAction};
 pub use text::TextEngine;

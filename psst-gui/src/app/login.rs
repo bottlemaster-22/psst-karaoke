@@ -12,7 +12,7 @@ use psst_core::{connection::Credentials, oauth, session::SessionConfig};
 use super::{widgets, App};
 use crate::{
     data::{config::authenticate_and_get_credentials, Config},
-    icons, theme,
+    theme,
 };
 
 const PORT: u16 = 8888;
@@ -123,8 +123,8 @@ pub fn page(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let width = 440.0_f32.min(ui.available_width() - 48.0);
-            let top = ((ui.available_height() - 560.0) * 0.4).max(32.0);
+            let width = 460.0_f32.min(ui.available_width() - 48.0);
+            let top = ((ui.available_height() - 600.0) * 0.42).max(theme::TITLE_BAR + 12.0);
             ui.add_space(top);
             ui.vertical_centered(|ui| {
                 ui.set_max_width(width);
@@ -139,24 +139,18 @@ pub fn page(app: &mut App, ui: &mut Ui) {
 }
 
 fn form(app: &mut App, ui: &mut Ui, width: f32) {
-    let (mark, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-    icons::logo(ui.painter(), mark, app.accent);
-    ui.add_space(18.0);
-    ui.label(
-        egui::RichText::new("Sign in to Spotify")
-            .font(theme::display(30.0))
-            .color(theme::TEXT),
-    );
-    ui.add_space(6.0);
+    widgets::Poster::fit(ui, "Sign in to Spotify", vec2(width, 80.0), 1, 40.0..=92.0)
+        .show(ui, theme::TEXT);
+    ui.add_space(16.0);
     ui.label(
         egui::RichText::new(
             "Psst needs a Spotify Premium account, plus a free developer app of your own so the \
              Web API doesn't rate limit you.",
         )
-        .font(theme::body(13.5))
+        .font(theme::body(14.0))
         .color(theme::TEXT_DIM),
     );
-    ui.add_space(26.0);
+    ui.add_space(30.0);
 
     step_title(ui, "1", "Make a Spotify app");
     ui.label(
@@ -244,7 +238,7 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
 
     step_title(ui, "3", "Sign in");
     ui.add_space(2.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 42.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 46.0), Sense::click());
     let busy = app.login.busy;
     let hover = ui
         .ctx()
@@ -254,7 +248,7 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
     } else {
         theme::mix(app.accent, egui::Color32::WHITE, hover * 0.1)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(21), fill);
+    ui.painter().rect_filled(rect, CornerRadius::same(23), fill);
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -307,23 +301,15 @@ fn form(app: &mut App, ui: &mut Ui, width: f32) {
 }
 
 fn step_title(ui: &mut Ui, number: &str, title: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-        ui.painter()
-            .circle_stroke(rect.center(), 10.0, Stroke::new(1.0, theme::BORDER));
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            number,
-            theme::semibold(11.0),
-            theme::TEXT_DIM,
-        );
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(title)
-                .font(theme::semibold(15.0))
-                .color(theme::TEXT),
-        );
-    });
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let at = rect.left_center();
+    let number = widgets::poster_text(ui.painter(), at, egui::Align::Min, number, 30.0, theme::TEXT_FAINT);
+    ui.painter().text(
+        egui::pos2(number.right() + 12.0, at.y),
+        Align2::LEFT_CENTER,
+        title,
+        theme::semibold(16.0),
+        theme::TEXT,
+    );
     ui.add_space(8.0);
 }

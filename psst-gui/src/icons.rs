@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{
     epaint::{Mesh, PathShape, PathStroke},
-    pos2, Color32, Painter, Pos2, Rect, Shape, Stroke,
+    Color32, Painter, Pos2, Rect, Shape, Stroke,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,11 +203,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Heart | Icon::HeartFilled => {
-            let points = heart(&g);
             if icon == Icon::HeartFilled {
-                fill_star(painter, g.p(12.0, 11.5), &points, color);
+                fill_star(painter, g.p(12.0, 12.0), &heart(&g, 0.0), color);
+            } else {
+                outline(painter, &heart(&g, 0.6), w, color);
             }
-            painter.add(Shape::closed_line(points, stroke));
         }
         Icon::Pin => {
             closed(&[
@@ -331,28 +331,97 @@ fn arc(painter: &Painter, g: &Grid, c: (f32, f32), r: f32, from: f32, to: f32, s
     }));
 }
 
-fn heart(g: &Grid) -> Vec<Pos2> {
-    (0..48)
+/// A heart, clockwise from its notch: two round lobes running straight into a rounded tip.
+/// `inset` draws it that much smaller, for an outline to sit on.
+fn heart(g: &Grid, inset: f32) -> Vec<Pos2> {
+    const REACH: f32 = 4.35;
+    const TOP: f32 = 9.0;
+    let r = 4.85 - inset;
+    let tip = 20.6 - inset * 1.4;
+    // Where the lobes meet, and where each lets go of its circle toward the tip.
+    let notch = PI + ((r * r - REACH * REACH).max(0.04).sqrt() / REACH).atan();
+    let away = (tip - TOP).atan2(-REACH);
+    let distance = REACH.hypot(tip - TOP);
+    let leave = away - (r / distance).acos() + TAU;
+    let mut right: Vec<(f32, f32)> = (0..=18)
         .map(|i| {
-            let t = i as f32 / 48.0 * TAU;
-            let x = 16.0 * t.sin().powi(3);
-            let y =
-                13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
-            g.p(12.0 + x * 0.5, 11.2 - y * 0.5)
+            let a = notch + (leave - notch) * i as f32 / 18.0;
+            (REACH + r * a.cos(), TOP + r * a.sin())
+        })
+        .collect();
+    right[0].0 = 0.0;
+    // The tip, rounded.
+    let round = 1.3;
+    let slope = leave - TAU;
+    let middle = tip - round / slope.sin();
+    for i in 0..=4 {
+        let a = slope + (PI * 0.5 - slope) * i as f32 / 4.0;
+        right.push((round * a.cos(), middle + round * a.sin()));
+    }
+    let left = right.iter().rev().skip(1).take(right.len() - 2);
+    let all = right.iter().map(|&(x, y)| (x, y)).chain(left.map(|&(x, y)| (-x, y)));
+    all.map(|(x, y)| g.p(12.0 + x, y)).collect()
+}
+
+/// The way out of a closed clockwise outline at each of its points. Where it turns sharply
+/// the way out is a little longer, but never a spike.
+fn outward(points: &[Pos2]) -> Vec<egui::Vec2> {
+    let n = points.len();
+    let side = |i: usize| {
+        let d = points[(i + 1) % n] - points[i % n];
+        egui::vec2(d.y, -d.x).normalized()
+    };
+    (0..n)
+        .map(|i| {
+            let (a, b) = (side(i + n - 1), side(i));
+            let middle = (a + b).normalized();
+            middle / middle.dot(a).max(0.7)
         })
         .collect()
 }
 
-/// Fills a polygon that is star-shaped around `center` (a heart, a star) as a fan.
+/// Fills a polygon that is star-shaped around `center` (a heart, a star) as a fan with a soft
+/// edge. The points go clockwise.
 pub fn fill_star(painter: &Painter, center: Pos2, points: &[Pos2], color: Color32) {
+    let soft = 0.5 / painter.pixels_per_point();
     let mut mesh = Mesh::default();
     mesh.colored_vertex(center, color);
-    for p in points {
-        mesh.colored_vertex(*p, color);
+    for (p, out) in points.iter().zip(outward(points)) {
+        mesh.colored_vertex(*p - out * soft, color);
+        mesh.colored_vertex(*p + out * soft, Color32::TRANSPARENT);
     }
     let n = points.len() as u32;
     for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        let (a, b) = (1 + i * 2, 1 + (i + 1) % n * 2);
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, a + 1, b + 1);
+        mesh.add_triangle(a, b + 1, b);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// A closed line `width` points wide along clockwise points, without spikes at its corners.
+fn outline(painter: &Painter, points: &[Pos2], width: f32, color: Color32) {
+    let soft = 0.5 / painter.pixels_per_point();
+    let half = (width * 0.5 - soft).max(0.0);
+    let mut mesh = Mesh::default();
+    for (p, out) in points.iter().zip(outward(points)) {
+        for (at, color) in [
+            (half + soft * 2.0, Color32::TRANSPARENT),
+            (half, color),
+            (-half, color),
+            (-half - soft * 2.0, Color32::TRANSPARENT),
+        ] {
+            mesh.colored_vertex(*p + out * at, color);
+        }
+    }
+    let n = points.len() as u32;
+    for i in 0..n {
+        let (a, b) = (i * 4, (i + 1) % n * 4);
+        for k in 0..3 {
+            mesh.add_triangle(a + k, b + k, b + k + 1);
+            mesh.add_triangle(a + k, b + k + 1, a + k + 1);
+        }
     }
     painter.add(Shape::mesh(mesh));
 }
@@ -373,5 +442,28 @@ pub fn logo(painter: &Painter, rect: Rect, accent: Color32) {
             Stroke::new(g.len(2.0), ink),
         ));
     }
-    let _ = pos2;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hearts_have_no_spikes() {
+        for size in [14.0, 24.0, 110.0] {
+            for inset in [0.0, 0.6] {
+                let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(size, size));
+                let points = heart(&Grid::new(rect), inset);
+                let bounds = Rect::from_points(&points);
+                assert!(rect.contains_rect(bounds), "{bounds:?}");
+                assert!((bounds.center().x - size * 0.5).abs() < 0.01);
+                for (p, out) in points.iter().zip(outward(&points)) {
+                    assert!(out.length() < 1.45, "{p:?} {out:?}");
+                    let away = (*p - rect.center()).normalized();
+                    let notch = (p.x - size * 0.5).abs() < size * 0.06;
+                    assert!(notch || away.dot(out) > 0.0, "{p:?} points inward");
+                }
+            }
+        }
+    }
 }

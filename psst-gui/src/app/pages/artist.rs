@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui};
+use egui::{pos2, vec2, Id, Rect, Sense, Ui};
 
-use super::{actions, grid, shelf, Card, Target};
+use super::{actions, grid, shelf, Card};
 use crate::{
     app::{
-        library::Load,
+        library::{ArtistPage, Load},
         playback::Origin,
         tracks::{self, Columns},
         widgets, App, Route,
@@ -20,6 +20,15 @@ use crate::{
     theme,
 };
 
+/// The wide picture of an artist, or their portrait.
+pub fn picture(page: &ArtistPage) -> Option<String> {
+    let wide = page.overview.ready().map(|o| o.info.main_image.to_string());
+    wide.filter(|url| !url.is_empty()).or_else(|| {
+        let portrait = page.artist.ready()?.image(1000.0, 1000.0)?;
+        Some(portrait.url.to_string())
+    })
+}
+
 pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
     let page = app
         .lib
@@ -29,16 +38,7 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
         .unwrap_or_default();
     let artist = page.artist.ready().cloned();
     let overview = page.overview.ready().cloned();
-    let image = overview
-        .as_ref()
-        .map(|o| o.info.main_image.to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            artist
-                .as_ref()
-                .and_then(|a| a.image(1000.0, 1000.0))
-                .map(|i| i.url.to_string())
-        });
+    let image = picture(&page);
 
     banner(
         app,
@@ -67,7 +67,7 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
         if widgets::icon_button_tinted(
             ui,
             Icon::Pin,
-            36.0,
+            40.0,
             if pinned {
                 "Unpin from Home"
             } else {
@@ -79,7 +79,7 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
         {
             super::collection::toggle_pin(app, pin);
         }
-        if widgets::icon_button(ui, Icon::Link, 36.0, "Copy link").clicked() {
+        if widgets::icon_button(ui, Icon::Link, 40.0, "Copy link").clicked() {
             ui.ctx().copy_text(link.url());
             app.toast("Link copied");
         }
@@ -186,12 +186,11 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
                         },
                         image: album.image(300.0, 300.0).map(|i| i.url.to_string()),
                         round: false,
-                        target: Target::Route(route.clone()),
-                        play: Some(Target::Route(route)),
+                        route,
                     }
                 })
                 .collect();
-            grid(app, ui, &cards, 168.0);
+            grid(app, ui, &cards, 178.0);
             ui.add_space(16.0);
         }
     }
@@ -207,8 +206,7 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
                     subtitle: "Artist".into(),
                     image: artist.image(300.0, 300.0).map(|i| i.url.to_string()),
                     round: true,
-                    target: Target::Route(route.clone()),
-                    play: Some(Target::Route(route)),
+                    route,
                 }
             })
             .collect();
@@ -225,18 +223,16 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
             super::section(ui, "About");
             let stats = &overview.info.stats;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 36.0;
+                ui.spacing_mut().item_spacing.x = 44.0;
                 for (value, label) in [
                     (stats.monthly_listeners, "monthly listeners"),
                     (stats.followers, "followers"),
                 ] {
                     if value > 0 {
                         ui.vertical(|ui| {
-                            ui.label(
-                                egui::RichText::new(widgets::count(value))
-                                    .font(theme::display(22.0))
-                                    .color(theme::TEXT),
-                            );
+                            let value = widgets::count(value);
+                            widgets::Poster::line(ui, &value, 48.0, 400.0).show(ui, app.accent);
+                            ui.add_space(2.0);
                             ui.label(
                                 egui::RichText::new(label)
                                     .font(theme::body(12.0))
@@ -247,11 +243,9 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
                 }
                 if stats.world_rank > 0 {
                     ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("#{}", stats.world_rank))
-                                .font(theme::display(22.0))
-                                .color(theme::TEXT),
-                        );
+                        let rank = format!("#{}", stats.world_rank);
+                        widgets::Poster::line(ui, &rank, 48.0, 400.0).show(ui, app.accent);
+                        ui.add_space(2.0);
                         ui.label(
                             egui::RichText::new("in the world")
                                 .font(theme::body(12.0))
@@ -260,12 +254,12 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
                     });
                 }
             });
-            ui.add_space(14.0);
+            ui.add_space(16.0);
             ui.scope(|ui| {
                 ui.set_max_width(720.0);
                 ui.label(
                     egui::RichText::new(bio)
-                        .font(theme::body(13.5))
+                        .font(theme::body(14.5))
                         .color(theme::TEXT_DIM),
                 );
             });
@@ -273,55 +267,55 @@ pub fn page(app: &mut App, ui: &mut Ui, link: &ArtistLink) {
     }
 }
 
-/// A wide crop of the artist's picture, darkening toward the page, with the name over it.
+/// The artist's picture across the window from its very top, dissolving into the room, with
+/// the name over its foot as large as it goes.
 fn banner(app: &mut App, ui: &mut Ui, name: &str, image: Option<&str>, listeners: Option<i64>) {
-    let full = ui.max_rect();
-    let pad = theme::PAGE_PAD;
-    let height = (full.width() * 0.3).clamp(240.0, 360.0);
-    let (space, _) = ui.allocate_exact_size(vec2(full.width(), height), Sense::hover());
+    let screen = ui.ctx().content_rect();
+    let height = (screen.width() * 0.36).clamp(320.0, (screen.height() * 0.66).max(330.0));
+    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let rect = Rect::from_min_max(
-        pos2(full.left() - pad, space.top()),
-        pos2(full.right() + pad, space.bottom()),
+        pos2(screen.left(), space.top()),
+        pos2(screen.right(), space.bottom()),
     );
-    widgets::paint_cover_focused(app, ui, rect, image, 0.0, 0.28);
-    ui.painter().add(super::gradient(
-        Rect::from_min_max(
-            pos2(rect.left(), rect.top()),
-            pos2(rect.right(), rect.center().y),
-        ),
-        Color32::from_black_alpha(90),
-        Color32::from_black_alpha(20),
-    ));
-    ui.painter().add(super::gradient(
-        Rect::from_min_max(pos2(rect.left(), rect.center().y - 40.0), rect.max),
-        Color32::from_black_alpha(0),
-        theme::BG,
-    ));
-    let size = if widgets::measure(ui, name, theme::display(72.0)).x < space.width() {
-        72.0
-    } else if widgets::measure(ui, name, theme::display(52.0)).x < space.width() {
-        52.0
-    } else {
-        38.0
-    };
-    let text_bottom = space.bottom() - 26.0;
-    if let Some(listeners) = listeners.filter(|l| *l > 0) {
-        ui.painter().text(
-            pos2(space.left(), text_bottom),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{} monthly listeners", widgets::count(listeners)),
-            theme::body(13.0),
-            theme::TEXT_DIM,
+    if ui.is_rect_visible(rect) {
+        if image.is_some() {
+            widgets::paint_cover_focused(app, ui, rect, image, 0.0, 0.26);
+            // The room comes in over it from the foot, and a little from the top for the tabs.
+            let painter = ui.painter();
+            let split = rect.top() + height * 0.38;
+            app.room.veil(
+                painter,
+                Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 110.0)),
+                [0.6, 0.0],
+            );
+            app.room.veil(
+                painter,
+                Rect::from_min_max(pos2(rect.left(), split), rect.max),
+                [0.0, 1.0],
+            );
+        }
+        let mut foot = space.bottom() - 10.0;
+        if let Some(listeners) = listeners.filter(|l| *l > 0) {
+            let text = format!("{} monthly listeners", widgets::count(listeners));
+            ui.painter().text(
+                pos2(space.left(), foot),
+                egui::Align2::LEFT_BOTTOM,
+                text,
+                theme::medium(14.0),
+                theme::TEXT,
+            );
+            foot -= 34.0;
+        }
+        let room = vec2(space.width(), height * 0.5);
+        let name = widgets::Poster::fit(ui, name, room, 2, 48.0..=230.0);
+        name.paint(
+            ui.painter(),
+            pos2(space.left(), foot - name.height),
+            theme::TEXT,
         );
     }
-    ui.painter().text(
-        pos2(space.left() - 3.0, text_bottom - 22.0),
-        egui::Align2::LEFT_BOTTOM,
-        name,
-        theme::display(size),
-        theme::TEXT,
-    );
-    ui.add_space(20.0);
+    app.page.name(name);
+    ui.add_space(26.0);
 }
 
 fn cached(ui: &Ui, key: &str, fresh: Arc<Vec<Arc<Track>>>) -> Arc<Vec<Arc<Track>>> {

@@ -2,23 +2,23 @@
 
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Ui};
+use egui::{pos2, vec2, Color32, CursorIcon, Id, Rect, Sense, Ui, Vec2};
 
-use super::{shelf, Card, Target};
+use super::{shelf, Card, TOP};
 use crate::{
     app::{
         library::Load,
         playback::Origin,
+        room,
         tracks::{self, Columns},
         widgets, App, Route,
     },
     data::Track,
-    icons::{self, Icon},
     theme,
 };
 
 pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
-    ui.add_space(30.0);
+    ui.add_space(TOP + 6.0);
     let results = app.lib.searches.get(query.trim()).cloned();
     let results = match results {
         Some(Load::Ready(results)) => results,
@@ -65,13 +65,16 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
     let wide = ui.available_width() > 900.0;
     if wide {
         let width = ui.available_width();
-        let left_w = (width * 0.36).min(420.0);
+        let left_w = (width * 0.36).min(460.0);
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 28.0;
+            ui.spacing_mut().item_spacing.x = 34.0;
             ui.vertical(|ui| {
                 ui.set_width(left_w);
                 super::section(ui, "Top result");
-                top_result(app, ui, &results, &songs, &origin, left_w);
+                // As tall as the songs beside it.
+                let row = if app.config.compact_rows { 42.0 } else { 62.0 };
+                let height = (38.0 + row * songs.len().clamp(3, 5) as f32).max(268.0);
+                top_result(app, ui, &results, &songs, &origin, vec2(left_w, height));
             });
             ui.vertical(|ui| {
                 super::section(ui, "Songs");
@@ -96,6 +99,10 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
         });
         ui.add_space(30.0);
     } else {
+        super::section(ui, "Top result");
+        let size = vec2(ui.available_width(), 152.0);
+        top_result(app, ui, &results, &songs, &origin, size);
+        ui.add_space(30.0);
         super::section(ui, "Songs");
         tracks::table(app, ui, &songs, &origin, Columns::default());
         if may_have_more {
@@ -114,8 +121,7 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
                 subtitle: "Artist".into(),
                 image: artist.image(300.0, 300.0).map(|i| i.url.to_string()),
                 round: true,
-                target: Target::Route(route.clone()),
-                play: Some(Target::Route(route)),
+                route,
             }
         })
         .collect();
@@ -139,8 +145,7 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
                 ),
                 image: album.image(300.0, 300.0).map(|i| i.url.to_string()),
                 round: false,
-                target: Target::Route(route.clone()),
-                play: Some(Target::Route(route)),
+                route,
             }
         })
         .collect();
@@ -155,8 +160,7 @@ pub fn page(app: &mut App, ui: &mut Ui, query: &str) {
                 subtitle: playlist.owner.display_name.to_string(),
                 image: playlist.image(300.0, 300.0).map(|i| i.url.to_string()),
                 round: false,
-                target: Target::Route(route.clone()),
-                play: Some(Target::Route(route)),
+                route,
             }
         })
         .collect();
@@ -222,14 +226,15 @@ fn more_songs_button(
     ui.add_space(20.0);
 }
 
-/// The first artist when the query names one, otherwise the first song.
+/// The first artist when the query names one, otherwise the first song: its artwork above its
+/// name, or beside it when the space is wide and low.
 fn top_result(
     app: &mut App,
     ui: &mut Ui,
     results: &crate::data::SearchResults,
     songs: &Arc<Vec<Arc<Track>>>,
     origin: &Origin,
-    width: f32,
+    size: egui::Vec2,
 ) {
     let query = results.query.to_lowercase();
     let artist = results
@@ -266,58 +271,58 @@ fn top_result(
     } else {
         return;
     };
-    let height = 236.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
-    ui.painter().rect_filled(
+    let look = image
+        .as_deref()
+        .and_then(|url| app.images.impression(url))
+        .map_or(app.look, |i| i.look);
+    let light = 0.03 * hover;
+    ui.painter().add(super::blend_rounded(
         rect,
-        CornerRadius::same(8),
-        theme::mix(theme::SURFACE, theme::SURFACE_HI, hover),
-    );
-    let art = Rect::from_min_size(rect.min + vec2(22.0, 22.0), vec2(104.0, 104.0));
-    widgets::paint_cover(
-        app,
-        ui,
-        art,
-        image.as_deref(),
-        if round { 52.0 } else { 6.0 },
-    );
-    let title_font = theme::display(if title.chars().count() > 18 {
-        24.0
+        16.0,
+        room::shade(look.accent, 0.5 + light, 0.85),
+        room::shade(look.second, 0.27 + light, 0.7),
+    ));
+    let low = size.y < size.x * 0.5;
+    let edge = if low { 18.0 } else { 22.0 };
+    let side = if low { size.y - edge * 2.0 } else { size.min_elem() * 0.5 };
+    let art = Rect::from_min_size(rect.min + Vec2::splat(edge), Vec2::splat(side.round()));
+    let radius = if round { side * 0.5 } else { 10.0 };
+    ui.painter()
+        .add(widgets::halo(art, radius, 28, 9, Color32::from_black_alpha(110)));
+    widgets::paint_cover(app, ui, art, image.as_deref(), radius);
+
+    // Its name stands on what it is, at the foot of the space.
+    let space = if low {
+        Rect::from_min_max(art.right_top() + vec2(24.0, 6.0), rect.max - vec2(96.0, edge + 6.0))
     } else {
-        30.0
-    });
+        Rect::from_min_max(art.left_bottom() + vec2(0.0, 18.0), rect.max - Vec2::splat(edge))
+    };
     widgets::text_clipped(
         ui,
-        pos2(rect.left() + 22.0, art.bottom() + 20.0),
-        &title,
-        title_font,
-        theme::TEXT,
-        width - 44.0,
-    );
-    widgets::text_clipped(
-        ui,
-        pos2(rect.left() + 22.0, art.bottom() + 60.0),
+        pos2(space.left(), space.bottom() - 17.0),
         &subtitle,
-        theme::body(13.0),
-        theme::TEXT_DIM,
-        width - 120.0,
+        theme::medium(13.5),
+        theme::fade(theme::TEXT, 0.8),
+        space.width() - if low { 0.0 } else { 70.0 },
     );
-    let play = Rect::from_center_size(rect.right_bottom() - vec2(44.0, 44.0), vec2(48.0, 48.0));
+    let room = vec2(space.width(), space.height() - 30.0);
+    let name = widgets::Poster::fit(ui, &title, room, 2, 30.0..=84.0);
+    name.paint(
+        ui.painter(),
+        pos2(space.left(), space.bottom() - 30.0 - name.height),
+        theme::TEXT,
+    );
+    let centre = rect.right_bottom() - vec2(46.0, 46.0 - 8.0 * (1.0 - hover));
+    let play = Rect::from_center_size(centre, vec2(52.0, 52.0));
     let hit = ui.interact(play, Id::unique("top-result-play"), Sense::click());
     if hover > 0.01 {
-        ui.painter()
-            .circle_filled(play.center(), 24.0, app.accent.gamma_multiply(hover));
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(play.center() + vec2(1.5, 0.0), vec2(18.0, 18.0)),
-            Icon::Play,
-            theme::on(app.accent).gamma_multiply(hover),
-        );
+        let size = 52.0 * if hit.hovered() { 1.07 } else { 1.0 };
+        widgets::play_disc(ui, centre, size, false, theme::TEXT, hover);
     }
-    let _ = Align2::LEFT_TOP;
     if hit.clicked() {
         match &target {
             Some(route) => super::collection::play_route(app, route),

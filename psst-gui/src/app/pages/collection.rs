@@ -46,7 +46,7 @@ pub fn liked(app: &mut App, ui: &mut Ui) {
         app,
         ui,
         Header {
-            kind: "COLLECTION",
+            kind: "Collection",
             title: "Liked Songs",
             description: None,
             meta,
@@ -57,7 +57,7 @@ pub fn liked(app: &mut App, ui: &mut Ui) {
     );
     let ready = tracks.ready().cloned();
     actions(app, ui, ready.as_ref(), &Origin::Liked, |app, ui| {
-        if widgets::icon_button(ui, Icon::Refresh, 36.0, "Refresh").clicked() {
+        if widgets::icon_button(ui, Icon::Refresh, 40.0, "Refresh").clicked() {
             app.lib.load_liked(&app.jobs);
         }
     });
@@ -110,7 +110,7 @@ pub fn playlist(app: &mut App, ui: &mut Ui, link: &PlaylistLink) {
         app,
         ui,
         Header {
-            kind: "PLAYLIST",
+            kind: "Playlist",
             title: &link.name,
             description: description.as_deref(),
             meta,
@@ -142,19 +142,19 @@ pub fn playlist(app: &mut App, ui: &mut Ui, link: &PlaylistLink) {
                 "Save to your library"
             };
             let icon = if saved { Icon::Check } else { Icon::Plus };
-            if widgets::icon_button_tinted(ui, icon, 36.0, tip, saved.then_some(app.accent))
+            if widgets::icon_button_tinted(ui, icon, 40.0, tip, saved.then_some(app.accent))
                 .clicked()
             {
                 app.lib.toggle_playlist(&playlist, &app.jobs);
             }
         }
         pin_button(app, ui, pin);
-        if widgets::icon_button(ui, Icon::Link, 36.0, "Copy link").clicked() {
+        if widgets::icon_button(ui, Icon::Link, 40.0, "Copy link").clicked() {
             ui.ctx()
                 .copy_text(format!("https://open.spotify.com/playlist/{}", link.id));
             app.toast("Link copied");
         }
-        if widgets::icon_button(ui, Icon::Refresh, 36.0, "Refresh").clicked() {
+        if widgets::icon_button(ui, Icon::Refresh, 40.0, "Refresh").clicked() {
             app.lib.load_playlist(&link.id, true, &app.jobs);
         }
     });
@@ -209,9 +209,9 @@ pub fn album(app: &mut App, ui: &mut Ui, link: &AlbumLink) {
         meta.push(Meta::Text(widgets::long_duration(total)));
     }
     let kind = match ready.as_ref().map(|a| a.album_type.clone()) {
-        Some(crate::data::AlbumType::Single) => "SINGLE",
-        Some(crate::data::AlbumType::Compilation) => "COMPILATION",
-        _ => "ALBUM",
+        Some(crate::data::AlbumType::Single) => "Single",
+        Some(crate::data::AlbumType::Compilation) => "Compilation",
+        _ => "Album",
     };
     header(
         app,
@@ -245,14 +245,14 @@ pub fn album(app: &mut App, ui: &mut Ui, link: &AlbumLink) {
                 "Save to your library"
             };
             let icon = if saved { Icon::Check } else { Icon::Plus };
-            if widgets::icon_button_tinted(ui, icon, 36.0, tip, saved.then_some(app.accent))
+            if widgets::icon_button_tinted(ui, icon, 40.0, tip, saved.then_some(app.accent))
                 .clicked()
             {
                 app.lib.toggle_album(album, &app.jobs);
             }
         }
         pin_button(app, ui, pin);
-        if widgets::icon_button(ui, Icon::Link, 36.0, "Copy link").clicked() {
+        if widgets::icon_button(ui, Icon::Link, 40.0, "Copy link").clicked() {
             ui.ctx()
                 .copy_text(format!("https://open.spotify.com/album/{}", link.id));
             app.toast("Link copied");
@@ -333,7 +333,7 @@ fn pin_button(app: &mut App, ui: &mut Ui, pin: Pin) {
     } else {
         "Pin to Home"
     };
-    if widgets::icon_button_tinted(ui, Icon::Pin, 36.0, tip, pinned.then_some(app.accent)).clicked()
+    if widgets::icon_button_tinted(ui, Icon::Pin, 40.0, tip, pinned.then_some(app.accent)).clicked()
     {
         toggle_pin(app, pin);
     }

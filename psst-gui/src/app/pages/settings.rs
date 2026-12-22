@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, Ui};
 
+use super::TOP;
 use crate::{
     app::{jobs::Jobs, playback::EngineKind, widgets, App, Route},
     data::{
@@ -185,135 +186,112 @@ impl SettingsUi {
 
 pub fn page(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
     app.settings.fill(&app.config);
-    let rect = ui.max_rect();
-    let nav_w = 220.0;
-    let nav = Rect::from_min_max(rect.min, pos2(rect.left() + nav_w, rect.bottom()));
-    let body = Rect::from_min_max(pos2(nav.right(), rect.top()), rect.max);
-
-    // Sections.
-    let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav.shrink2(vec2(16.0, 0.0))));
-    nav_ui.add_space(30.0);
-    nav_ui.label(
-        egui::RichText::new("Settings")
-            .font(theme::display(26.0))
-            .color(theme::TEXT),
+    let screen = ui.ctx().content_rect();
+    let width = ui.available_width();
+    let nav_w = (width * 0.2).clamp(180.0, 250.0);
+    // The list of sections keeps its place while the settings beside it scroll.
+    let top = screen.top() + TOP + 10.0;
+    let nav = Rect::from_min_max(
+        pos2(ui.cursor().left(), top),
+        pos2(
+            ui.cursor().left() + nav_w,
+            screen.bottom() - theme::DOCK - theme::DOCK_GAP * 2.0 - 8.0,
+        ),
     );
-    nav_ui.add_space(18.0);
+    sections(app, ui, nav, tab);
+
+    ui.horizontal_top(|ui| {
+        ui.add_space(nav_w + 56.0);
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width().min(820.0));
+            ui.add_space(TOP + 10.0);
+            let before = app.config.fingerprint();
+            match tab {
+                SettingsTab::Playback => playback(app, ui),
+                SettingsTab::Lyrics => lyrics(app, ui),
+                SettingsTab::Dynamic => dynamic(app, ui),
+                SettingsTab::Appearance => appearance(app, ui),
+                SettingsTab::Performance => performance(app, ui),
+                SettingsTab::Storage => storage(app, ui),
+                SettingsTab::Account => account(app, ui),
+                SettingsTab::LastFm => lastfm(app, ui),
+                SettingsTab::Advanced => advanced(app, ui),
+                SettingsTab::Shortcuts => shortcuts(ui),
+                SettingsTab::About => about(app, ui),
+            }
+            if before != app.config.fingerprint() {
+                app.save_soon();
+            }
+        });
+    });
+}
+
+/// The list of sections down the left.
+fn sections(app: &mut App, ui: &mut Ui, rect: Rect, tab: SettingsTab) {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    ui.spacing_mut().item_spacing.y = 0.0;
+    widgets::Poster::line(&ui, "Settings", 52.0, rect.width()).show(&mut ui, theme::TEXT);
+    ui.add_space(22.0);
+    let row = ((rect.height() - 58.0) / TABS.len() as f32).clamp(26.0, 40.0);
     for (t, label, icon) in TABS {
-        let (r, response) =
-            nav_ui.allocate_exact_size(vec2(nav_ui.available_width(), 34.0), Sense::click());
+        let (r, response) = ui.allocate_exact_size(vec2(rect.width(), row), Sense::click());
         let active = t == tab;
-        let hover = nav_ui
+        let hover = ui
             .ctx()
             .animate_bool(response.id.with("h"), response.hovered());
-        if active {
-            nav_ui
-                .painter()
-                .rect_filled(r, CornerRadius::same(6), theme::SURFACE_HI);
-        } else if hover > 0.0 {
-            nav_ui.painter().rect_filled(
-                r,
-                CornerRadius::same(6),
-                Color32::from_white_alpha((8.0 * hover) as u8),
-            );
-        }
-        let color = if active {
-            theme::TEXT
-        } else {
-            theme::mix(theme::TEXT_DIM, theme::TEXT, hover)
-        };
-        icons::paint(
-            nav_ui.painter(),
-            Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(14.0, 14.0)),
-            icon,
-            if active { app.accent } else { color },
+        let on = ui.ctx().animate_bool(response.id.with("on"), active);
+        let glass = theme::SURFACE.gamma_multiply(hover);
+        let r = r.shrink2(vec2(0.0, 1.0)).translate(vec2(-12.0, 0.0));
+        ui.painter().rect_filled(
+            r,
+            CornerRadius::same(10),
+            theme::mix(glass, theme::SURFACE_TOP, on),
         );
-        nav_ui.painter().text(
-            pos2(r.left() + 36.0, r.center().y),
+        let color = theme::mix(theme::TEXT_DIM, theme::TEXT, hover.max(on));
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0)),
+            icon,
+            theme::mix(color, app.accent, on),
+        );
+        ui.painter().text(
+            pos2(r.left() + 40.0, r.center().y),
             Align2::LEFT_CENTER,
             label,
-            theme::medium(13.0),
+            theme::medium(14.0),
             color,
         );
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
             app.route = Route::Settings(t);
+            app.scroll_to_top = true;
             if t == SettingsTab::Storage {
                 app.settings.measure(&app.jobs, &app.dynamic);
             }
         }
     }
-    ui.painter().line_segment(
-        [
-            pos2(nav.right(), rect.top() + 24.0),
-            pos2(nav.right(), rect.bottom() - 24.0),
-        ],
-        Stroke::new(1.0, theme::HAIRLINE),
-    );
-
-    // The section itself.
-    let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-    egui::ScrollArea::vertical()
-        .id_salt(("settings", tab))
-        .auto_shrink([false, false])
-        .show(&mut body_ui, |ui| {
-            egui::Frame::NONE
-                .inner_margin(egui::Margin {
-                    left: 40,
-                    right: 40,
-                    top: 34,
-                    bottom: 60,
-                })
-                .show(ui, |ui| {
-                    ui.set_max_width(780.0);
-                    let before = app.config.fingerprint();
-                    match tab {
-                        SettingsTab::Playback => playback(app, ui),
-                        SettingsTab::Lyrics => lyrics(app, ui),
-                        SettingsTab::Dynamic => dynamic(app, ui),
-                        SettingsTab::Appearance => appearance(app, ui),
-                        SettingsTab::Performance => performance(app, ui),
-                        SettingsTab::Storage => storage(app, ui),
-                        SettingsTab::Account => account(app, ui),
-                        SettingsTab::LastFm => lastfm(app, ui),
-                        SettingsTab::Advanced => advanced(app, ui),
-                        SettingsTab::Shortcuts => shortcuts(ui),
-                        SettingsTab::About => about(app, ui),
-                    }
-                    if before != app.config.fingerprint() {
-                        app.save_soon();
-                    }
-                });
-        });
 }
 
 // Building blocks.
 
 fn title(ui: &mut Ui, text: &str, detail: &str) {
-    ui.label(
-        egui::RichText::new(text)
-            .font(theme::display(26.0))
-            .color(theme::TEXT),
-    );
+    let room = ui.available_width();
+    widgets::Poster::line(ui, text, 52.0, room).show(ui, theme::TEXT);
     if !detail.is_empty() {
-        ui.add_space(4.0);
+        ui.add_space(12.0);
         ui.label(
             egui::RichText::new(detail)
-                .font(theme::body(13.0))
+                .font(theme::body(14.0))
                 .color(theme::TEXT_DIM),
         );
     }
-    ui.add_space(22.0);
+    ui.add_space(20.0);
 }
 
 fn group(ui: &mut Ui, text: &str) {
-    ui.add_space(18.0);
-    ui.label(
-        egui::RichText::new(text.to_uppercase())
-            .font(theme::semibold(11.0))
-            .color(theme::TEXT_FAINT)
-            .extra_letter_spacing(1.0),
-    );
-    ui.add_space(4.0);
+    ui.add_space(30.0);
+    let room = ui.available_width();
+    widgets::Poster::line(ui, text, 27.0, room).show(ui, theme::TEXT);
+    ui.add_space(6.0);
 }
 
 /// A label with a line of explanation on the left, its control on the right.
@@ -346,12 +324,12 @@ fn row_inner(
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.set_width(width);
-        let text_w = (width * 0.55).max(240.0).min(width - 120.0);
+        let text_w = (width * 0.55).min(width - 280.0).max(220.0);
         ui.vertical(|ui| {
             ui.set_width(text_w);
             ui.label(
                 egui::RichText::new(label)
-                    .font(theme::medium(13.5))
+                    .font(theme::medium(14.0))
                     .color(theme::TEXT),
             );
             if !detail.is_empty() {
@@ -359,7 +337,7 @@ fn row_inner(
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(detail)
-                            .font(theme::body(12.0))
+                            .font(theme::body(12.5))
                             .color(theme::TEXT_DIM),
                     )
                     .wrap(),

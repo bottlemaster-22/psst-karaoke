@@ -70,7 +70,7 @@ pub fn table(
         cover: columns.cover && app.config.show_track_covers,
         ..columns
     };
-    let row_h = if app.config.compact_rows { 40.0 } else { 54.0 };
+    let row_h = if app.config.compact_rows { 42.0 } else { 62.0 };
     let width = ui.available_width();
     // Inside a scroll area the clip rect is the part on screen.
     let visible = ui.clip_rect();
@@ -104,7 +104,7 @@ pub fn table(
         );
     }
     let clock = Rect::from_center_size(
-        pos2(layout.time.right() - 14.0, head.center().y),
+        pos2(layout.time.right() - 21.0, head.center().y),
         vec2(13.0, 13.0),
     );
     icons::paint(ui.painter(), clock, Icon::Clock, faint);
@@ -138,12 +138,16 @@ pub fn table(
         let hovered = response.hovered() || response.context_menu_opened();
         let unavailable = track.is_unavailable() || track.is_local;
 
+        // The song that plays stands on a band of its colour; glass over it when chosen.
+        let band = CornerRadius::same(10);
+        let painter = ui.painter();
+        if current {
+            painter.rect_filled(rect, band, app.accent.gamma_multiply(0.17));
+        }
         if selected {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(6), theme::SURFACE_HI);
+            painter.rect_filled(rect, band, theme::SURFACE_HI);
         } else if hovered {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(7));
+            painter.rect_filled(rect, band, Color32::from_white_alpha(11));
         }
 
         // Number, or a play button on hover, or bars for the current song.
@@ -169,12 +173,13 @@ pub fn table(
             } else {
                 i + 1
             };
-            ui.painter().text(
+            widgets::poster_text(
+                ui.painter(),
                 number_rect.center(),
-                Align2::CENTER_CENTER,
-                number.to_string(),
-                theme::body(12.5),
-                theme::TEXT_FAINT,
+                egui::Align::Center,
+                &number.to_string(),
+                if row_h > 50.0 { 23.0 } else { 19.0 },
+                theme::TEXT_DIM,
             );
         }
         let number_hit = ui.interact(
@@ -186,7 +191,7 @@ pub fn table(
         // Cover, title and artists.
         let mut text_left = row.title.left();
         if columns.cover {
-            let size = row_h - 14.0;
+            let size = row_h - if row_h > 50.0 { 16.0 } else { 12.0 };
             let cover = Rect::from_min_size(
                 pos2(row.title.left(), rect.center().y - size * 0.5),
                 vec2(size, size),
@@ -196,8 +201,8 @@ pub fn table(
                 .as_ref()
                 .and_then(|a| a.image(64.0, 64.0))
                 .map(|i| i.url.to_string());
-            widgets::paint_cover(app, ui, cover, url.as_deref(), 4.0);
-            text_left = cover.right() + 12.0;
+            widgets::paint_cover(app, ui, cover, url.as_deref(), if size > 40.0 { 7.0 } else { 4.0 });
+            text_left = cover.right() + 14.0;
         }
         let text_w = (row.title.right() - text_left - 8.0).max(20.0);
         let title_color = if unavailable {
@@ -211,7 +216,7 @@ pub fn table(
         let title_y = if compact {
             rect.center().y - 8.0
         } else {
-            rect.center().y - 17.0
+            rect.center().y - 19.0
         };
         let mut title_x = text_left;
         if track.explicit {
@@ -231,7 +236,7 @@ pub fn table(
             ui,
             pos2(title_x, title_y),
             &track.name,
-            theme::medium(13.5),
+            theme::semibold(14.0),
             title_color,
             text_w - (title_x - text_left),
         );
@@ -248,7 +253,7 @@ pub fn table(
                 ui,
                 pos2(x, y),
                 &artists,
-                theme::body(12.0),
+                theme::body(12.5),
                 theme::TEXT_DIM,
                 text_left + text_w - x,
             );
@@ -299,32 +304,21 @@ pub fn table(
         let liked = app.lib.is_liked(&track.id);
         let heart = Rect::from_center_size(
             pos2(row.time.left() + 14.0, rect.center().y),
-            vec2(26.0, 26.0),
+            vec2(30.0, 30.0),
         );
         if liked || hovered {
             let hit = ui.interact(heart, Id::unique(("heart", list_key, i)), Sense::click());
-            widgets::paint_icon_button(
-                ui,
-                heart,
-                &hit,
-                if liked {
-                    Icon::HeartFilled
-                } else {
-                    Icon::Heart
-                },
-                liked.then_some(app.accent),
-                true,
-            );
+            widgets::paint_heart(ui, heart, &hit, liked, app.accent);
             if hit.clicked() {
                 app.lib.toggle_like(std::slice::from_ref(track), &app.jobs);
             }
         }
         ui.painter().text(
-            pos2(row.time.right() - 8.0, rect.center().y),
+            pos2(row.time.right() - 14.0, rect.center().y),
             Align2::RIGHT_CENTER,
             widgets::duration(track.duration),
-            theme::body(12.0),
-            theme::TEXT_FAINT,
+            theme::body(12.5),
+            theme::TEXT_DIM,
         );
 
         // Selection and playing.
@@ -417,7 +411,7 @@ fn select(selection: &mut Selection, i: usize, mods: egui::Modifiers) {
 }
 
 /// What a right click offers, for the selection when the row is part of it.
-fn context_menu(
+pub fn context_menu(
     app: &mut App,
     ui: &mut Ui,
     tracks: &Arc<Vec<Arc<Track>>>,
@@ -687,8 +681,8 @@ struct Layout {
 
 impl Layout {
     fn new(rect: Rect, columns: Columns) -> Self {
-        let number = Rect::from_min_max(rect.min, pos2(rect.left() + 48.0, rect.bottom()));
-        let time = Rect::from_min_max(pos2(rect.right() - 96.0, rect.top()), rect.max);
+        let number = Rect::from_min_max(rect.min, pos2(rect.left() + 54.0, rect.bottom()));
+        let time = Rect::from_min_max(pos2(rect.right() - 104.0, rect.top()), rect.max);
         let middle = Rect::from_min_max(
             pos2(number.right(), rect.top()),
             pos2(time.left(), rect.bottom()),

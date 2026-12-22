@@ -1,9 +1,10 @@
-//! The queue: what's playing, what you added, and what comes next from the list.
+//! The queue: what plays, staying in view beside what you added and what comes next.
 
 use std::sync::Arc;
 
-use egui::{Id, Ui};
+use egui::{pos2, vec2, Color32, CursorIcon, Id, Rect, Sense, Ui};
 
+use super::{page_title, section, TOP};
 use crate::{
     app::{
         playback::Origin,
@@ -15,13 +16,7 @@ use crate::{
 };
 
 pub fn page(app: &mut App, ui: &mut Ui) {
-    ui.add_space(30.0);
-    ui.label(
-        egui::RichText::new("Queue")
-            .font(theme::display(34.0))
-            .color(theme::TEXT),
-    );
-    ui.add_space(24.0);
+    page_title(ui, "Queue");
     let Some(now) = app.player.now_track() else {
         widgets::empty(
             ui,
@@ -30,13 +25,68 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         );
         return;
     };
-    sub(ui, "Now playing");
-    let current = cached(ui, "queue-now", vec![now]);
-    tracks::table(app, ui, &current, &Origin::None, Columns::default());
-    ui.add_space(26.0);
+    let width = ui.available_width();
+    if width < 900.0 {
+        section(ui, "Now playing");
+        let current = cached(ui, "queue-now", vec![now]);
+        tracks::table(app, ui, &current, &Origin::None, Columns::default());
+        ui.add_space(26.0);
+        upcoming(app, ui);
+        return;
+    }
+    // It keeps its place while the list beside it scrolls, and stays clear of the player.
+    let clip = ui.clip_rect();
+    let top = ui.cursor().top().max(clip.top() + TOP + 12.0);
+    let below = 150.0 + theme::DOCK + theme::DOCK_GAP * 2.0;
+    let side = (width * 0.29)
+        .min(clip.height() - (ui.cursor().top() - ui.min_rect().top()) - below)
+        .clamp(200.0, 380.0);
+    let left = ui.cursor().left();
+    playing(app, ui, Rect::from_min_size(pos2(left, top), vec2(side, side)), &now);
+    ui.horizontal_top(|ui| {
+        ui.add_space(side + 48.0);
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            upcoming(app, ui);
+            ui.set_min_height(side + 140.0);
+        });
+    });
+}
 
+/// The song that plays: its cover, name and artists.
+fn playing(app: &mut App, ui: &mut Ui, cover: Rect, track: &Arc<Track>) {
+    let response = ui
+        .interact(cover, Id::unique("queue-cover"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Lyrics");
+    ui.painter()
+        .add(widgets::halo(cover, 14.0, 90, 22, app.accent.gamma_multiply(0.36)));
+    ui.painter()
+        .add(widgets::halo(cover, 14.0, 30, 12, Color32::from_black_alpha(110)));
+    let url = track.album.as_ref().and_then(|a| a.image(640.0, 640.0));
+    let url = url.map(|i| i.url.to_string());
+    widgets::paint_cover(app, ui, cover, url.as_deref(), 14.0);
+    if response.clicked() {
+        app.open_lyrics();
+    }
+    let name = widgets::Poster::fit(ui, &track.name, vec2(cover.width(), 82.0), 2, 30.0..=62.0);
+    let at = cover.left_bottom() + vec2(0.0, 24.0);
+    name.paint(ui.painter(), at, theme::TEXT);
+    widgets::text_clipped(
+        ui,
+        at + vec2(0.0, name.height + 12.0),
+        &track.artist_names(),
+        theme::medium(14.0),
+        theme::TEXT_DIM,
+        cover.width(),
+    );
+}
+
+fn upcoming(app: &mut App, ui: &mut Ui) {
+    let mut any = false;
     if !app.player.added.is_empty() {
-        sub(ui, "Added by you");
+        any = true;
+        section(ui, "Added by you");
         let added = cached(ui, "queue-added", app.player.added.clone());
         tracks::table(app, ui, &added, &Origin::None, Columns::default());
         ui.add_space(26.0);
@@ -51,16 +101,17 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         .cloned()
         .collect();
     if !rest.is_empty() {
+        any = true;
         let title = match app.player.origin.label() {
             Some(label) => format!("Next from {label}"),
             None => "Next up".to_string(),
         };
-        sub(ui, &title);
+        section(ui, &title);
         if app.player.shuffle {
             ui.label(
                 egui::RichText::new("Shuffle is on, so Spotify picks the order.")
-                    .font(theme::body(12.0))
-                    .color(theme::TEXT_FAINT),
+                    .font(theme::body(13.0))
+                    .color(theme::TEXT_DIM),
             );
             ui.add_space(8.0);
         }
@@ -72,15 +123,14 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         };
         tracks::table(app, ui, &list, &origin, columns);
     }
-}
-
-fn sub(ui: &mut Ui, title: &str) {
-    ui.label(
-        egui::RichText::new(title)
-            .font(theme::semibold(15.0))
-            .color(theme::TEXT_DIM),
-    );
-    ui.add_space(8.0);
+    if !any {
+        section(ui, "Next up");
+        ui.label(
+            egui::RichText::new("Nothing after this. Right-click any song to add it here.")
+                .font(theme::body(14.0))
+                .color(theme::TEXT_DIM),
+        );
+    }
 }
 
 fn cached(ui: &Ui, key: &str, fresh: Vec<Arc<Track>>) -> Arc<Vec<Arc<Track>>> {

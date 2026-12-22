@@ -12,6 +12,7 @@ mod icons;
 mod listen;
 mod perf;
 mod platform;
+mod scripts;
 mod shell;
 mod theme;
 // Songs are taped only on Windows, and timed only with the `voice` feature.

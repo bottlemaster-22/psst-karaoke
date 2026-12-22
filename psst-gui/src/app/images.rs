@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
 
 use super::jobs::Jobs;
-use crate::webapi::WebApi;
+use crate::{theme::Look, webapi::WebApi};
 
 enum Slot {
     Loading,
@@ -14,10 +14,19 @@ enum Slot {
     Failed,
 }
 
+/// What the interface takes from a picture besides the picture itself: its colours, and a tiny
+/// copy that lights the room.
+pub struct Impression {
+    pub look: Look,
+    /// [`THUMB`] pixels square, in rows.
+    pub thumb: Vec<[u8; 3]>,
+}
+
+pub const THUMB: usize = 24;
+
 pub struct Images {
     slots: HashMap<String, Slot>,
-    /// A colour for each loaded picture, for washes and the accent.
-    tints: HashMap<String, Color32>,
+    impressions: HashMap<String, Arc<Impression>>,
     frame: u64,
 }
 
@@ -27,7 +36,7 @@ impl Images {
     pub fn new() -> Self {
         Self {
             slots: HashMap::new(),
-            tints: HashMap::new(),
+            impressions: HashMap::new(),
             frame: 0,
         }
     }
@@ -65,10 +74,10 @@ impl Images {
                 .get_image_bytes(url.clone())
                 .ok()
                 .and_then(|bytes| decode(&bytes, size));
-            let tint = image.as_ref().and_then(tint_of);
+            let impression = image.as_ref().map(|image| Arc::new(impression_of(image)));
             Box::new(move |app: &mut super::App| {
-                if let Some(tint) = tint {
-                    app.images.tints.insert(url.to_string(), tint);
+                if let Some(impression) = impression {
+                    app.images.impressions.insert(url.to_string(), impression);
                 }
                 let slot = match image {
                     Some(image) => Slot::Ready {
@@ -83,9 +92,14 @@ impl Images {
         None
     }
 
-    /// The colour of the picture at `url`, once it has loaded at any size.
+    /// The accent of the picture at `url`, once it has loaded at any size.
     pub fn tint(&self, url: &str) -> Option<Color32> {
-        self.tints.get(url).copied()
+        self.impressions.get(url).map(|i| i.look.accent)
+    }
+
+    /// The colours and light of the picture at `url`, once it has loaded at any size.
+    pub fn impression(&self, url: &str) -> Option<Arc<Impression>> {
+        self.impressions.get(url).cloned()
     }
 
     /// Called once per interface frame: forgets the least recently used textures.
@@ -113,25 +127,40 @@ impl Images {
     }
 }
 
-/// The picture's most telling colour: an average that leans toward its vivid parts.
-fn tint_of(image: &ColorImage) -> Option<Color32> {
-    let step = (image.pixels().len() / 1024).max(1);
-    let mut sum = [0.0f32; 3];
-    let mut weight = 0.0;
-    for pixel in image.pixels().iter().step_by(step) {
-        let [r, g, b, _] = pixel.to_array();
-        let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
-        let w = 0.05 + saturation * saturation * max;
-        sum[0] += r * w;
-        sum[1] += g * w;
-        sum[2] += b * w;
-        weight += w;
+/// Takes the picture in: averaged down to [`THUMB`] pixels, and its colours read off that.
+fn impression_of(image: &ColorImage) -> Impression {
+    let [w, h] = image.resolution();
+    let mut thumb = Vec::with_capacity(THUMB * THUMB);
+    // The colours come from finer pieces than the light: an average mixes neighbours to mud.
+    let mut samples = Vec::with_capacity(4 * THUMB * THUMB);
+    for ty in 0..THUMB {
+        for tx in 0..THUMB {
+            let (x0, x1) = (tx * w / THUMB, ((tx + 1) * w / THUMB).max(tx * w / THUMB + 1).min(w));
+            let (y0, y1) = (ty * h / THUMB, ((ty + 1) * h / THUMB).max(ty * h / THUMB + 1).min(h));
+            let mut sum = [0u32; 3];
+            let mut n = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let [r, g, b, _] = image.pixels()[y * w + x].to_array();
+                    sum = [sum[0] + r as u32, sum[1] + g as u32, sum[2] + b as u32];
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            thumb.push(sum.map(|v| (v / n) as u8));
+            for (fx, fy) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                let x = (x0 + (x1 - x0) * fx / 4).min(w.saturating_sub(1));
+                let y = (y0 + (y1 - y0) * fy / 4).min(h.saturating_sub(1));
+                if let Some(p) = image.pixels().get(y * w + x) {
+                    samples.push([p.r(), p.g(), p.b()]);
+                }
+            }
+        }
     }
-    (weight > 0.0)
-        .then(|| crate::theme::accent_from([sum[0] / weight, sum[1] / weight, sum[2] / weight]))
+    Impression {
+        look: Look::of(&samples),
+        thumb,
+    }
 }
 
 /// Decodes and scales to fill a `size`-pixel square's worth of detail.
