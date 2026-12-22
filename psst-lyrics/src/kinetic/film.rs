@@ -10,7 +10,7 @@ pub use super::music::Music;
 use super::genre::{Genre, Thing};
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 14;
+pub const FILM_VERSION: u32 = 15;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {

@@ -228,7 +228,7 @@ impl Stager<'_> {
     }
 
     /// Whether a beat is heard within `near` of `t`.
-    fn on_beat(&self, t: f32, near: f32) -> bool {
+    pub(super) fn on_beat(&self, t: f32, near: f32) -> bool {
         let beats = &self.film.music.beats;
         let i = beats.partition_point(|b| *b < t - near);
         beats.get(i).is_some_and(|b| *b <= t + near)

@@ -106,7 +106,7 @@ fn moves(world: World) -> &'static [(Move, f32)] {
         World::Rave => &[(Through, 3.0), (Down, 1.0), (Here, 1.2)],
         World::Nave => &[(Through, 3.0), (Up, 0.6), (Down, 1.4), (Here, 0.9)],
         World::Room | World::Den => &[(TurnLeft, 1.6), (TurnRight, 1.6), (Here, 0.8), (Right, 0.5), (Left, 0.5)],
-        World::Stage => &[(Here, 1.6), (Right, 0.8), (Left, 0.8), (Up, 0.6), (Down, 1.4)],
+        World::Stage => &[(Here, 1.2), (Right, 1.0), (Left, 1.0), (Up, 0.3), (Down, 1.4)],
         World::Screens => &[(Right, 1.2), (Left, 1.2), (Here, 1.2), (Up, 0.6), (Down, 1.4)],
         World::Wall => &[(Right, 1.0), (Left, 1.0), (Up, 1.0), (Down, 1.0)],
     }
@@ -124,7 +124,8 @@ fn bounds(world: World) -> (f32, f32, f32) {
         World::Road => (5.0, 5.0, f32::MAX),
         World::Nave => (3.0, 4.5, f32::MAX),
         World::Room | World::Den => (11.0, 1.5, 11.0),
-        World::Stage => (9.0, 3.5, 3.0),
+        // On its boards and near the front, with the crowd before them.
+        World::Stage => (13.0, 0.7, 0.5),
         World::Screens => (40.0, 3.0, 3.0),
         World::Wall => (80.0, 40.0, 0.1),
     }

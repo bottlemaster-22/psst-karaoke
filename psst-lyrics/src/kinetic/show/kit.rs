@@ -2,7 +2,7 @@
 
 use glam::Vec2;
 
-use super::motion::rand;
+use super::{folk::Folk, motion::rand};
 use crate::space::{
     mesh::{self, Body, Mesh},
     Engine, MeshId,
@@ -17,8 +17,7 @@ pub struct Kit {
     pub drum: MeshId,
     pub cone: MeshId,
     pub ball: MeshId,
-    /// The same with far fewer sides, for soft things and dark ones there are hundreds of:
-    /// clouds, heads in a crowd.
+    /// The same with far fewer sides, for soft things there are many of: clouds.
     pub puff: MeshId,
     /// A thick ring and a thin one, lying across z.
     pub donut: MeshId,
@@ -44,6 +43,8 @@ pub struct Kit {
     pub guitar: MeshId,
     /// A palm leaf, from the origin along x.
     pub frond: MeshId,
+    /// Whoever came to hear it.
+    pub folk: Folk,
 }
 
 /// How wide the hole of a holed plate is against the plate.
@@ -99,7 +100,7 @@ fn heart() -> Vec<Vec2> {
 }
 
 /// A closed curve through `points`.
-fn smooth_ring(points: &[[f32; 2]], fine: usize) -> Vec<Vec2> {
+pub(super) fn smooth_ring(points: &[[f32; 2]], fine: usize) -> Vec<Vec2> {
     let n = points.len();
     let at = |i: usize| Vec2::from(points[i % n]);
     let mut out = Vec::with_capacity(n * fine);
@@ -170,7 +171,12 @@ impl Kit {
             (self.guitar, "guitar"),
             (self.frond, "frond"),
         ];
-        all.iter().find(|m| m.0 == id).map_or(if self.sheets.contains(&id) { "sheet" } else { "letter" }, |m| m.1)
+        let other = match id {
+            _ if self.sheets.contains(&id) => "sheet",
+            _ if self.folk.has(id) => "person",
+            _ => "letter",
+        };
+        all.iter().find(|m| m.0 == id).map_or(other, |m| m.1)
     }
 
     pub fn new(engine: &mut Engine) -> Self {
@@ -243,7 +249,7 @@ impl Kit {
             v.pos[1] -= 0.5;
         }
         // Round shapes come in several cuts: a fine one for what fills the picture, coarse
-        // ones for a head in a crowd.
+        // ones for what is far off.
         let mut cuts = |all: Vec<(Mesh, f32)>| engine.add_cuts(&all.iter().map(|(m, strays)| (m, *strays)).collect::<Vec<_>>());
         let bevel = 0.07;
         let block = cuts(vec![
@@ -282,6 +288,7 @@ impl Kit {
             heart: engine.add(&solid(vec![heart()])),
             guitar: engine.add(&solid(vec![smooth_ring(&GUITAR, 4)])),
             frond: engine.add(&mesh::frond()),
+            folk: Folk::new(engine),
         }
     }
 }
@@ -315,6 +322,7 @@ pub mod tests {
             guitar: m(23),
             frond: m(24),
             puff: m(25),
+            folk: Folk::numbered(100),
         }
     }
 }

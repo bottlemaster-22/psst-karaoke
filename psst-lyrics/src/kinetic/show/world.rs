@@ -6,6 +6,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use super::{
     cast::World,
+    folk,
     kit::Kit,
     letters::{Letters, Make},
     motion::{lerp, rand},
@@ -1453,36 +1454,13 @@ fn stage(b: &mut Builder) -> Rig {
             }
         }
     }
-    // The crowd in front of the stage, on its feet.
-    let front = b.stations.iter().flat_map(|s| s.points.iter()).map(|p| p.z).fold(f32::MIN, f32::max) + 3.2;
-    for row in 0..7 {
-        let z = front + row as f32 * 1.25;
-        let n = (half * 2.2 / 0.95) as i32;
-        for k in 0..n {
-            let x = x0 + (k as f32 + 0.5 - n as f32 * 0.5) * 0.95 + b.rng.range(-0.22, 0.22);
-            let y = 0.12 + b.rng.range(-0.2, 0.16) - row as f32 * 0.05;
-            let phase = b.rng.f() * 0.12;
-            let act = [Moves::Hop as u32 as f32, phase, b.rng.range(0.1, 0.3), 0.0];
-            let how = How { clear: false, casts: false, mirrored: false };
-            let skin = [0.012, 0.011, 0.014];
-            let z = z + b.rng.range(-0.25, 0.25);
-            b.solid(kit.puff, how, Vec3::new(x, y + 0.42, z), Quat::IDENTITY, Vec3::new(0.42, 0.52, 0.46), skin, skin, Stuff::Matte, 0.0).act = act;
-            b.solid(kit.puff, how, Vec3::new(x, y - 0.28, z), Quat::IDENTITY, Vec3::new(0.95, 1.0, 0.6), skin, skin, Stuff::Matte, 0.0).act = act;
-            if b.rng.chance(0.2) {
-                // An arm in the air, now and then with a light in the hand.
-                let lean = b.rng.range(-14.0, 14.0);
-                b.solid(kit.drum, how, Vec3::new(x + 0.3, y + 0.85, z), rz(lean), Vec3::new(0.15, 1.1, 0.15), skin, skin, Stuff::Matte, 0.0).act = act;
-                if b.rng.chance(0.4) {
-                    let hand = Vec3::new(x + 0.3 - lean * 0.01, y + 1.5, z);
-                    let body = b.put(kit.quad, How::SET, hand, rz(lean), Vec3::new(0.17, 0.27, 1.0));
-                    body.color = four([0.75, 0.86, 1.0], 1.0);
-                    body.side = four([0.75, 0.86, 1.0], 0.0);
-                    body.mat = [Stuff::Glow as u32 as f32, 0.0, 0.0, 1.5];
-                    body.act = act;
-                }
-            }
-        }
-    }
+    // The stage ends in a lip with a line of light along it, and there they stand.
+    let edge = b.stations.iter().flat_map(|s| s.points.iter()).map(|p| p.z).fold(f32::MIN, f32::max) + 1.6;
+    rig.globals.low[3] = edge;
+    let wide = half * 2.0 + 60.0;
+    b.solid(kit.cube, How::SET, Vec3::new(x0, -1.5, edge - 0.2), Quat::IDENTITY, Vec3::new(wide, 3.0, 0.4), [0.01; 3], [0.01; 3], Stuff::Gloss, 0.3);
+    b.lamp(kit.cube, Vec3::new(x0, -0.1, edge + 0.01), Quat::IDENTITY, Vec3::new(wide, 0.05, 0.05), t.pop, 2.0, 0.6);
+    folk::crowd(b, Some((x0, half, edge)));
     rig
 }
 

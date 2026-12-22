@@ -38,8 +38,9 @@ pub struct Now {
 /// How long a word slams for before it lands.
 const SLAM: f32 = 0.13;
 const FALL: f32 = -26.0;
-/// How long a die takes over a quarter turn.
+/// How long a die takes over a quarter turn, and a column to its next side.
 const ROLL: f32 = 0.32;
+const TURN: f32 = 0.46;
 
 /// How far a die of size `high` has rolled `a` after it began, 0..1, and how high that lifts it.
 fn rolled(a: f32, high: f32) -> (f32, f32) {
@@ -443,7 +444,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
                     o.turn *= Quat::from_rotation_y(way.x * k * 1.3) * Quat::from_rotation_z(r(11) * k * 0.7);
                     o.gone = f32::max(o.gone, sat((u - 0.32) / 0.25));
                 }
-                Go::Stay | Go::Cut | Go::Roll | Go::Tumble => {}
+                Go::Stay | Go::Cut | Go::Roll | Go::Turn | Go::Tumble => {}
             }
         } else if u > 0.0 {
             o.gone = f32::max(o.gone, sat(u / 0.25));
@@ -699,6 +700,8 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
                 let (k, lift) = rolled(a, size.y);
                 place *= Mat4::from_translation(Vec3::Y * lift) * Mat4::from_rotation_x((k - 1.0) * std::f32::consts::FRAC_PI_2);
             }
+            // One side of a column, whose middle is at `from`.
+            Come::Turn => place *= Mat4::from_translation(p.from) * Mat4::from_rotation_y((past(a / TURN) - 1.0) * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(-p.from),
             _ => grow = past(a / 0.34).max(0.01),
         }
     }
@@ -714,6 +717,12 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
                 let way = Vec3::new(r(1) * 8.0, 5.0 + 4.0 * r(2).abs(), 5.0 + 4.0 * r(3));
                 place = Mat4::from_translation(turn * way * u + Vec3::Y * 0.5 * FALL * u * u) * place * Mat4::from_rotation_x(r(4) * 8.0 * u) * Mat4::from_rotation_z(r(5) * 6.0 * u);
                 gone = f32::max(gone, sat((u - 0.55) / 0.45));
+            }
+            Go::Turn if !still => {
+                if u > TURN {
+                    return;
+                }
+                place *= Mat4::from_translation(p.from) * Mat4::from_rotation_y(past(u / TURN) * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(-p.from);
             }
             Go::Tumble if !still => {
                 place = tumbled(p.seed, turn, at, u) * place;

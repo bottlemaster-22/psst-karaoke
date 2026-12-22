@@ -17,7 +17,7 @@ use super::{
     motion::{either, rand},
     sight::judge,
     station::{Come, Finish, Go, Knock, Look, Piece, Prop, Station, Travel},
-    world::Tones,
+    world::{luma, Tones},
 };
 use crate::{
     kinetic::{
@@ -272,7 +272,8 @@ impl Stager<'_> {
             points: Vec::new(),
             looks: Vec::new(),
             angle: [angle(-8.0, 0.0, 0.0, 0.45), angle(8.0, 0.0, 0.0, 0.45)],
-            safe: [-0.84, -0.7, 0.84, 0.78],
+            // Lower down there are the heads of those before the stage.
+            safe: if self.world == World::Stage { [-0.84, -0.6, 0.84, 0.84] } else { [-0.84, -0.7, 0.84, 0.78] },
             travel: Travel::Cut,
             knocks: Vec::new(),
             soft: 0.0,
@@ -783,6 +784,17 @@ impl Stager<'_> {
             Staging::Tiles => self.tiles(&order),
             Staging::Dive => self.dive(&order),
         };
+        if self.world == World::Stage && self.apart.is_none() {
+            use Staging::*;
+            if matches!(staging, Poster | Echo | Align | Quiet | Heavy | Tower | Portrait) {
+                // From among those before the stage, up at it.
+                let top = st.points.iter().map(|p| p.y).fold(0.0, f32::max);
+                let up = ((top - 1.5) * 2.6).clamp(3.0, 15.0) * DEG;
+                for a in &mut st.angle {
+                    a.pitch = a.pitch.abs() * 0.5 + up;
+                }
+            }
+        }
         if !staging.wordless() {
             // Every word sets off early enough to be there when it is sung.
             for p in &mut st.pieces {
@@ -1781,23 +1793,93 @@ impl Stager<'_> {
         self.tag(st, "59", at, high, host.on + 0.18, host.off);
     }
 
+    /// A photograph of whoever sings, with the line beside it or across it.
     fn portrait(&mut self, order: &[usize]) -> Station {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Form {
+            /// A print with a card in the loud colour behind it.
+            Print,
+            /// On columns, which turn from bare to the picture, and to another one.
+            Columns,
+            /// Cut in strips that do not quite meet.
+            Strips,
+            /// As large as the place, the line in front of it.
+            Wall,
+        }
+        let tall = self.tall();
+        let form = match self.r(7) {
+            r if tall && r < 0.6 => Form::Print,
+            _ if tall => Form::Wall,
+            r if r < 0.28 => Form::Print,
+            r if r < 0.58 => Form::Columns,
+            r if r < 0.8 => Form::Strips,
+            _ => Form::Wall,
+        };
         let mut st = self.blank();
         let side = self.side(2);
-        let layer = if (self.shot.page.picture as usize) <= self.film.photos() { self.shot.page.picture } else { 0 };
-        let aspect = match layer {
-            0 => 1.0,
-            k => self.film.pictures.get(k as usize - 1).map_or(1.0, |p| p.aspect.clamp(0.4, 2.4)),
-        };
+        let photos = self.film.photos();
+        let layer = if (self.shot.page.picture as usize) <= photos { self.shot.page.picture as usize } else { 0 };
+        let own = |layer: usize| layer.checked_sub(1).and_then(|k| self.film.pictures.get(k)).map_or(1.0, |p| p.aspect.clamp(0.4, 2.4));
+        let aspect = own(layer);
         let duo = if self.film.mood.dark() || self.r(6) < 0.35 { 0.85 } else { 0.0 };
-        let mut body = Body::new(Mat4::IDENTITY);
         let (dark, light) = (self.style.block.side, self.style.word.face);
-        body.color = [light[0], light[1], light[2], duo];
-        body.side = [dark[0] * 0.5, dark[1] * 0.5, dark[2] * 0.5, 0.0];
-        body.mat = [Stuff::Print as u32 as f32, 0.2, 1.0, 0.22];
-        body.fx = [0.0, 0.0, layer as f32, 0.0];
-        body.act = crop(self.film, layer as usize, aspect);
-        let tall = self.tall();
+        // Dark words are lost on most photographs.
+        let inked = luma(light) < 0.2;
+        let (film, tone) = (self.film, if inked { self.style.key.face } else { light });
+        let print = |layer: usize, frame: f32| {
+            let mut body = Body::new(Mat4::IDENTITY);
+            body.color = [tone[0], tone[1], tone[2], duo];
+            body.side = [dark[0] * 0.5, dark[1] * 0.5, dark[2] * 0.5, 0.0];
+            body.mat = [Stuff::Print as u32 as f32, 0.2, 1.0, 0.22];
+            body.fx = [0.0, 0.0, layer as f32, 0.0];
+            body.act = crop(film, layer, frame);
+            body
+        };
+        let start = self.shot.start;
+        let prop = |mesh, body, place, on, come, seed| Prop {
+            mesh,
+            how: How::SOLID,
+            body,
+            place,
+            on,
+            off: f32::MAX,
+            come,
+            go: Go::Stay,
+            from: Vec3::ZERO,
+            seed,
+        };
+        if form == Form::Wall {
+            // Set low, like the title on a film poster: who it is stands above the words.
+            let shape = self.shape();
+            let b = self.block(order, if tall { 8.0 } else { 10.4 }, shape * if tall { 2.4 } else { 1.95 }, if tall { 4 } else { 3 });
+            let top = (b.w / shape * 0.96).max(b.h * 1.3);
+            let frame = shape.max(0.62);
+            let wide = (b.w * 1.9).max(top * 1.9 * frame);
+            let mut body = print(layer, frame);
+            // In two tones the words stand out from: deep ones, or for dark words the ground's.
+            let (hi, lo) = if inked {
+                (self.tones.ground, self.tones.ground.map(|v| v * 0.45))
+            } else {
+                let c = super::world::mix(self.tones.pop2, self.style.word.face, 0.12);
+                let down = (0.27 / luma(c).max(0.05)).min(0.75);
+                (c.map(|v| v * down), dark.map(|v| v * 0.12))
+            };
+            body.color = [hi[0], hi[1], hi[2], if inked || duo > 0.0 { 1.0 } else { 0.72 }];
+            body.side = [lo[0], lo[1], lo[2], if inked { 0.0 } else { -0.72 }];
+            body.mat[1] = 0.0;
+            body.mat[3] = 0.0;
+            let at = Vec3::new(-side * 0.6, top * 0.5 + 0.7, -4.2);
+            st.props.push(Prop {
+                how: How::SET,
+                ..prop(self.kit.quad, body, Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(wide, wide / frame, 1.0)), start - 0.3, Come::Hit, 3)
+            });
+            self.lay(&mut st, &b, Mat4::from_translation(Vec3::new(0.0, 0.3, 0.0)), |_| Mat4::IDENTITY);
+            st.points.extend([Vec3::new(-b.w * 0.5, top + 0.3, 0.0), Vec3::new(b.w * 0.5, top + 0.3, 0.0)]);
+            let all = 0..st.points.len();
+            self.look(&mut st, start, all, 0.94, [0.0; 2]);
+            st.angle = [angle(side * 15.0, 3.0, side * -2.0, 0.52), angle(side * -11.0, 0.0, side * 1.5, 0.48)];
+            return st;
+        }
         let high = if tall { 7.4 } else { 7.0f32.min(9.4 / aspect) };
         let wide = high * aspect;
         // The words beside it, or under it in a narrow window, over its edge and never over
@@ -1807,46 +1889,95 @@ impl Stager<'_> {
         let (at, m) = if tall {
             (Vec3::new(0.0, high * 0.5 + b.h * 0.86, -1.2), Mat4::from_translation(Vec3::new(0.0, 0.15, 0.7)))
         } else {
-            let across = b.w * k * 0.5 - 0.9;
+            let across = b.w * k * 0.5 + if inked { 0.5 } else { -0.9 };
             (
                 Vec3::new(side * wide * 0.5, high * 0.5 + 0.2, -1.2),
                 Mat4::from_translation(Vec3::new(-side * across, 0.2 + (high - b.h * k) * 0.5, 0.5)) * Mat4::from_scale(Vec3::new(k, k, 1.0)),
             )
         };
-        let place = Mat4::from_translation(at) * Mat4::from_rotation_y(-side * 8.0 * DEG) * Mat4::from_rotation_z(side * 2.0 * DEG);
-        st.props.push(Prop {
-            mesh: self.kit.cube,
-            how: How::SOLID,
-            body,
-            place: place * Mat4::from_scale(Vec3::new(wide, high, 0.18)),
-            on: self.shot.start - 0.1,
-            off: f32::MAX,
-            come: Come::Flip,
-            go: Go::Stay,
-            from: Vec3::ZERO,
-            seed: 3,
-        });
-        // A bare print edge behind it, a little askew, in the loud colour.
         let mut back = self.style.key.body(Mat4::IDENTITY);
         back.mat = [0.0, 0.0, 1.0, 0.0];
-        st.props.push(Prop {
-            mesh: self.kit.cube,
-            how: How::SOLID,
-            body: back,
-            place: place * Mat4::from_translation(Vec3::new(side * 0.25, -0.2, -0.35)) * Mat4::from_rotation_z(-side * 5.0 * DEG) * Mat4::from_scale(Vec3::new(wide, high, 0.12)),
-            on: self.shot.start + 0.05,
-            off: f32::MAX,
-            come: Come::Flip,
-            go: Go::Stay,
-            from: Vec3::ZERO,
-            seed: 4,
-        });
+        let straight = form == Form::Columns;
+        let place = Mat4::from_translation(at) * Mat4::from_rotation_y(-side * 8.0 * DEG) * Mat4::from_rotation_z(if straight { 0.0 } else { side * 2.0 * DEG });
+        match form {
+            Form::Columns => {
+                let n = ((wide / 0.95).round() as usize).clamp(4, 9);
+                let w = wide / n as f32;
+                // To another picture half way, on a beat and with a word.
+                let other = (photos > 1 && layer > 0).then(|| 1 + layer % photos).filter(|&o| (own(o) / aspect).ln().abs() < 0.5);
+                let half = start + (self.shot.end - start) * 0.5;
+                let turn = order
+                    .iter()
+                    .map(|&i| self.shot.words[i].at)
+                    .filter(|t| *t > start + 1.3 && *t < self.shot.end - 0.9)
+                    .min_by(|a, b| {
+                        let far = |t: f32| (t - half).abs() - if self.on_beat(t, 0.08) { 0.6 } else { 0.0 };
+                        far(*a).total_cmp(&far(*b))
+                    });
+                let next = other.zip(turn);
+                for j in 0..n {
+                    let slice = |layer: usize| {
+                        let mut body = print(layer, aspect);
+                        let whole = -body.act[0];
+                        body.act[1] = 0.5 + ((j as f32 + 0.5) / n as f32 - 0.5) * whole;
+                        body.act[0] = -whole / n as f32;
+                        body
+                    };
+                    let order = if side > 0.0 { j } else { n - 1 - j } as f32;
+                    let at = place * Mat4::from_translation(Vec3::new((j as f32 + 0.5) * w - wide * 0.5, 0.0, w * 0.5));
+                    let place = at * Mat4::from_scale(Vec3::new(w * 0.985, high, 1.0));
+                    let from = Vec3::Z * (-w * 0.5);
+                    let shows = start + 0.12 + order * 0.055;
+                    // Its bare side, the picture, and the next one.
+                    st.props.push(Prop { off: shows, go: Go::Turn, from, ..prop(self.kit.quad, back, place, start - 0.1, Come::Hit, 10) });
+                    let off = next.map_or(f32::MAX, |(_, t)| t - 0.1 + order * 0.05);
+                    st.props.push(Prop { off, go: Go::Turn, from, ..prop(self.kit.quad, slice(layer), place, shows, Come::Turn, 11) });
+                    if let Some((o, _)) = next {
+                        st.props.push(Prop { from, ..prop(self.kit.quad, slice(o), place, off, Come::Turn, 12) });
+                    }
+                }
+            }
+            Form::Strips => {
+                let n = 4;
+                let w = wide * 1.12 / n as f32;
+                for j in 0..n {
+                    let r = |k: u32| either(self.seed, 640 + j as u32 * 7 + k);
+                    // Each a little nearer or farther than the one beside it, up or down from it.
+                    let up = if j % 2 == 0 { 1.0 } else { -1.0 };
+                    let zoom = 1.0 + 0.16 * (r(1) + 1.0) * 0.5;
+                    let mut body = print(layer, aspect);
+                    let (whole, tall) = (-body.act[0], body.act[3]);
+                    body.act[0] = -whole / n as f32 / zoom;
+                    body.act[3] = tall / zoom;
+                    body.act[1] = 0.5 + ((j as f32 + 0.5) / n as f32 - 0.5) * whole;
+                    body.act[2] += (1.0 - 1.0 / zoom) * tall * -0.12;
+                    let at = Vec3::new((j as f32 + 0.5) * w - wide * 0.56, up * (0.28 + 0.16 * r(2).abs()), 0.35 * r(3));
+                    st.props.push(Prop {
+                        from: Vec3::Y * up * 11.0,
+                        ..prop(
+                            self.kit.cube,
+                            body,
+                            place * Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(w * 0.93, high, 0.16)),
+                            start - 0.12 + j as f32 * 0.07,
+                            Come::Fly,
+                            20 + j as u32,
+                        )
+                    });
+                }
+            }
+            _ => {
+                st.props.push(prop(self.kit.cube, print(layer, aspect), place * Mat4::from_scale(Vec3::new(wide, high, 0.18)), start - 0.1, Come::Flip, 3));
+                // A bare print edge behind it, a little askew, in the loud colour.
+                let askew = Mat4::from_translation(Vec3::new(side * 0.25, -0.2, -0.35)) * Mat4::from_rotation_z(-side * 5.0 * DEG);
+                st.props.push(prop(self.kit.cube, back, place * askew * Mat4::from_scale(Vec3::new(wide, high, 0.12)), start + 0.05, Come::Flip, 4));
+            }
+        }
         self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
         for [x, y] in [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] {
             st.points.push(place.transform_point3(Vec3::new(x * wide, y * high, 0.0)));
         }
         let all = 0..st.points.len();
-        self.look(&mut st, self.shot.start, all, 1.04, [0.0; 2]);
+        self.look(&mut st, start, all, 1.04, [0.0; 2]);
         st.angle = [angle(side * 24.0, 5.0, 0.0, 0.46), angle(side * -10.0, 1.0, 0.0, 0.44)];
         st
     }

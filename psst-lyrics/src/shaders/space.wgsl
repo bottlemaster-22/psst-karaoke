@@ -408,7 +408,9 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         // A print, in its own colours or pulled into two tones; or a lit screen.
         let l = sqrt(dot(art, vec3<f32>(0.3, 0.59, 0.11)));
         let duo = mix(in.side.rgb, in.color.rgb, smoothstep(0.1, 0.92, l));
-        let shown = mix(art, duo, in.color.a);
+        var shown = mix(art, duo, in.color.a);
+        // Darker toward its foot, where words stand in front of it.
+        shown = shown * (1.0 - max(-in.side.a, 0.0) * smoothstep(0.24, -0.2, in.local.y));
         let on = 1.0 - sat(part * 2.0);
         base = mix(in.side.rgb, shown, on);
         if (kind == 7) {
@@ -722,7 +724,9 @@ fn vs_floor(@builtin(vertex_index) i: u32) -> FloorOut {
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
     let p = k[i] * 260.0;
     var out: FloorOut;
-    out.world = vec3<f32>(g.eye.x + p.x, g.ground.x, g.eye.z + p.y);
+    // A stage has a front edge.
+    let z = g.eye.z + p.y;
+    out.world = vec3<f32>(g.eye.x + p.x, g.ground.x, select(z, min(z, g.low.w), g.low.w != 0.0));
     out.clip = g.vp * vec4<f32>(out.world, 1.0);
     return out;
 }

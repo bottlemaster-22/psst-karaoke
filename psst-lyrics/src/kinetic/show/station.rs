@@ -131,6 +131,8 @@ pub enum Go {
     Part,
     /// Under the die it is on, as that rolls by a quarter.
     Roll,
+    /// A side of a column that turns to its next one.
+    Turn,
     /// Knocked away with what it is on, both in one piece.
     Tumble,
 }

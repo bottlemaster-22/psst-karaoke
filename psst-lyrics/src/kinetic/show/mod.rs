@@ -6,6 +6,7 @@
 mod apart;
 mod camera;
 mod cast;
+mod folk;
 mod gear;
 mod kit;
 mod letters;

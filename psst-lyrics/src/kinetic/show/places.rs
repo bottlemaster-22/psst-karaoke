@@ -4,6 +4,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use super::{
     cast::World,
+    folk,
     gear::{self, Coat},
     letters::Make,
     motion::lerp,
@@ -169,6 +170,7 @@ pub fn rave(b: &mut Builder) -> Rig {
         b.sign(bpm, small, Make::Flat, m, half, 0.6, t.pop2, 1.7, 0.3);
     }
     b.air(Air::Glow, kit.quad, How::LIGHT, Vec3::new(mid, 5.0, end + 1.6), Quat::IDENTITY, Vec3::new(44.0, 30.0, 1.0), haze, 0.5, 1.0);
+    folk::crowd(b, None);
     rig
 }
 
