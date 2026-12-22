@@ -317,6 +317,18 @@ pub fn piped(rings: &[Vec<Vec2>], thin: f32, sides: usize) -> Option<Mesh> {
     (!mesh.indices.is_empty()).then_some(mesh)
 }
 
+/// A ring with a point at least every `most` across, and a few up and down.
+pub fn stepped(ring: &[Vec2], most: f32) -> Vec<Vec2> {
+    let mut out = Vec::with_capacity(ring.len() * 2);
+    for (i, &a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        let d = (b - a).abs();
+        let n = (d.x / most).max(d.y / (most * 4.0)).ceil().clamp(1.0, 64.0) as usize;
+        out.extend((0..n).map(|k| a.lerp(b, k as f32 / n as f32)));
+    }
+    out
+}
+
 /// A ring without the points closer together than `least`.
 fn thinned(ring: &[Vec2], least: f32) -> Vec<Vec2> {
     let mut out: Vec<Vec2> = Vec::with_capacity(ring.len());

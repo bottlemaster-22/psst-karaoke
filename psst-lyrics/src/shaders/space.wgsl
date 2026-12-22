@@ -208,8 +208,12 @@ fn place(in: VIn) -> Placed {
     // Something that sinks or tears as it goes: `fx.x` past 1 is how far it has melted.
     if (in.fx.x > 1.0) {
         let m = in.fx.x - 1.0;
-        let drip = noise1(p.x * 5.0 + in.fx.w * 131.0);
-        p.y = p.y - m * (0.25 + 1.6 * drip * drip) * (0.35 + max(p.y, 0.0));
+        // The whole of it sags; what is low runs down in a few long drops. What is above another
+        // point stays above it, so nothing folds over.
+        let drip = noise1(p.x * 6.5 + in.fx.w * 131.0);
+        let run = smoothstep(0.42, 0.95, drip);
+        let low = max(1.0 - p.y / 0.72, 0.0);
+        p.y = p.y * (1.0 - m * 0.2 * (0.4 + drip)) - m * (0.03 + 0.42 * run) * low * sqrt(low);
     }
     let r0 = in.m0.xyz;
     let r1 = in.m1.xyz;
@@ -318,6 +322,16 @@ fn room(d: vec3<f32>) -> vec3<f32> {
     let across = normalize(vec3<f32>(-g.light.z, 0.25, g.light.x));
     c = c + g.rim.rgb * smoothstep(0.84, 0.92, dot(d, across)) * 1.1;
     return c;
+}
+
+// What polished letters have in them, `s` above or below the horizon: a sky brightest where it
+// meets the land, the dark line of that, and what the ground throws back.
+fn polish(s: f32) -> vec3<f32> {
+    let high = g.high.rgb / max(max(g.high.r, g.high.g), max(g.high.b, 1e-3));
+    let back = g.rim.rgb / max(max(g.rim.r, g.rim.g), max(g.rim.b, 1e-3));
+    let above = mix(vec3<f32>(1.12), mix(vec3<f32>(0.5), high * 0.6, 0.55), smoothstep(0.02, 0.62, s));
+    let below = mix(vec3<f32>(0.035), mix(vec3<f32>(0.8), back, 0.35), smoothstep(0.03, 0.5, -s));
+    return mix(below, above, smoothstep(-0.012, 0.012, s));
 }
 
 fn sky(d: vec3<f32>) -> vec3<f32> {
@@ -564,6 +578,12 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         var c = seen * mix(base, vec3<f32>(1.0), edge_on * 0.7) * (0.55 + 0.45 * lit);
         c = mix(c, base * (0.35 + 0.65 * lit), keep * 0.55);
         c = c * mix(1.0, 0.45, deep) + base * glow;
+        if (in.mat.y > 1.5) {
+            // A flat letter would show one spot of the room, and be grey. It is polished as if
+            // it were round, so all of it runs over its height, and slides as the eye moves.
+            let s = in.local.y * 1.4 - 0.46 + r.y * 0.55 + sin(in.world.x * 0.9 + r.x * 4.0) * 0.07;
+            c = mix(c, polish(s) * mix(base, vec3<f32>(1.0), 0.12) * (0.66 + 0.34 * lit), on_face(part));
+        }
         return vec4<f32>(fogged(c, in.world), depth_of(in.world));
     }
     if (kind == 3) {

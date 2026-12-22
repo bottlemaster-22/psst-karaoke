@@ -9,7 +9,7 @@ use glam::{Mat4, Vec3, Vec4};
 use super::{
     kit::Kit,
     motion::smooth,
-    staging::Staging,
+    staging::{small_word, Staging},
     station::{Piece, Station},
     Show,
 };
@@ -122,7 +122,7 @@ fn lumps(st: &Station, kit: &Kit) -> Vec<Lump> {
             out.push(l);
         }
     }
-    for (i, p) in st.pieces.iter().enumerate() {
+    for (i, p) in st.pieces.iter().enumerate().filter(|(_, p)| p.ghost == 0.0) {
         let (w, h) = (p.word.width() * p.size * 0.5, p.word.height() * p.size * 0.5);
         let mut add = |m: Mat4, half: f32| {
             let mut l = Lump::new(m, Vec3::new(-half, -h * 0.94, -p.deep), Vec3::new(half, h * 0.94, 0.0));
@@ -601,6 +601,121 @@ impl Show {
             bad.len() as f32 * 100.0 / all.max(1) as f32
         )];
         out.extend(bad.into_iter().map(|b| b.1));
+        out.extend(self.pictures(film, text, engine, size, options));
+        out
+    }
+
+    /// What the pictures look like while a line is sung, a tenth of a second at a time: how
+    /// long there are only small words to see, next to nothing, a word cut off by the edge, or
+    /// one over another. A line for all of it, then one for each stretch.
+    fn pictures(&mut self, film: &Film, text: &mut TextEngine, engine: &mut Engine, size: [f32; 2], options: &super::Options) -> Vec<String> {
+        const STEP: f32 = 0.1;
+        const WHAT: [&str; 4] = ["only small words", "next to nothing", "cut off", "one over another"];
+        let aspect = size[0] / size[1];
+        let mut all = 0;
+        let mut found: Vec<(usize, f32, f32, Staging, String)> = Vec::new();
+        let mut sums: Vec<(Staging, [usize; 5])> = Vec::new();
+        for (i, shot) in film.shots.iter().enumerate() {
+            let lead = || shot.words.iter().filter(|w| !w.aside);
+            let (Some(first), Some(last)) = (lead().map(|w| w.at).reduce(f32::min), lead().map(|w| w.at).reduce(f32::max)) else { continue };
+            let end = film.shots.get(i + 1).map_or(film.duration, |s| s.start);
+            let mut t = first + 0.15;
+            while t < (last + 0.7).min(end - 0.02) {
+                self.compose(film, text, engine, t, size, options);
+                let Some(still) = &self.still else { break };
+                let Some(built) = self.act(still.act) else { break };
+                let Some(st) = built.stations.iter().find(|s| s.shot == i) else { break };
+                let what = st.staging;
+                let carry = st.carry(t, aspect);
+                let boxed = |p: &Piece| Piece { place: carry.of(p.level)? * p.place, ..p.clone() }.seen(&still.camera, aspect);
+                let there: Vec<(&Piece, [f32; 4], bool)> = st
+                    .words()
+                    .filter(|p| t >= p.sung + 0.1 && t < st.until(p))
+                    .filter_map(|p| Some((p, boxed(p)?, small_word(&shot.words[p.of]))))
+                    .collect();
+                let area = |b: &[f32; 4]| ((b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0)) * 0.25;
+                let inside = |b: &[f32; 4]| [b[0].max(-1.0), b[1].max(-1.0), b[2].min(1.0), b[3].min(1.0)];
+                // What is to come, as far as it shows.
+                let glass: f32 = st
+                    .pieces
+                    .iter()
+                    .filter(|p| p.of == usize::MAX && p.life.is_none() && t > p.on + 0.05 && t < p.off)
+                    .filter_map(boxed)
+                    .map(|b| area(&inside(&b)))
+                    .sum();
+                let mut is = [None, None, None, None];
+                if there.iter().all(|w| w.2) && glass < 0.05 {
+                    is[0] = Some(there.iter().map(|w| w.0.of.to_string()).collect::<Vec<_>>().join("+"));
+                }
+                // What the words are on, and a picture beside them.
+                let with: f32 = st
+                    .props
+                    .iter()
+                    .filter(|p| !p.how.clear && t > p.on + 0.05 && t < p.off)
+                    .filter_map(|p| p.seen(&still.camera, aspect))
+                    .map(|b| area(&inside(&b)))
+                    .sum();
+                let much: f32 = there.iter().map(|w| area(&inside(&w.1))).sum::<f32>() + glass * 0.5 + with * 0.5;
+                if much < 0.06 {
+                    is[1] = Some(format!("{:.0}%", much * 100.0));
+                }
+                is[2] = there
+                    .iter()
+                    .filter(|w| !w.2 && t < w.0.sung + 0.9)
+                    .map(|w| (w.0.of, area(&inside(&w.1)) / area(&w.1).max(1e-6)))
+                    .filter(|w| w.1 < 0.9)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|w| format!("word {} {:.0}% in", w.0, w.1 * 100.0));
+                // Its middle, without the edges that lean out of it.
+                let core = |b: &[f32; 4]| {
+                    let (x, y) = ((b[2] - b[0]) * 0.12, (b[3] - b[1]) * 0.2);
+                    [b[0] + x, b[1] + y, b[2] - x, b[3] - y]
+                };
+                for (k, a) in there.iter().enumerate() {
+                    for b in &there[k + 1..] {
+                        if t < a.0.sung + 0.3 || t < b.0.sung + 0.3 || a.0.level != b.0.level {
+                            continue;
+                        }
+                        let (p, q) = (core(&a.1), core(&b.1));
+                        let both = area(&[p[0].max(q[0]), p[1].max(q[1]), p[2].min(q[2]), p[3].min(q[3])]);
+                        if both > 0.25 * area(&p).min(area(&q)) {
+                            is[3] = Some(format!("words {} and {}", a.0.of, b.0.of));
+                        }
+                    }
+                }
+                all += 1;
+                let k = match sums.iter().position(|s| s.0 == what) {
+                    Some(k) => k,
+                    None => {
+                        sums.push((what, [0; 5]));
+                        sums.len() - 1
+                    }
+                };
+                sums[k].1[0] += 1;
+                for (n, w) in is.into_iter().enumerate() {
+                    let Some(w) = w else { continue };
+                    sums[k].1[n + 1] += 1;
+                    match found.iter_mut().rev().find(|f| f.0 == n && f.3 == what && t - f.2 < STEP * 1.5) {
+                        Some(f) => f.2 = t,
+                        None => found.push((n, t, t, what, w)),
+                    }
+                }
+                t += STEP;
+            }
+        }
+        sums.sort_by_key(|s| std::cmp::Reverse(s.1[1] + s.1[2] + s.1[3] + s.1[4]));
+        let total = |n: usize| sums.iter().map(|s| s.1[n]).sum::<usize>();
+        let share = |n: usize, of: usize| n as f32 * 100.0 / of.max(1) as f32;
+        let mut out = vec![format!(
+            "pictures over {:.0} s sung: {}",
+            all as f32 * STEP,
+            WHAT.iter().enumerate().map(|(n, w)| format!("{w} {:.1}%", share(total(n + 1), all))).collect::<Vec<_>>().join(", ")
+        )];
+        for (s, n) in &sums {
+            out.push(format!("  {s:?} {:.0} s: {}", n[0] as f32 * STEP, (1..5).map(|k| format!("{:.0}%", share(n[k], n[0]))).collect::<Vec<_>>().join(" ")));
+        }
+        found.sort_by(|a, b| a.1.total_cmp(&b.1));
+        out.extend(found.into_iter().map(|(n, a, b, s, w)| format!("  {a:7.2} to {:7.2} {s:?}: {}, {w}", b + STEP, WHAT[n])));
         out
     }
 }

@@ -371,6 +371,8 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
 
 /// Everything of a line gone from `off` on.
 fn clear_out(old: &mut Station, off: f32, go: Go) {
+    // Letters on dice go with them.
+    let go = if old.staging == Staging::Spell { Go::Tumble } else { go };
     for p in &mut old.pieces {
         if p.off > off {
             p.off = off.max(p.on + 0.25);

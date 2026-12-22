@@ -414,9 +414,9 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
     };
     film.schemes.clear();
     film.worlds.clear();
-    film.scheme = match cover {
-        Some(cover) => {
-            let colours = super::palette::read(cover);
+    film.scheme = match cover.map(super::palette::read).or(film.genre.map(|_| super::palette::CoverColours::NONE)) {
+        Some(colours) => {
+            log::info!("Dynamic Lyrics: the cover's mark is {:.2?}, beside it {:.2?}, most of it {:.2?} (hue and strength)", colours.accent, colours.second, colours.main);
             let first = super::palette::scheme(film.look, energy, &colours, film.mood, vivid, film.genre, &mut rng);
             film.schemes = super::palette::worlds(&first, &colours, film.mood, vivid, film.genre, &mut rng);
             first

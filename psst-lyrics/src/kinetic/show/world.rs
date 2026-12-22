@@ -447,7 +447,8 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         face,
         side: mul(face, 0.55),
         stuff: Stuff::Metal,
-        gloss: 1.0,
+        // Above 1.5 for letters: see `polish` in the shader.
+        gloss: 2.0,
         keep: 0.25,
         glow: 0.0,
         make: Make::Solid,

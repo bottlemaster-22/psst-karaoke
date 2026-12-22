@@ -18,6 +18,7 @@ use crate::{
     kinetic::{
         art,
         film::{Film, Fx, Mood},
+        genre::Genre,
         palette,
     },
     space::{Air, Body, How, Stuff},
@@ -38,6 +39,17 @@ pub(super) const BLACK: [f32; 3] = [0.0045, 0.004, 0.005];
 pub(super) fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     let (a, b) = (luma(a), luma(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A shade off `ground`, for what is painted on it without being the point: darker, or on a
+/// dark one a little way to `to`.
+fn shade(ground: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+    let l = luma(ground);
+    if l >= 0.03 {
+        return mul(ground, 0.8);
+    }
+    let to = if luma(to) < 0.12 { BONE } else { to };
+    mix(ground, to, ((l + 0.05) * 0.7 / (luma(to) - l)).min(0.4))
 }
 
 fn chroma(c: [f32; 3]) -> f32 {
@@ -79,7 +91,7 @@ fn paint(ground: [f32; 3], loud: [f32; 3], flip: bool) -> Paint {
 
 /// The grounds a line of this film can stand on, the one that is most the song's first.
 pub fn paints(film: &Film, at: f32, seed: u32) -> Vec<Paint> {
-    let t = super::dark_tones(film.scheme_at(at + 0.01), film.mood);
+    let t = super::dark_tones(film.scheme_at(at + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
     let loud = whole(t.pop, film.mood);
     let second = whole(t.pop2, film.mood);
     let flip = rand(seed, 501) < 0.6;
@@ -210,6 +222,11 @@ const TAKES: [(f32, f32, f32, f32, f32); 7] = [
 ];
 
 impl Stager<'_> {
+    /// Whether a piece is one of the line's small words.
+    fn small(&self, p: &Piece) -> bool {
+        self.shot.words.get(p.of).is_some_and(small_word)
+    }
+
     /// Whether a beat is heard within `near` of `t`.
     fn on_beat(&self, t: f32, near: f32) -> bool {
         let beats = &self.film.music.beats;
@@ -252,14 +269,18 @@ impl Stager<'_> {
         if !st.levels.is_empty() {
             return;
         }
-        let mut words: Vec<(f32, [Vec3; 4])> = st.words().map(|p| (p.sung, p.corners())).collect();
+        let mut words: Vec<(f32, [Vec3; 4], bool)> = st.words().map(|p| (p.sung, p.corners(), self.small(p))).collect();
         words.sort_by(|a, b| a.0.total_cmp(&b.0));
         let Some(first) = words.first().map(|w| w.0) else { return };
-        // Where one take ends and the next begins.
+        // Where one take ends and the next begins: never between small words and the one they
+        // lead up to.
         let mut starts = vec![0];
         let mut since = first;
-        for (k, (t, _)) in words.iter().enumerate().skip(1) {
+        for (k, (t, ..)) in words.iter().enumerate().skip(1) {
             let gone = t - since;
+            if words[k - 1].2 || words[k..].iter().all(|w| w.2) {
+                continue;
+            }
             if gone >= 0.95 || (gone >= 0.58 && self.on_beat(*t, 0.07)) {
                 starts.push(k);
                 since = *t;
@@ -278,7 +299,7 @@ impl Stager<'_> {
             let a = st.points.len();
             // With what was sung only just before the cut.
             let before = words[..from].iter().rev().take_while(|w| words[from].0 - w.0 < 0.34).count();
-            for (_, c) in &words[from - before..to] {
+            for (_, c, _) in &words[from - before..to] {
                 st.points.extend(c);
             }
             let mut take = (self.r(530 + n as u32) * TAKES.len() as f32) as usize % TAKES.len();
@@ -350,7 +371,7 @@ impl Stager<'_> {
             return;
         }
         let bounds = |c: &[Vec3]| c.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
-        let mut words: Vec<(f32, [Vec3; 4])> = st.words().map(|p| (p.sung, p.corners())).collect();
+        let mut words: Vec<(f32, [Vec3; 4], bool)> = st.words().map(|p| (p.sung, p.corners(), self.small(p))).collect();
         words.sort_by(|a, b| a.0.total_cmp(&b.0));
         let looks = std::mem::take(&mut st.looks);
         for (i, look) in looks.iter().enumerate() {
@@ -358,15 +379,22 @@ impl Stager<'_> {
             let whole: Vec<Vec3> = st.points[look.points.clone()].to_vec();
             let (lo, hi) = bounds(&whole);
             let middle = (lo + hi) * 0.5;
-            let own: Vec<&(f32, [Vec3; 4])> = words
+            let own: Vec<&(f32, [Vec3; 4], bool)> = words
                 .iter()
                 .filter(|w| {
                     let m = w.1.iter().copied().sum::<Vec3>() * 0.25;
                     m.cmpge(lo - 0.08).all() && m.cmple(hi + 0.08).all()
                 })
                 .collect();
-            let by = |t: f32| own.iter().take_while(|w| w.0 <= t).count();
-            let mut shown = by(look.at + look.dur + 0.2).max(1);
+            // Those sung by `t`, and after small words the one they lead up to.
+            let by = |t: f32| {
+                let mut n = own.iter().take_while(|w| w.0 <= t).count().max(1);
+                while n < own.len() && own[n - 1].2 && own[n].0 < t + 1.2 {
+                    n += 1;
+                }
+                n.min(own.len())
+            };
+            let mut shown = by(look.at + look.dur + 0.2);
             if look.tight || shown >= own.len() {
                 st.looks.push(look.clone());
                 continue;
@@ -555,7 +583,7 @@ impl Stager<'_> {
     /// it, before they are sung: where the line is going, and what holds the picture together
     /// until it is there.
     fn painted(&self, st: &mut Station, from: usize, z: f32, ground: [f32; 3], on: f32) {
-        let shade = if luma(ground) < 0.03 { mix(ground, self.tones.pop, 0.1) } else { mul(ground, 0.82) };
+        let shade = shade(ground, self.tones.pop);
         let own: Vec<Piece> = st.pieces[from..]
             .iter()
             .filter(|p| p.of != usize::MAX && p.life.is_none() && p.bend == 0.0 && p.place.z_axis.truncate().normalize_or_zero().z > 0.995)
@@ -601,7 +629,7 @@ impl Stager<'_> {
         let mid = if lo.x > hi.x { Vec3::ZERO } else { (lo + hi) * 0.5 };
         // Rows of type are painted on it.
         let z = back - if staging == Staging::Tiles { 0.03 } else { [0.45, 0.9, 1.5][(self.r(560) * 3.0) as usize % 3] };
-        let shade = if luma(p.ground) < 0.03 { mix(p.ground, p.key, 0.12) } else { mul(p.ground, 0.8) };
+        let shade = shade(p.ground, p.key);
         if matches!(staging, Staging::Poster | Staging::Align | Staging::Heavy) && self.r(564) < 0.6 {
             self.painted(st, 0, z + 0.05, p.ground, self.shot.start);
         }
@@ -738,8 +766,11 @@ impl Stager<'_> {
             while shown < order.len() {
                 let at = self.shot.words[phrase[order[shown]]].at;
                 let first = shown == 0;
-                // Words that come close together are one step.
-                while shown < order.len() && self.shot.words[phrase[order[shown]]].at < at + 0.12 {
+                // Words that come close together are one step,
+                // and small ones are one with what they lead up to.
+                while shown < order.len()
+                    && (self.shot.words[phrase[order[shown]]].at < at + 0.12 || shown > 0 && small_word(&self.shot.words[phrase[order[shown - 1]]]))
+                {
                     shown += 1;
                 }
                 let from = st.points.len();

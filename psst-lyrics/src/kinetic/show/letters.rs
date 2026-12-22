@@ -25,6 +25,8 @@ pub enum Make {
     Tube,
     /// Its face alone.
     Flat,
+    /// A solid body with corners all along its edges, so that it can run.
+    Soft,
 }
 
 struct Glyph {
@@ -35,7 +37,7 @@ struct Glyph {
     heart: Option<(Vec2, f32)>,
     delicate: bool,
     /// Its meshes, by [`Make`], once needed.
-    meshes: [Option<Option<MeshId>>; 3],
+    meshes: [Option<Option<MeshId>>; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -169,7 +171,7 @@ impl Letters {
                 ink,
                 heart: None,
                 delicate,
-                meshes: [None; 3],
+                meshes: [None; 4],
             });
             self.glyphs.len() as u32 - 1
         });
@@ -254,6 +256,14 @@ impl Letters {
                     depth: 0.0,
                     bevel: 0.0,
                     tolerance: 0.004,
+                },
+            ),
+            Make::Soft => mesh::extrude(
+                g.rings.iter().map(|r| mesh::stepped(r, 0.035)).collect(),
+                Body {
+                    depth: 0.2,
+                    bevel: if g.delicate { 0.004 } else { 0.013 },
+                    tolerance: 0.002,
                 },
             ),
             Make::Tube => mesh::piped(&g.rings, if g.delicate { 0.009 } else { 0.017 }, 6),

@@ -30,7 +30,7 @@ use self::{
     camera::Pose,
     cast::{cast, Act, Cast, World},
     kit::Kit,
-    letters::Letters,
+    letters::{Letters, Make},
     motion::{either, into, out, sat, smooth},
     play::Now,
     staging::{audition, Stager, Staging},
@@ -41,6 +41,7 @@ use super::{
     art,
     director::Rng,
     film::*,
+    genre::{Genre, Tint},
     music::{Music, Source},
     palette,
 };
@@ -765,11 +766,12 @@ impl Show {
         for b in self.built.iter().filter(|b| b.act == on || b.act == next) {
             for p in b.stations.iter().filter(|s| s.end > t && s.start < t + AHEAD * 1.5).flat_map(|s| &s.pieces) {
                 for l in &p.word.letters {
-                    if self.letters.uncut(l.glyph, p.finish.make) {
+                    let make = if p.ghost > 0.0 { Make::Flat } else { p.make() };
+                    if self.letters.uncut(l.glyph, make) {
                         if start.elapsed() > BUDGET {
                             return;
                         }
-                        self.letters.mesh(engine, l.glyph, p.finish.make);
+                        self.letters.mesh(engine, l.glyph, make);
                     }
                 }
             }
@@ -1140,7 +1142,7 @@ fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones
             air: night_air(linear(i.pop), film.mood),
         };
     }
-    dark_tones(scheme, film.mood)
+    dark_tones(scheme, film.mood, film.genre.map(Genre::tint).as_ref())
 }
 
 fn rand_of(shot: &Shot) -> f32 {
@@ -1148,8 +1150,9 @@ fn rand_of(shot: &Shot) -> f32 {
 }
 
 /// A scheme for places that are dark whatever its own stage is: its darkest colour nearly
-/// black, its lightest for words, its two most colourful for light.
-fn dark_tones(scheme: &Scheme, mood: Mood) -> Tones {
+/// black, its lightest for words, its two most colourful for light. `beside` is what goes with
+/// the song's own colour in its family of music.
+fn dark_tones(scheme: &Scheme, mood: Mood, beside: Option<&Tint>) -> Tones {
     let mut colours = Swatch::ALL.map(|s| scheme.get(s));
     colours.sort_by(|a, b| luma(linear(*a)).total_cmp(&luma(linear(*b))));
     let mut ground = colours[0];
@@ -1162,12 +1165,27 @@ fn dark_tones(scheme: &Scheme, mood: Mood) -> Tones {
     let ink = if luma(linear(colours[3])) > 0.45 { colours[3] } else { [0.95, 0.93, 0.9] };
     let mut rest: Vec<[f32; 3]> = colours.iter().copied().filter(|c| *c != ink).collect();
     rest.sort_by(|a, b| colourful(*b).total_cmp(&colourful(*a)));
+    // A stage in a loud colour has the song's own there, and only what goes with it on top.
+    let strong = |c: [f32; 3]| {
+        let lab = palette::oklab(c);
+        lab[1].hypot(lab[2])
+    };
+    let loud = strong(scheme.bg) >= 0.07;
+    if loud {
+        rest.retain(|c| *c != scheme.bg);
+        rest.insert(0, scheme.bg);
+    }
     let first = rest.first().copied().filter(|c| colourful(*c) > 0.12).unwrap_or(ink);
-    let second = rest
-        .iter()
-        .copied()
-        .skip(1)
-        .find(|c| colourful(*c) > 0.28 && (0..3).map(|i| (c[i] - first[i]).abs()).sum::<f32>() > 0.35)
+    let second = beside
+        .filter(|_| loud)
+        .and_then(|t| palette::away(t, &[palette::hue(palette::oklab(first))], 60.0))
+        .map(|h| palette::lch(0.7, 0.17, h))
+        .or_else(|| {
+            rest.iter()
+                .copied()
+                .skip(1)
+                .find(|c| colourful(*c) > 0.28 && (0..3).map(|i| (c[i] - first[i]).abs()).sum::<f32>() > 0.35)
+        })
         .unwrap_or(first);
     let pop = lifted(palette::alight(first, mood), ground, 4.2);
     let air = night_air(linear(pop), mood);
@@ -1215,7 +1233,7 @@ fn night_air(pop: [f32; 3], mood: Mood) -> [f32; 3] {
 
 /// A line that hits hard: black, bone, and the scheme's strongest colour.
 fn heavy_tones(film: &Film, shot: &Shot) -> Tones {
-    let mut t = dark_tones(film.scheme_at(shot.start + 0.01), film.mood);
+    let mut t = dark_tones(film.scheme_at(shot.start + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
     t.ground = mul(t.ground, 0.35);
     t.ink = linear([0.94, 0.92, 0.88]);
     t

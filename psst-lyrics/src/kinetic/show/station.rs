@@ -83,6 +83,8 @@ pub enum Come {
     Hit,
     /// Comes up softly.
     Fade,
+    /// Over from the top of the die it is on, as that rolls by a quarter.
+    Roll,
 }
 
 impl Come {
@@ -103,6 +105,7 @@ impl Come {
             Come::Fly => 0.17,
             Come::Swing | Come::Grow => 0.11,
             Come::Hit => 0.05,
+            Come::Roll => 0.17,
             Come::Type => 0.06,
             Come::Flicker => 0.04,
         }
@@ -126,6 +129,10 @@ pub enum Go {
     Fold,
     /// Opens like a gate for the camera to go through.
     Part,
+    /// Under the die it is on, as that rolls by a quarter.
+    Roll,
+    /// Knocked away with what it is on, both in one piece.
+    Tumble,
 }
 
 /// A word or a pictogram in the world.
@@ -155,12 +162,15 @@ pub struct Piece {
     pub bend: f32,
     /// Copies trailing behind it: how many, and the step from one to the next.
     pub trail: (u8, Vec3),
-    /// Where it stands in its phrase, for the way it parts.
+    /// Where it stands in its phrase, for the way it parts; for one on a die, where the middle
+    /// of that is from it.
     pub away: Vec3,
     /// How it slides along all the while, in units a second.
     pub drift: Vec3,
     /// Which level of a dive it belongs to.
     pub level: u8,
+    /// Above 0 it is not the word but the glass it will stand in, there before it is sung.
+    pub ghost: f32,
     pub seed: u32,
 }
 
@@ -345,6 +355,15 @@ pub struct Station {
 }
 
 impl Piece {
+    /// How its letters are made: one that is going to run needs more corners than others.
+    pub fn make(&self) -> Make {
+        if self.fx == Fx::Melt && self.finish.make != Make::Tube {
+            Make::Soft
+        } else {
+            self.finish.make
+        }
+    }
+
     /// Its box in the picture `camera` takes, when all of it is in front of the lens.
     pub fn seen(&self, camera: &crate::space::Camera, aspect: f32) -> Option<[f32; 4]> {
         boxed(self.corners(), camera, aspect)

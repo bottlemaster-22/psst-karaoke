@@ -328,6 +328,7 @@ impl Stager<'_> {
             away: Vec3::ZERO,
             drift: Vec3::ZERO,
             level: 0,
+            ghost: 0.0,
             seed: self.seed ^ (i as u32).wrapping_mul(0x9E37_79B9),
         }
     }
@@ -794,6 +795,9 @@ impl Stager<'_> {
                     }
                 }
             }
+            if !matches!(staging, Staging::Dive | Staging::Tiles | Staging::Spell) {
+                self.foresee(&mut st, &order);
+            }
             self.icon(&mut st);
             self.number(&mut st);
             self.asides(&mut st);
@@ -823,6 +827,33 @@ impl Stager<'_> {
             self.tidy(&mut st, again);
         }
         st
+    }
+
+    /// Where the word that matters of a phrase will stand, from when the small words before it
+    /// are sung: nobody looks at "and the" alone in an empty picture.
+    fn foresee(&self, st: &mut Station, order: &[usize]) {
+        let mut more = Vec::new();
+        for phrase in self.phrases(order, usize::MAX) {
+            let from = self.when(&phrase);
+            for p in st.words().filter(|p| phrase.contains(&p.of)) {
+                let w = &self.shot.words[p.of];
+                if small_word(w) || w.at - from < 0.16 {
+                    continue;
+                }
+                let mut g = p.clone();
+                g.of = usize::MAX;
+                g.ghost = 0.2;
+                g.on = from - 0.12;
+                g.sung = g.on;
+                g.off = w.at + 0.02;
+                g.go = Go::Stay;
+                g.trail = (0, Vec3::ZERO);
+                g.fx = Fx::None;
+                g.strong = false;
+                more.push(g);
+            }
+        }
+        st.pieces.extend(more);
     }
 
     /// How wide a block should be for its height, in this window.
@@ -1412,6 +1443,25 @@ impl Stager<'_> {
         st
     }
 
+    /// What leads up to a line's big word, `long` seconds of it: plain rows when it is over
+    /// soon, and a block to look at when it is not.
+    fn led(&mut self, order: &[usize], width: f32, rows: usize, long: f32) -> Block {
+        if order.len() >= 4 && long > 0.9 {
+            self.block(order, width, self.shape() * 1.5, rows + 1)
+        } else {
+            self.plain(order, width, rows, 0.95)
+        }
+    }
+
+    /// What the camera takes in once the big word has come at `hit`: that, what is still to be
+    /// sung and what was sung a moment ago. The rest has been read.
+    fn landed(&self, st: &mut Station, hit: f32) -> std::ops::Range<usize> {
+        let a = st.points.len();
+        let fresh: Vec<[Vec3; 4]> = st.words().filter(|p| p.sung > hit - 0.6).map(|p| p.corners()).collect();
+        st.points.extend(fresh.into_iter().flatten());
+        a..st.points.len()
+    }
+
     fn echo(&mut self, order: &[usize]) -> Station {
         let mut st = self.blank();
         let Some(word) = self.big(self.key) else { return self.poster(order) };
@@ -1440,19 +1490,19 @@ impl Stager<'_> {
         st.pieces.push(p);
         let hit = self.shot.words[self.key].at;
         if !rest_up.is_empty() {
-            let b = self.plain(&rest_up, width * 0.92, if self.tall() { 3 } else { 2 }, 0.95);
+            let first = self.when(&rest_up);
+            let b = self.led(&rest_up, width * 0.92, if self.tall() { 3 } else { 2 }, hit - first);
             let m = Mat4::from_translation(Vec3::new(0.0, y + 0.1, 0.6));
             let a = st.points.len();
             self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
-            let first = self.when(&rest_up);
             if hit - first > 0.3 {
                 // On the small words until the big one comes.
                 let z = st.points.len();
-                self.look(&mut st, first, a..z, 0.74, [side * 10.0 * DEG, 5.0 * DEG]);
+                self.look(&mut st, first, a..z, 0.88, [side * 10.0 * DEG, 5.0 * DEG]);
             }
         }
-        let all = 0..st.points.len();
-        self.look(&mut st, hit + 0.1, all, 1.0, [0.0; 2]);
+        let on = self.landed(&mut st, hit);
+        self.look(&mut st, hit + 0.1, on, 1.0, [0.0; 2]);
         st.angle = [angle(side * -44.0, 8.0, 0.0, 0.46), angle(side * 20.0, 5.0, 0.0, 0.44)];
         st
     }
@@ -1470,9 +1520,9 @@ impl Stager<'_> {
         let all = 0..st.points.len();
         self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
         let side = self.side(2);
-        st.safe = [-0.56, -0.5, 0.56, 0.5];
+        st.safe = [-0.68, -0.56, 0.68, 0.56];
         if self.tall() {
-            st.safe = [-0.8, -0.5, 0.8, 0.5];
+            st.safe = [-0.84, -0.5, 0.84, 0.5];
         }
         st.angle = [angle(side * -13.0, 3.0, 0.0, 0.34), angle(side * 11.0, 0.0, 0.0, 0.34)];
         st.soft = 0.8;
@@ -1507,14 +1557,16 @@ impl Stager<'_> {
         st.pieces.push(p);
         if !before.is_empty() {
             // Small, over where it will stand.
-            let b = self.plain(&before, room, rows, 0.95);
+            let first = self.when(&before);
+            let b = self.led(&before, room, rows, hit - first);
             let m = Mat4::from_translation(Vec3::new(0.0, foot + h + 0.6, 0.4));
             let a = st.points.len();
             self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
             let n = st.points.len();
-            let first = self.when(&before);
-            if first < hit - 0.25 {
-                self.look(&mut st, first, a..n, 0.66, [0.0, -6.0 * DEG]);
+            // Small words alone are no picture: then all of it shows from the start, with the
+            // glass the word will come down into.
+            if first < hit - 0.25 && !before.iter().all(|&i| small_word(&self.shot.words[i])) {
+                self.look(&mut st, first, a..n, 0.84, [0.0, -6.0 * DEG]);
             }
         }
         st.points.extend(key_points);
@@ -1554,10 +1606,23 @@ impl Stager<'_> {
             let gap = 0.28;
             let total = (cell + gap) * n as f32 - gap;
             let until = starts.get(k + 1).copied().unwrap_or(f32::MAX);
+            // Spelled again, or something else as long: the same dice roll on. Else they are
+            // knocked away for the next ones.
+            let same = |a: usize, b: usize| {
+                let word = |g: u8| order.iter().copied().filter(|&i| self.shot.words[i].spelled == g).map(|i| self.shot.words[i].text.to_uppercase()).collect::<Vec<_>>();
+                let (a, b) = (word(groups[a]), word(groups[b]));
+                a.len() == b.len() && lexicon::tint(&a.concat()) == lexicon::tint(&b.concat())
+            };
+            let kept = k > 0 && same(k - 1, k);
+            let goes_on = k + 1 < groups.len() && same(k, k + 1);
+            let on_again: Vec<f32> = match groups.get(k + 1) {
+                Some(&next) if goes_on => order.iter().copied().filter(|&i| words[i].spelled == next).map(|i| words[i].at - Come::Roll.lead(1)).collect(),
+                _ => Vec::new(),
+            };
             for (j, &i) in set.iter().enumerate() {
                 let Some(word) = self.letters.word(self.text, big, &self.shot.words[i].text.to_uppercase()) else { continue };
                 let x = -total * 0.5 + cell * 0.5 + (cell + gap) * j as f32;
-                let seed = self.seed ^ (j as u32 * 31 + k as u32 * 977);
+                let seed = self.seed ^ (j as u32 * 31);
                 let turn = Quat::from_rotation_y(either(seed, 1) * 13.0 * DEG) * Quat::from_rotation_z(either(seed, 2) * 5.0 * DEG);
                 let base = Mat4::from_rotation_translation(turn, Vec3::new(x, cell * 0.5, either(seed, 3) * 0.35));
                 let mut body = self.style.block.body(Mat4::IDENTITY);
@@ -1565,22 +1630,38 @@ impl Stager<'_> {
                     body.color = [c[0], c[1], c[2], 1.0];
                     body.side = [c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 0.0];
                 }
-                let on = self.shot.words[i].at - Come::Drop.lead(1);
-                st.props.push(Prop {
+                let roll = self.shot.words[i].at - Come::Roll.lead(1);
+                let (off, go) = match on_again.get(j) {
+                    Some(&t) => (t.max(roll + 0.2), Go::Cut),
+                    None => (until, Go::Tumble),
+                };
+                let die = Prop {
                     mesh: self.kit.block,
                     how: How::SOLID,
                     body,
                     place: base * Mat4::from_scale(Vec3::splat(cell)),
-                    on,
-                    off: until,
-                    come: Come::Drop,
-                    go: Go::Blast,
+                    on: roll,
+                    off,
+                    come: Come::Roll,
+                    go,
                     from: Vec3::ZERO,
                     seed,
-                });
+                };
+                if !kept {
+                    // All of them are there from the start, bare, and each rolls its letter up
+                    // as that is sung.
+                    let lands = (starts[k] - 0.42 + j as f32 * 0.045).min(roll - 0.1);
+                    st.props.push(Prop { on: lands, off: roll, come: Come::Drop, go: Go::Cut, ..die });
+                    st.knocks.push(Knock {
+                        at: lands + 0.18,
+                        place: Vec3::new(x, 0.0, 0.0),
+                        force: 0.12,
+                    });
+                }
+                st.props.push(die);
                 let size = (cell * 0.62 / cap).min(cell * 0.74 / word.width().max(0.1));
-                let place = base * Mat4::from_translation(Vec3::new(0.0, 0.0, cell * 0.5 + 0.1));
-                let mut p = self.piece(i, word, size, place, false);
+                let out = cell * 0.5 + 0.1;
+                let mut p = self.piece(i, word, size, base * Mat4::from_translation(Vec3::Z * out), false);
                 p.finish = self.style.on_block;
                 if own.is_some_and(|c| c[0] * 0.21 + c[1] * 0.72 + c[2] * 0.07 < 0.4) {
                     p.finish.face = [0.95; 3];
@@ -1588,26 +1669,32 @@ impl Stager<'_> {
                     p.finish.face = [0.012; 3];
                 }
                 p.deep = 0.16;
-                p.come = Come::Drop;
-                p.go = Go::Blast;
-                p.off = until;
+                p.come = Come::Roll;
+                p.away = Vec3::Z * -out;
+                (p.off, p.go) = (off, if go == Go::Cut { Go::Roll } else { go });
                 p.seed = seed;
                 p.fx = Fx::None;
                 st.pieces.push(p);
                 st.knocks.push(Knock {
-                    at: on + 0.2,
+                    at: roll + 0.24,
                     place: Vec3::new(x, 0.0, 0.0),
-                    force: 0.3,
+                    force: 0.26,
                 });
                 if k == 0 {
                     let h = cell * 0.5;
                     st.points.extend([Vec3::new(x - h, 0.0, h), Vec3::new(x + h, cell, h)]);
                 }
             }
-            if matches!(spelled.as_str(), "GREY" | "GRAY") {
+            if matches!(spelled.as_str(), "GREY" | "GRAY") && !kept {
                 if let Some(&last) = set.last() {
                     let at = Mat4::from_translation(Vec3::new(total * 0.5 - 0.1, cell + 0.35, cell * 0.55)) * Mat4::from_rotation_z(-9.0 * DEG);
-                    self.tag(&mut st, "59", at, 1.0, self.shot.words[last].at + 0.14, until);
+                    // Until the dice it is stuck on go.
+                    let mut end = k;
+                    while end + 1 < groups.len() && same(end, end + 1) {
+                        end += 1;
+                    }
+                    let off = starts.get(end + 1).copied().unwrap_or(f32::MAX);
+                    self.tag(&mut st, "59", at, 1.0, self.shot.words[last].at + 0.14, off);
                 }
             }
         }
@@ -1668,6 +1755,7 @@ impl Stager<'_> {
             away: Vec3::ZERO,
             drift: Vec3::ZERO,
             level: 0,
+            ghost: 0.0,
             seed: 59,
         });
     }
@@ -1805,6 +1893,7 @@ impl Stager<'_> {
             away: Vec3::ZERO,
             drift: Vec3::ZERO,
             level: host.level,
+            ghost: 0.0,
             seed: self.seed ^ 0x1C0,
         };
         st.pieces.push(piece);
@@ -1882,6 +1971,7 @@ impl Stager<'_> {
                     away: Vec3::ZERO,
                     drift: Vec3::ZERO,
                     level: if st.levels.is_empty() { 0 } else { st.looks.iter().rposition(|l| l.at <= at + 0.3).unwrap_or(0) as u8 },
+                    ghost: 0.0,
                     seed: self.seed ^ (900 + k as u32),
                 });
                 x += half * 2.0 + sizes.space * em;

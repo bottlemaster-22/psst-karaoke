@@ -6,7 +6,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use super::{
     kit::Kit,
-    letters::Letters,
+    letters::{Letters, Make},
     motion::{bounce, either, into, lerp, out, out_fast, past, rand, sat, smooth, springy},
     station::{Come, Go, Knock, Piece, Prop},
     world::vivid,
@@ -38,6 +38,25 @@ pub struct Now {
 /// How long a word slams for before it lands.
 const SLAM: f32 = 0.13;
 const FALL: f32 = -26.0;
+/// How long a die takes over a quarter turn.
+const ROLL: f32 = 0.32;
+
+/// How far a die of size `high` has rolled `a` after it began, 0..1, and how high that lifts it.
+fn rolled(a: f32, high: f32) -> (f32, f32) {
+    let k = past(a / ROLL);
+    let angle = k * std::f32::consts::FRAC_PI_2;
+    // On its edge half way over.
+    (k, (angle.sin().abs() + angle.cos().abs() - 1.0).max(0.0) * high * 0.5 + (sat(a / ROLL) * std::f32::consts::PI).sin() * high * 0.12)
+}
+
+/// What a die knocked away from `middle`, and all that is on it, has moved by after `u`.
+fn tumbled(seed: u32, turn: Quat, middle: Vec3, u: f32) -> Mat4 {
+    let r = |k: u32| either(seed, 40 + k);
+    // Out of the way of whoever looks at it, not into their face.
+    let way = Vec3::new(r(1) * 7.0, 4.0 + 4.0 * r(2).abs(), -3.0 - 5.0 * r(3).abs());
+    let spin = turn * Quat::from_rotation_x(-r(4).abs() * 7.0 * u) * Quat::from_rotation_z(r(5) * 5.0 * u) * turn.inverse();
+    Mat4::from_translation(middle + turn * way * u + Vec3::Y * 0.5 * FALL * u * u) * Mat4::from_quat(spin) * Mat4::from_translation(-middle)
+}
 
 fn mix3(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| lerp(a[i], b[i], k))
@@ -89,6 +108,10 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     }
     let u = now.t - p.off;
     if u > 1.6 || (u > 0.0 && p.go == Go::Cut) || now.leave >= 1.0 {
+        return;
+    }
+    if p.ghost > 0.0 {
+        ghost(p, now, letters, engine, list);
         return;
     }
     let move_ = now.motion;
@@ -153,7 +176,30 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
                 * Mat4::from_rotation_z(k * either(p.seed, 1) * 0.12)
                 * Mat4::from_scale(Vec3::splat(1.0 + 0.55 * k - give));
         }
+        Come::Roll => {
+            let (k, lift) = rolled(a, p.away.z.abs() * 2.0);
+            whole = Mat4::from_translation(p.away + Vec3::Y * lift) * Mat4::from_rotation_x((k - 1.0) * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(-p.away);
+        }
         _ => {}
+    }
+    // Off with what it is on.
+    let mut thrown = Mat4::IDENTITY;
+    if u > 0.0 && !still {
+        match p.go {
+            Go::Roll => {
+                if u > ROLL * 1.1 {
+                    return;
+                }
+                let (k, lift) = rolled(u, p.away.z.abs() * 2.0);
+                whole = Mat4::from_translation(p.away + Vec3::Y * lift) * Mat4::from_rotation_x(k * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(-p.away);
+            }
+            Go::Tumble => {
+                let turn = Quat::from_mat4(&p.place);
+                thrown = tumbled(p.seed, turn, p.place.transform_point3(p.away), u);
+                gone = f32::max(gone, sat((u - 0.5) / 0.4));
+            }
+            _ => {}
+        }
     }
     let held = a - p.hold.min(2.5);
     let mut melt = 0.0;
@@ -188,7 +234,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
                     light *= 0.6;
                 }
             }
-            Fx::Melt => melt = smooth((held.max(a - 0.5)) / 2.6) * 0.9,
+            Fx::Melt if p.make() == Make::Soft => melt = smooth((held.max(a - 0.5)) / 2.6) * 0.9,
             Fx::Burn => heat = smooth(a / 0.5),
             Fx::Freeze => frost = smooth((a - 0.12) / 0.4),
             _ => {}
@@ -243,7 +289,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     let trail = if still { 0 } else { p.trail.0 };
     let foot = -h * 0.5;
     for (j, l) in p.word.letters.iter().enumerate() {
-        let Some(mesh) = letters.mesh(engine, l.glyph, finish.make) else { continue };
+        let Some(mesh) = letters.mesh(engine, l.glyph, p.make()) else { continue };
         let k = j as u32;
         let r = |i: u32| either(p.seed, k * 11 + i);
         let at = (l.mid - mid) * p.size;
@@ -363,7 +409,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
             }
         }
         // On a beat that is heard its letters jump out of the line, some more than others.
-        if !still && now.beat > 0.01 && a > 0.25 && p.life.is_none() {
+        if !still && now.beat > 0.01 && a > 0.25 && p.life.is_none() && come != Come::Roll {
             let much = now.beat * move_ * (0.25 + 0.75 * rand(p.seed ^ now.count, k + 90));
             o.shift.z += h * 0.2 * much;
             o.shift.y += h * 0.05 * much;
@@ -397,7 +443,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
                     o.turn *= Quat::from_rotation_y(way.x * k * 1.3) * Quat::from_rotation_z(r(11) * k * 0.7);
                     o.gone = f32::max(o.gone, sat((u - 0.32) / 0.25));
                 }
-                Go::Stay | Go::Cut => {}
+                Go::Stay | Go::Cut | Go::Roll | Go::Tumble => {}
             }
         } else if u > 0.0 {
             o.gone = f32::max(o.gone, sat(u / 0.25));
@@ -405,22 +451,14 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
         if o.gone >= 1.0 {
             continue;
         }
-        // Its place in the word, bent with it.
-        let (c, bent) = if p.bend != 0.0 {
-            let radius = 1.0 / p.bend;
-            let angle = at.x / radius;
-            let c = Vec3::new(radius * angle.sin(), at.y, radius * angle.cos() - radius);
-            (c, Quat::from_rotation_y(angle))
-        } else {
-            (Vec3::new(at.x, at.y, 0.0), Quat::IDENTITY)
-        };
+        let (c, bent) = bent(p, at);
         let pivot = if on_foot { Vec3::new(0.0, foot - at.y, -deep * 0.5) } else { Vec3::new(0.0, 0.0, -deep * 0.5) };
         let origin = l.mid - l.at;
         let letter = Mat4::from_translation(-pivot)
             * Mat4::from_translation(Vec3::new(-origin.x * p.size, -origin.y * p.size, 0.0))
             * Mat4::from_scale(Vec3::new(p.size, p.size, deep));
         let moved = Mat4::from_rotation_translation(bent, c + o.shift) * Mat4::from_translation(pivot) * Mat4::from_scale_rotation_translation(o.scale, o.turn, Vec3::ZERO);
-        let m = Mat4::from_translation(slid) * p.place * whole * moved * letter;
+        let m = Mat4::from_translation(slid) * thrown * p.place * whole * moved * letter;
         let mut body = finish.body(m);
         body.fx = [o.gone, if finish.glow > 0.0 && p.strong { 0.35 * vivid(finish.face) } else { 0.0 }, 0.0, rand(p.seed, k + 60) * 9.0];
         if melt > 0.0 {
@@ -460,6 +498,39 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     }
     if come == Come::Slam && p.strong && u < 0.0 {
         shards(p, a - SLAM, w, h, kit, list);
+    }
+}
+
+/// The place of a letter in its word, bent with it, and which way it faces there.
+fn bent(p: &Piece, at: glam::Vec2) -> (Vec3, Quat) {
+    if p.bend == 0.0 {
+        return (Vec3::new(at.x, at.y, 0.0), Quat::IDENTITY);
+    }
+    let radius = 1.0 / p.bend;
+    let angle = at.x / radius;
+    (Vec3::new(radius * angle.sin(), at.y, radius * angle.cos() - radius), Quat::from_rotation_y(angle))
+}
+
+/// A word still to come: the glass it will stand in, until it does.
+fn ghost(p: &Piece, now: &Now, letters: &mut Letters, engine: &mut Engine, list: &mut List) {
+    let (a, u) = (now.t - p.on, now.t - p.off);
+    let there = p.ghost * smooth(a / 0.14) * (1.0 - smooth(u / 0.12)) * (1.0 - smooth(now.leave * 1.6));
+    if there < 0.004 {
+        return;
+    }
+    let mid = p.word.mid();
+    let mut body = Body::new(Mat4::IDENTITY);
+    body.color = [p.finish.face[0], p.finish.face[1], p.finish.face[2], there];
+    body.mat = [Air::Sheet as u32 as f32, 0.0, 0.0, 0.0];
+    for l in &p.word.letters {
+        let Some(mesh) = letters.mesh(engine, l.glyph, Make::Flat) else { continue };
+        let (c, bent) = bent(p, (l.mid - mid) * p.size);
+        let origin = l.mid - l.at;
+        let m = p.place
+            * Mat4::from_rotation_translation(bent, c)
+            * Mat4::from_translation(Vec3::new(-origin.x * p.size, -origin.y * p.size, 0.0))
+            * Mat4::from_scale(Vec3::new(p.size, p.size, 0.01));
+        list.push(mesh, How::CLEAR, Body { rows: Body::new(m).rows, ..body });
     }
 }
 
@@ -624,6 +695,10 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
             Come::Swing => place *= Mat4::from_rotation_y((1.0 - springy(a * 1.1)) * 1.6),
             Come::Fade => gone = 1.0 - smooth(a / 0.6),
             Come::Fly => place = Mat4::from_translation(p.from * (1.0 - out(sat(a / 0.7)))) * place,
+            Come::Roll => {
+                let (k, lift) = rolled(a, size.y);
+                place *= Mat4::from_translation(Vec3::Y * lift) * Mat4::from_rotation_x((k - 1.0) * std::f32::consts::FRAC_PI_2);
+            }
             _ => grow = past(a / 0.34).max(0.01),
         }
     }
@@ -639,6 +714,10 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
                 let way = Vec3::new(r(1) * 8.0, 5.0 + 4.0 * r(2).abs(), 5.0 + 4.0 * r(3));
                 place = Mat4::from_translation(turn * way * u + Vec3::Y * 0.5 * FALL * u * u) * place * Mat4::from_rotation_x(r(4) * 8.0 * u) * Mat4::from_rotation_z(r(5) * 6.0 * u);
                 gone = f32::max(gone, sat((u - 0.55) / 0.45));
+            }
+            Go::Tumble if !still => {
+                place = tumbled(p.seed, turn, at, u) * place;
+                gone = f32::max(gone, sat((u - 0.5) / 0.4));
             }
             Go::Fold if !still => {
                 place *= foot(Mat4::from_rotation_x(-1.6 * into(u / 0.26)));

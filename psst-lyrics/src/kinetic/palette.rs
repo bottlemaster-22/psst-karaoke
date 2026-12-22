@@ -138,7 +138,7 @@ fn chroma(lab: Lab) -> f32 {
     (lab[1] * lab[1] + lab[2] * lab[2]).sqrt()
 }
 
-fn hue(lab: Lab) -> f32 {
+pub fn hue(lab: Lab) -> f32 {
     lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0)
 }
 
@@ -202,6 +202,79 @@ fn clusters(pixels: &[Lab], k: usize) -> Vec<Cluster> {
         .collect()
 }
 
+/// How much a colour marks a picture out: how strong it is, whether there is enough of it to
+/// matter, and whether it is lost in the dark.
+fn weight(lab: Lab, share: f32, strong: f32) -> f32 {
+    strong.powf(1.4) * (share + 0.02).sqrt() * (lab[0] / 0.35).min(1.0)
+}
+
+/// The strong colours that mark a picture out, the first of them first. Each is its hue and chroma. They are looked for round the
+/// circle of hues, so that a teal and an orange as light as each other stay two colours.
+fn marks(pixels: &[Lab]) -> Vec<(f32, f32)> {
+    const BINS: usize = 36;
+    // What the pixels of each hue add up to: their number, and by how strong they are, so that a
+    // dull ground of the same hue does not water a colour down, their weight, colour and chroma.
+    #[derive(Clone, Copy, Default)]
+    struct Bin {
+        n: f32,
+        weight: f32,
+        lab: [f32; 3],
+        strong: f32,
+    }
+    let mut bins = [Bin::default(); BINS];
+    for p in pixels.iter().filter(|p| chroma(**p) >= 0.03) {
+        let bin = &mut bins[(hue(*p) / 360.0 * BINS as f32) as usize % BINS];
+        let c = chroma(*p);
+        let w = c * c;
+        bin.n += c;
+        bin.weight += w;
+        bin.strong += c * w;
+        for (sum, v) in bin.lab.iter_mut().zip(p) {
+            *sum += v * w;
+        }
+    }
+    let all = pixels.len().max(1) as f32;
+    let mut out = Vec::new();
+    while out.len() < 4 {
+        // Five bins together are one colour in light and shade.
+        let mut best: Option<(f32, usize, (f32, f32))> = None;
+        for k in 0..BINS {
+            if bins[k].weight == 0.0 {
+                continue;
+            }
+            let mut own = Bin::default();
+            for j in 0..5 {
+                let bin = &bins[(k + BINS + j - 2) % BINS];
+                own.n += bin.n;
+                own.weight += bin.weight;
+                own.strong += bin.strong;
+                for (sum, v) in own.lab.iter_mut().zip(&bin.lab) {
+                    *sum += v;
+                }
+            }
+            let (lab, strong) = (own.lab.map(|v| v / own.weight), own.strong / own.weight);
+            // As many pixels as would make this much colour, all as strong as that.
+            let share = own.n / strong / all;
+            if share < 0.01 {
+                continue;
+            }
+            let score = weight(lab, share, strong);
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, k, (hue(lab), strong)));
+            }
+        }
+        let Some((_, k, mark)) = best else { break };
+        for j in 0..5 {
+            bins[(k + BINS + j - 2) % BINS] = Default::default();
+        }
+        if mark.1 < 0.07 {
+            break;
+        }
+        out.push(mark);
+    }
+    out
+}
+
 /// What the cover's colours are, for choosing a stage.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoverColours {
@@ -217,6 +290,17 @@ pub struct CoverColours {
     pub light_share: f32,
 }
 
+impl CoverColours {
+    /// Of a record without a cover: its family picks.
+    pub const NONE: Self = Self {
+        accent: None,
+        second: None,
+        main: (0.0, 0.0),
+        luma: 0.3,
+        light_share: 0.0,
+    };
+}
+
 /// Reads the cover's colours.
 pub fn read(cover: &Cover) -> CoverColours {
     let image = cover
@@ -230,23 +314,13 @@ pub fn read(cover: &Cover) -> CoverColours {
         .collect();
     let light_share = pixels.iter().filter(|p| p[0] > 0.8).count() as f32 / pixels.len().max(1) as f32;
     let found = clusters(&pixels, 6);
-    // The cover's mark: much colour, in enough of it to matter, not lost in the dark.
-    let score = |c: &Cluster| {
-        let lit = (c.lab[0] / 0.35).min(1.0);
-        chroma(c.lab).powf(1.4) * (c.share + 0.02).sqrt() * lit
-    };
-    let vivid = found
-        .iter()
-        .filter(|c| chroma(c.lab) >= 0.035 && c.share >= 0.01)
-        .max_by(|a, b| score(a).total_cmp(&score(b)));
-    let accent = vivid.map(|c| (hue(c.lab), chroma(c.lab)));
-    let second = accent.and_then(|(h, _)| {
-        found
-            .iter()
-            .filter(|c| chroma(c.lab) >= 0.03 && c.share >= 0.01 && hue_gap(hue(c.lab), h) >= 40.0)
-            .max_by(|a, b| score(a).total_cmp(&score(b)))
-            .map(|c| (hue(c.lab), chroma(c.lab)))
-    });
+    let mut marks = marks(&pixels);
+    // A cover without any may still have a tint all over.
+    let mut tints: Vec<&Cluster> = found.iter().filter(|c| chroma(c.lab) >= 0.035 && c.share >= 0.01).collect();
+    tints.sort_by(|a, b| weight(b.lab, b.share, chroma(b.lab)).total_cmp(&weight(a.lab, a.share, chroma(a.lab))));
+    marks.extend(tints.into_iter().map(|c| (hue(c.lab), chroma(c.lab))));
+    let accent = marks.first().copied();
+    let second = accent.and_then(|(h, _)| marks.iter().copied().find(|m| hue_gap(m.0, h) >= 40.0));
     // The main colour: the largest cluster with any colour, else the largest.
     let main = found
         .iter()
@@ -342,7 +416,7 @@ fn reddish(h: f32) -> bool {
 }
 
 /// The hue of `tint` farthest from every one of `taken`, if one is at least `gap` degrees off.
-fn away(tint: &Tint, taken: &[f32], gap: f32) -> Option<f32> {
+pub fn away(tint: &Tint, taken: &[f32], gap: f32) -> Option<f32> {
     let room = |h: f32| taken.iter().map(|&t| hue_gap(h, t)).fold(360.0, f32::min);
     tint.hues.into_iter().filter(|&h| room(h) >= gap).max_by(|&a, &b| room(a).total_cmp(&room(b)))
 }
@@ -360,6 +434,11 @@ pub fn scheme(
     rng: &mut Rng,
 ) -> Scheme {
     let tint = genre.map(Genre::tint);
+    // Of a cover's two colours the one that is the family's own leads.
+    let (first, second) = match (colours.accent, colours.second, &tint) {
+        (Some(a), Some(b), Some(t)) if hue_gap(b.0, t.hues[0]) < 35.0 && hue_gap(a.0, t.hues[0]) > 60.0 && b.1 >= (a.1 * 0.4).max(0.05) => (Some(b), Some(a)),
+        (a, b, _) => (a, b),
+    };
     let pale = colours.light_share > 0.35 || colours.luma > 0.62;
     let given = match tint.map(|t| t.ground) {
         Some(Ground::Dark) => Some(Stage::Dark),
@@ -377,7 +456,7 @@ pub fn scheme(
     } else if given.is_none() && vivid >= 0.6 && !(stage == Stage::Light && colours.light_share > 0.5) {
         stage = Stage::Loud;
     }
-    let (mut acc_h, mut acc_c) = match (colours.accent, &tint) {
+    let (mut acc_h, mut acc_c) = match (first, &tint) {
         (Some(accent), _) => accent,
         // A cover without colour takes the family's, or its mood's where that is dark.
         (None, Some(t)) if !mood.dark() => (rng.weighted(&[(t.hues[0], 1.0), (t.hues[1], 0.6), (t.hues[2], 0.3)]), 0.18),
@@ -411,7 +490,7 @@ pub fn scheme(
         .as_ref()
         .and_then(|t| away(t, &[acc_h], 45.0))
         .map(|h| (h, 0.16))
-        .or(colours.second);
+        .or(second);
     build(stage, mood, (acc_h, acc_c), (main_h, main_c), second)
 }
 
@@ -563,6 +642,21 @@ mod tests {
                 assert!((back[k] - c[k]).abs() < 1e-3, "{c:?} came back as {back:?}");
             }
         }
+    }
+
+    #[test]
+    fn colours_as_light_as_each_other_stay_apart() {
+        let of = |c: [f32; 3], n: usize| std::iter::repeat_n(oklab(c), n);
+        let pixels: Vec<Lab> = of([0.03, 0.08, 0.1], 2600)
+            .chain(of([0.94, 0.92, 0.82], 380))
+            .chain(of([0.09, 0.72, 0.7], 320))
+            .chain(of([1.0, 0.47, 0.19], 300))
+            .collect();
+        let found = marks(&pixels);
+        assert!(found.len() >= 2, "{found:?}");
+        let near = |h: f32| found[..2].iter().any(|m| hue_gap(m.0, h) < 15.0 && m.1 > 0.1);
+        assert!(near(190.0) && near(48.0), "teal and orange, not the mud between them: {found:?}");
+        assert!(marks(&of([0.5; 3], 100).collect::<Vec<_>>()).is_empty(), "a grey picture has none");
     }
 
     #[test]
