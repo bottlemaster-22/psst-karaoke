@@ -183,7 +183,7 @@ fn tabs(app: &mut App, ui: &mut Ui, tab: LibraryTab) -> Option<LibraryTab> {
     for (part, word, count) in parts {
         let rect = egui::Rect::from_min_size(
             egui::pos2(x, row.top()),
-            vec2(wide(ui, word) * size, row.height()),
+            vec2(widgets::measure(ui, &word.to_uppercase(), theme::poster(size)).x, row.height()),
         );
         let id = Id::unique(("library-tab", word));
         let response = ui

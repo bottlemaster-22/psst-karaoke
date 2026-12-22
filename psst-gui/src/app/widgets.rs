@@ -48,10 +48,18 @@ impl Poster {
                 best = Some((size, widest, lines));
             }
         }
-        let (size, widest, lines) = best.unwrap_or_default();
-        let size = (size.max(*sizes.start()) * 0.5).floor() * 2.0;
+        let (size, _, lines) = best.unwrap_or_default();
+        let mut size = (size.max(*sizes.start()) * 0.5).floor() * 2.0;
+        // Letters stand on whole pixels, so a line is not exactly as wide as the small measure
+        // says: what counts is the size it is drawn in.
+        let real = |size: f32| lines.iter().map(|l| measure(ui, l, theme::poster(size)).x).fold(0.0, f32::max);
+        let mut width = real(size);
+        while width > room.x && size > *sizes.start() {
+            size = (size - 2.0).max(*sizes.start());
+            width = real(size);
+        }
         Self {
-            width: (widest * size).min(room.x),
+            width: width.min(room.x),
             height: size * (Self::CAPS + Self::LEADING * (lines.len().max(1) - 1) as f32),
             room: room.x + 2.0,
             lines,
@@ -1133,6 +1141,30 @@ mod tests {
         assert_eq!(lines("NEON IN THE REARVIEW", 2), ["NEON IN THE", "REARVIEW"]);
         assert_eq!(lines("SAD", 3), ["SAD"]);
         assert_eq!(lines("", 2), [""]);
+    }
+
+    /// Whatever the display's scaling, no line of a title is wider than what it was sized for.
+    #[test]
+    fn titles_fit_at_every_scaling() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut input = egui::RawInput::default();
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.native_pixels_per_point = Some(scale);
+            let _ = ctx.run_ui(input, |ui| {
+                assert_eq!(ui.ctx().pixels_per_point(), scale);
+                for title in ["Neon in the Rearview", "Gasoline Halo", "Built to Fly, Never Meant to Stay"] {
+                    for width in (300..900).step_by(20) {
+                        let name = Poster::fit(ui, title, vec2(width as f32, 320.0), 3, 40.0..=172.0);
+                        for line in name.lines.iter().filter(|_| name.size > 40.0) {
+                            let line = poster_line(ui.painter(), line, name.size, name.room, Color32::WHITE);
+                            assert!(!line.elided, "{title} in {width} points at {scale}");
+                        }
+                    }
+                }
+            });
+        }
     }
 
     #[test]
