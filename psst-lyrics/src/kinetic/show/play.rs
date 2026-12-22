@@ -9,6 +9,7 @@ use super::{
     letters::Letters,
     motion::{bounce, either, into, lerp, out, out_fast, past, rand, sat, smooth, springy},
     station::{Come, Go, Knock, Piece, Prop},
+    world::vivid,
 };
 use crate::{
     kinetic::{film::Fx, lexicon::Life},
@@ -97,6 +98,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     let (w, h) = (p.word.width() * p.size, p.word.height() * p.size);
     let mid = p.word.mid();
     let come = if still { Come::Fade } else { p.come };
+    let slid = if still { Vec3::ZERO } else { p.drift * a };
 
     // The whole word first.
     let mut whole = Mat4::IDENTITY;
@@ -144,6 +146,13 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
             }
         }
         Come::Flicker => light = if now.steady { smooth(a / 0.3) } else { sputter(a, p.seed) },
+        Come::Hit => {
+            let k = 1.0 - out_fast(a / 0.24);
+            let give = (-11.0 * a).exp() * (26.0 * a).sin() * 0.05;
+            whole = Mat4::from_translation(Vec3::Z * h * 0.5 * k)
+                * Mat4::from_rotation_z(k * either(p.seed, 1) * 0.12)
+                * Mat4::from_scale(Vec3::splat(1.0 + 0.55 * k - give));
+        }
         _ => {}
     }
     let held = a - p.hold.min(2.5);
@@ -188,7 +197,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
         if p.strong && frost == 0.0 && a > 0.2 {
             let bar = now.bar * move_.min(1.0);
             whole *= Mat4::from_translation(Vec3::Z * h * 0.16 * bar) * Mat4::from_scale(Vec3::splat(1.0 + 0.035 * now.beat * move_.min(1.0) + 0.03 * bar));
-            light *= 1.0 + 0.5 * bar;
+            light *= 1.0 + (0.08 + 0.42 * vivid(p.finish.face)) * bar;
         }
     }
     let mut act = Vec3::ZERO;
@@ -411,9 +420,9 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
             * Mat4::from_translation(Vec3::new(-origin.x * p.size, -origin.y * p.size, 0.0))
             * Mat4::from_scale(Vec3::new(p.size, p.size, deep));
         let moved = Mat4::from_rotation_translation(bent, c + o.shift) * Mat4::from_translation(pivot) * Mat4::from_scale_rotation_translation(o.scale, o.turn, Vec3::ZERO);
-        let m = p.place * whole * moved * letter;
+        let m = Mat4::from_translation(slid) * p.place * whole * moved * letter;
         let mut body = finish.body(m);
-        body.fx = [o.gone, if finish.glow > 0.0 && p.strong { 0.35 } else { 0.0 }, 0.0, rand(p.seed, k + 60) * 9.0];
+        body.fx = [o.gone, if finish.glow > 0.0 && p.strong { 0.35 * vivid(finish.face) } else { 0.0 }, 0.0, rand(p.seed, k + 60) * 9.0];
         if melt > 0.0 {
             body.fx[0] = 1.0 + melt;
         }
@@ -668,6 +677,7 @@ pub fn busy_until(p: &Piece) -> f32 {
         Come::Gather => 0.8,
         Come::Fade => 0.7,
         Come::Type => p.hold.min(1.0) + 0.2,
+        Come::Hit => 0.45,
         Come::Drop | Come::Turn | Come::Rise | Come::Flip => 0.55 + p.word.letters.len().min(9) as f32 * 0.045,
         _ => 0.5,
     };

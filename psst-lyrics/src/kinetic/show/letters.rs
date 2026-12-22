@@ -31,6 +31,8 @@ struct Glyph {
     rings: Vec<Vec<Vec2>>,
     /// Its box: left, bottom, right, top.
     ink: [f32; 4],
+    /// The middle of its thickest part and how far that reaches, once asked for.
+    heart: Option<(Vec2, f32)>,
     delicate: bool,
     /// Its meshes, by [`Make`], once needed.
     meshes: [Option<Option<MeshId>>; 3],
@@ -163,6 +165,7 @@ impl Letters {
             self.glyphs.push(Glyph {
                 rings,
                 ink,
+                heart: None,
                 delicate,
                 meshes: [None; 3],
             });
@@ -170,6 +173,62 @@ impl Letters {
         });
         self.by_key.insert((key, delicate), id);
         id
+    }
+
+    /// The middle of the largest circle that fits inside a letter, from its origin, and the
+    /// circle's radius.
+    pub fn heart(&mut self, glyph: u32) -> (Vec2, f32) {
+        let g = &mut self.glyphs[glyph as usize];
+        if let Some(found) = g.heart {
+            return found;
+        }
+        let edges: Vec<(Vec2, Vec2)> = g.rings.iter().flat_map(|r| (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()]))).collect();
+        // How deep inside a point is, or none for one outside.
+        let depth = |p: Vec2| -> f32 {
+            let mut winds = 0;
+            let mut near = f32::MAX;
+            for &(a, b) in &edges {
+                if (a.y <= p.y) != (b.y <= p.y) {
+                    let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+                    if x > p.x {
+                        winds += if b.y > a.y { 1 } else { -1 };
+                    }
+                }
+                let d = b - a;
+                let k = ((p - a).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                near = near.min((a + d * k).distance_squared(p));
+            }
+            if winds == 0 {
+                0.0
+            } else {
+                near.sqrt()
+            }
+        };
+        let (lo, hi) = (Vec2::new(g.ink[0], g.ink[1]), Vec2::new(g.ink[2], g.ink[3]));
+        let n = 26;
+        let mut best = ((lo + hi) * 0.5, 0.0);
+        for i in 0..n * n {
+            let at = lo + (hi - lo) * Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32;
+            let d = depth(at);
+            if d > best.1 {
+                best = (at, d);
+            }
+        }
+        // Closer in from there.
+        let mut step = (hi - lo).max_element() / n as f32;
+        for _ in 0..7 {
+            let from = best.0;
+            for way in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y, Vec2::ONE, -Vec2::ONE, Vec2::new(1.0, -1.0), Vec2::new(-1.0, 1.0)] {
+                let at = from + way * step;
+                let d = depth(at);
+                if d > best.1 {
+                    best = (at, d);
+                }
+            }
+            step *= 0.6;
+        }
+        g.heart = Some(best);
+        best
     }
 
     /// The mesh of a letter, cut the first time it is needed.
@@ -246,6 +305,23 @@ mod tests {
         assert!(letters.icon(&mut text, '🔥').is_some());
         assert!(letters.word(&mut text, Face::Anton, "...").is_some_and(|w| !w.letters.is_empty()));
         assert!(letters.word(&mut text, Face::Anton, "  ").is_none());
+    }
+
+    /// The thickest part of a letter is inside it, and as thick as its strokes are.
+    #[test]
+    fn a_letters_heart_is_in_its_stroke() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let mut letters = Letters::default();
+        for (face, least) in [(Face::Anton, 0.08), (Face::ArchivoBlack, 0.08), (Face::DmSerif, 0.05)] {
+            let w = letters.word(&mut text, face, "HOLE").unwrap();
+            for l in &w.letters {
+                let ink = letters.glyphs[l.glyph as usize].ink;
+                let (at, r) = letters.heart(l.glyph);
+                assert!(r > least && r < 0.3, "{face:?}: {r}");
+                assert!(at.x - r >= ink[0] - 1e-3 && at.x + r <= ink[2] + 1e-3, "{face:?}: {at} {r} in {ink:?}");
+                assert!(at.y - r >= ink[1] - 1e-3 && at.y + r <= ink[3] + 1e-3, "{face:?}: {at} {r} in {ink:?}");
+            }
+        }
     }
 
     #[test]

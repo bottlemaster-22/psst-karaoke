@@ -157,25 +157,28 @@ pub(super) fn judge(st: &Station, kit: &Kit, aspect: f32, until: f32) -> f32 {
         let (mut own, mut moments) = (0.0, 0);
         for d in [0.1, 0.28, 0.46] {
             let t = p.sung + d;
-            if moments > 0 && t > until - 0.05 {
+            if moments > 0 && (t > until - 0.05 || t >= st.until(p) - 0.02) {
                 break;
             }
             moments += 1;
             let camera = st.pose(t, aspect).camera();
+            let Some(m) = st.carry(t, aspect).of(p.level) else { continue };
+            let still = st.levels.is_empty();
             let mut seen = 0;
             for [x, y] in POINTS {
-                let at = point(p, x, y, 0.0);
+                let at = m.transform_point3(point(p, x, y, 0.0));
                 let (px, py, z) = camera.project(at, aspect);
                 if z <= 0.1 || px.abs() > 0.985 || py.abs() > 0.985 {
                     continue;
                 }
-                if !lumps.iter().any(|l| l.piece != i && t >= l.on && t < l.off && l.hides(camera.eye, at)) {
+                // The letters of a dive stand clear of each other.
+                if !still || !lumps.iter().any(|l| l.piece != i && t >= l.on && t < l.off && l.hides(camera.eye, at)) {
                     seen += 1;
                 }
             }
-            let to = (camera.eye - p.middle()).normalize_or_zero();
-            let square = if p.bend != 0.0 { 1.0 } else { p.place.transform_vector3(Vec3::Z).normalize_or_zero().dot(to) };
-            let (a, b) = (camera.project(point(p, 0.0, -1.0, 0.0), aspect), camera.project(point(p, 0.0, 1.0, 0.0), aspect));
+            let to = (camera.eye - m.transform_point3(p.middle())).normalize_or_zero();
+            let square = if p.bend != 0.0 { 1.0 } else { (m * p.place).transform_vector3(Vec3::Z).normalize_or_zero().dot(to) };
+            let [a, b] = [-1.0, 1.0].map(|y| camera.project(m.transform_point3(point(p, 0.0, y, 0.0)), aspect));
             let high = ((b.0 - a.0) * aspect).hypot(b.1 - a.1) * 0.5;
             let large = smooth((high - 0.022) / 0.026);
             own += seen as f32 / POINTS.len() as f32 * large * smooth((square - 0.12) / 0.3);
@@ -202,7 +205,7 @@ pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspec
             }
             let last = (p.sung + 0.5).min(st.end - 0.02).max(p.sung + 0.05);
             for t in [p.sung + 0.05, last] {
-                let spin = st.spin(t, aspect).unwrap_or(Mat4::IDENTITY);
+                let spin = st.carry(t, aspect).of(p.level).unwrap_or(Mat4::IDENTITY);
                 ways.push((st.pose(t, aspect).camera().eye, spin.transform_point3(p.middle()), p.radius(), j, i, spin));
             }
         }
@@ -428,7 +431,7 @@ impl Show {
         let aspect = self.aspect;
         let mut room = Room::new(engine);
         let mut owners: Vec<(By, usize)> = vec![(By::Set, usize::MAX)];
-        for (mesh, body) in &built.solids {
+        for (mesh, body) in built.solids.iter().filter(|_| !still.apart) {
             room.add(*mesh, body, 0);
         }
         let on = built.stations.iter().rposition(|s| s.start <= t + 1e-3).unwrap_or(0);
@@ -470,9 +473,11 @@ impl Show {
         let mut out = Vec::new();
         for (k, letters) in words {
             let st = &built.stations[on];
-            let spin = st.spin(t, aspect).unwrap_or(Mat4::IDENTITY);
-            let p = &Piece { place: spin * st.pieces[k].place, ..st.pieces[k].clone() };
-            if film.shots[shot].words.get(p.of).is_none_or(|w| w.at > t) {
+            let p = &st.pieces[k];
+            let Some(m) = st.carry(t, aspect).of(p.level) else { continue };
+            let p = &Piece { place: m * p.place, ..p.clone() };
+            // Not yet sung, or cut away already.
+            if t >= st.until(&st.pieces[k]) || film.shots[shot].words.get(p.of).is_none_or(|w| w.at > t) {
                 continue;
             }
             let (mut n, mut seen, mut off, mut hidden) = (0, 0, 0, 0);

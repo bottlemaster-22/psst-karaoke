@@ -82,6 +82,10 @@ pub struct Part {
     pub cut: bool,
     /// The word it is built on.
     pub key: usize,
+    /// It cuts away from the world to a flat ground of its own: which of the song's.
+    pub apart: Option<u8>,
+    /// Several cameras cover it, cut from one to the next.
+    pub covered: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -230,10 +234,25 @@ pub fn cast(film: &Film) -> Cast {
             });
         }
     }
-    let mut kept: HashMap<String, Vec<(Staging, u32, u32)>> = HashMap::new();
+    let mut kept: HashMap<String, Vec<Kept>> = HashMap::new();
     let mut recent: Vec<Staging> = Vec::new();
     let mut act = 0;
     let mut since_cut = 0;
+    // Lines since one stood on a ground of its own, and which ground that was; lines covered
+    // by several cameras in a row.
+    let mut since_apart = 1;
+    let mut last_ground = u8::MAX;
+    let mut covered_run = 0;
+    let soft = matches!(film.look, Look::Dream | Look::Editorial | Look::Film);
+    let often = match film.mood {
+        Mood::Hype => 0.72,
+        Mood::Grim => 0.58,
+        Mood::Neutral => 0.6,
+        Mood::Sensual => 0.45,
+        Mood::Bleak => 0.36,
+    } * if soft { 0.45 } else { 1.0 };
+    // How often each quiet line has been on.
+    let mut quiet: HashMap<String, u32> = HashMap::new();
     for (i, shot) in film.shots.iter().enumerate() {
         while act + 1 < cast.acts.len() && cast.acts[act + 1].shots.start <= i {
             act += 1;
@@ -254,25 +273,58 @@ pub fn cast(film: &Film) -> Cast {
             _ => None,
         };
         let seed = hash(&text) as u32 ^ seed as u32 ^ if text.is_empty() { i as u32 * 7919 } else { 0 };
+        // Never the first or the last of a world, so that it is seen to begin and to end in it;
+        // and never two running.
+        let shots = &cast.acts[act].shots;
+        let room_apart = i > shots.start && i + 1 < shots.end && since_apart >= 1;
+        let len = shot.end - shot.start;
+        let mut apart = None;
+        // A quiet line sung again and again is not the same picture again and again: another
+        // place in it each time, and every third time something else altogether.
+        let (fixed, seed) = match fixed {
+            Some(Staging::Quiet) if !text.is_empty() => {
+                let had = quiet.entry(text.clone()).or_default();
+                *had += 1;
+                let turn = *had - 1;
+                (if turn % 3 == 2 { None } else { fixed }, seed ^ turn.wrapping_mul(0x9E37_79B9))
+            }
+            _ => (fixed, seed),
+        };
         let (staging, seed) = match fixed {
-            Some(s) => (s, seed),
+            Some(s) => {
+                // The blow in the dark, or on a wall of colour.
+                if s == Staging::Heavy && room_apart && rng.chance(if soft { 0.2 } else if film.mood == Mood::Bleak { 0.35 } else { 0.55 }) {
+                    apart = Some(ground(&mut rng, last_ground));
+                }
+                (s, seed)
+            }
             None => {
                 // A line that comes back looks the way it did, unless that was only just on or
                 // there is no room for it here: a hook sung over and over has a few looks to
                 // go round.
                 let had = kept.entry(text).or_default();
                 let near = &recent[recent.len().saturating_sub(2)..];
-                let again = had.iter_mut().filter(|(s, _, _)| room(world, *s) > 0.0 && !near.contains(s)).min_by_key(|(_, _, uses)| *uses / 2);
+                let fits = |k: &Kept| if k.apart.is_some() { room_apart } else { room(world, k.staging) > 0.0 };
+                // Now and then it gets another look all the same.
+                let anew = had.len() < 4 && rng.chance(0.35);
+                let again = had.iter_mut().filter(|k| fits(k) && !near.contains(&k.staging)).min_by_key(|k| k.uses / 2);
                 match again {
-                    Some((s, seed, uses)) if *uses < 3 => {
-                        *uses += 1;
-                        (*s, *seed)
+                    Some(k) if k.uses < 3 && !anew => {
+                        k.uses += 1;
+                        apart = k.apart;
+                        (k.staging, k.seed)
                     }
                     _ => {
-                        let s = choose(film, shot, &lead, world, &recent, &mut rng);
+                        let away = room_apart && len > 0.7 && rng.chance((often * (0.45 + shot.energy) * if since_apart < 2 { 0.55 } else { 1.0 }).min(0.72));
+                        let s = if away {
+                            apart = Some(ground(&mut rng, last_ground));
+                            choose_apart(film, shot, &lead, &recent, &mut rng)
+                        } else {
+                            choose(film, shot, &lead, world, &recent, &mut rng)
+                        };
                         let seed = seed ^ (had.len() as u32).wrapping_mul(0x9E37);
                         if had.len() < 4 {
-                            had.push((s, seed, 1));
+                            had.push(Kept { staging: s, seed, apart, uses: 1 });
                         }
                         (s, seed)
                     }
@@ -283,18 +335,90 @@ pub fn cast(film: &Film) -> Cast {
         if recent.len() > 5 {
             recent.remove(0);
         }
+        if let Some(g) = apart {
+            last_ground = g;
+        }
         // Mostly the camera travels; a loud line now and then is cut to.
         let first = cast.acts[act].shots.start == i;
-        let cut = first || (since_cut >= 2 && rng.chance(0.14 + 0.3 * shot.energy)) || staging == Staging::Heavy && rng.chance(0.5);
+        let after = since_apart == 0;
+        let cut = first || apart.is_some() || after || (since_cut >= 2 && rng.chance(0.14 + 0.3 * shot.energy)) || staging == Staging::Heavy && rng.chance(0.5);
         since_cut = if cut { 0 } else { since_cut + 1 };
+        since_apart = if apart.is_some() { 0 } else { since_apart + 1 };
+        // Loud lines are cut like a video is, but not one after the other all along.
+        let want = ((shot.energy - 0.28) * 1.4).clamp(0.0, 0.8) * if soft { 0.25 } else { 1.0 } * [1.0, 0.7, 0.25][covered_run.min(2)];
+        let covered = len > 1.2 && rng.chance(want);
+        covered_run = if covered { covered_run + 1 } else { 0 };
         cast.parts.push(Part {
             staging,
             seed,
             cut,
             key: shot.page.key as usize,
+            apart,
+            covered,
         });
     }
     cast
+}
+
+/// How a line was played, for when it comes back.
+struct Kept {
+    staging: Staging,
+    seed: u32,
+    apart: Option<u8>,
+    uses: u32,
+}
+
+/// Which of the song's flat grounds: its own colour first, and not the one just used.
+fn ground(rng: &mut Rng, last: u8) -> u8 {
+    let own: Vec<(u8, f32)> = [(0u8, 1.0f32), (1, 0.75), (2, 0.8)].into_iter().filter(|g| g.0 != last).collect();
+    rng.weighted(&own)
+}
+
+/// The staging for a new line that stands on a ground of its own.
+fn choose_apart(film: &Film, shot: &Shot, lead: &[&Word], recent: &[Staging], rng: &mut Rng) -> Staging {
+    use Staging::*;
+    let n = lead.len();
+    let len = (shot.end - shot.start).max(0.3);
+    let letters: usize = lead.iter().map(|w| w.text.chars().count() + 1).sum();
+    let strong = lead.iter().filter(|w| !lexicon::is_stopword(&w.text)).count();
+    // Said over and over, or short enough to be.
+    let bare: Vec<String> = lead.iter().map(|w| lexicon::bare(&w.text)).collect();
+    let chant = (1..bare.len()).any(|i| bare[i] == bare[i - 1] || (i >= 3 && bare[i] == bare[i - 2] && bare[i - 1] == bare[i - 3]));
+    // How far apart its words are sung.
+    let step = len / n.max(1) as f32;
+    let soft = matches!(film.look, Look::Dream | Look::Editorial | Look::Film);
+    let mut fit: Vec<(Staging, f32)> = vec![(Poster, 1.0)];
+    let mut add = |s: Staging, w: f32| fit.push((s, w));
+    if (2..=14).contains(&n) && len > 1.0 {
+        add(Burst, if soft { 0.3 } else if (0.24..1.1).contains(&step) { 1.7 } else { 0.7 });
+    }
+    if n >= 1 && letters <= 26 && !soft {
+        add(Tiles, if chant { 3.5 } else if letters <= 15 { 1.5 } else { 0.7 });
+    }
+    if n >= 3 && len > 1.7 {
+        add(Dive, if soft { 0.9 } else { 1.5 });
+        add(Stairs, if n <= 10 { 0.7 } else { 0.0 });
+        add(Tower, if n <= 10 { 0.5 } else { 0.0 });
+        add(Align, 0.5);
+    }
+    if strong >= 1 && n <= 9 {
+        add(Echo, if strong <= 2 { 1.1 } else { 0.6 });
+    }
+    if (4..=12).contains(&n) && len > 1.8 && letters < 60 {
+        add(Ring, 0.45);
+        add(Cube, 0.5);
+    }
+    for (s, w) in &mut fit {
+        for (back, r) in recent.iter().rev().enumerate() {
+            if r == s {
+                *w *= [0.0, 0.15, 0.35, 0.6, 0.8][back.min(4)];
+            }
+        }
+    }
+    if fit.iter().all(|(_, w)| *w <= 0.0) {
+        return Poster;
+    }
+    rng.weighted(&fit)
 }
 
 /// What a place has no room for, and what it is made for.
@@ -305,6 +429,8 @@ pub fn room(world: World, staging: Staging) -> f32 {
         (World::Wall, Poster | Echo) => 1.5,
         (World::Wall, Track) => 1.4,
         (World::Wall, _) => 0.0,
+        // They need a ground of their own.
+        (_, Burst | Tiles | Dive) => 0.0,
         (World::Tunnel, Queue | Corridor) => 2.2,
         (World::Tunnel, Stairs | Tower | Track | Ring | Cube) => 0.0,
         (World::Nave, Queue) => 1.5,
@@ -387,6 +513,17 @@ mod tests {
             assert_ne!(w[0].world, w[1].world, "the same place twice running");
         }
         assert_eq!(cast.acts.last().unwrap().shots.end, film.shots.len());
+        // A line that cuts away has its world round it on both sides.
+        for act in &cast.acts {
+            for i in act.shots.clone() {
+                if cast.parts[i].apart.is_some() {
+                    assert!(i > act.shots.start && i + 1 < act.shots.end, "line {i} is at the edge of its act");
+                    assert!(cast.parts[i - 1].apart.is_none() && cast.parts[i].cut && cast.parts[i + 1].cut);
+                } else {
+                    assert!(!cast.parts[i].staging.apart(), "line {i} needs a ground of its own");
+                }
+            }
+        }
         // The same film is always played the same way.
         let again = super::cast(&film);
         assert!(cast.parts.iter().zip(&again.parts).all(|(a, b)| a.staging == b.staging && a.seed == b.seed));

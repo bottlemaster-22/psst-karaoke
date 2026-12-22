@@ -860,6 +860,22 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let start = film.shots.get(1).map_or(0.0, |s| s.start as f64);
     let end = film.duration as f64;
     player.set_film(Some(Arc::new(film)), &photos);
+    // Played for the first time, everything still to be made: what holds a frame up.
+    let mut held: Vec<(f64, f64)> = Vec::new();
+    let mut t = 0.0;
+    while t < end {
+        player.sync(t, false);
+        let started = Instant::now();
+        player.build_frame();
+        held.push((started.elapsed().as_secs_f64() * 1e3, t));
+        t += 1.0 / 30.0;
+    }
+    held.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let late = held.iter().filter(|h| h.0 > 4.0).count();
+    let cold = format!(
+        "first time through: {late} frames held up over 4 ms, the longest {}",
+        held.iter().take(5).map(|h| format!("{:.1} ms at {:.1} s", h.0, h.1)).collect::<Vec<_>>().join(", ")
+    );
     // Warm up the words of the whole song, as a long session would have.
     let warm = Instant::now();
     let mut t = 0.0;
@@ -932,6 +948,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
         "{frames} frames, at most {bodies} bodies beside the set (warm-up of the whole song {:.0} ms)\n  \
          building the frame (camera, words, light): {}\n  \
          whole frame with upload and submit: {}\n  \
+         {cold}\n  \
          {paced}",
         warm.as_secs_f64() * 1e3,
         summary(&mut built),

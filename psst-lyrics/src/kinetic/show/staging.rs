@@ -9,6 +9,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
+    apart::Paint,
     camera::Angle,
     cast::World,
     kit::Kit,
@@ -16,6 +17,7 @@ use super::{
     motion::{either, rand},
     sight::judge,
     station::{Come, Finish, Go, Knock, Look, Piece, Prop, Station, Travel},
+    world::Tones,
 };
 use crate::{
     kinetic::{
@@ -59,6 +61,12 @@ pub enum Staging {
     Spell,
     /// With a photograph.
     Portrait,
+    /// One word to a cut, as large as the picture.
+    Burst,
+    /// A wall of the line over and over, sliding.
+    Tiles,
+    /// Each phrase on a letter of the one before, the camera going in.
+    Dive,
     /// The song's name.
     Title,
     /// No words: the set itself.
@@ -68,7 +76,7 @@ pub enum Staging {
 }
 
 impl Staging {
-    pub const ALL: [Staging; 18] = [
+    pub const ALL: [Staging; 21] = [
         Staging::Poster,
         Staging::Align,
         Staging::Stairs,
@@ -84,6 +92,9 @@ impl Staging {
         Staging::Heavy,
         Staging::Spell,
         Staging::Portrait,
+        Staging::Burst,
+        Staging::Tiles,
+        Staging::Dive,
         Staging::Title,
         Staging::Break,
         Staging::Outro,
@@ -92,6 +103,11 @@ impl Staging {
     /// Whether it follows from what the line is rather than from taste.
     pub fn fixed(self) -> bool {
         matches!(self, Staging::Spell | Staging::Title | Staging::Break | Staging::Outro)
+    }
+
+    /// Whether it only works on a ground of its own.
+    pub fn apart(self) -> bool {
+        matches!(self, Staging::Burst | Staging::Tiles | Staging::Dive)
     }
 }
 
@@ -151,12 +167,19 @@ pub struct Stager<'a> {
     pub seed: u32,
     /// The word the line is built on.
     pub key: usize,
+    pub tones: Tones,
+    /// The ground of its own a line stands on, and the one it plays against.
+    pub apart: Option<(Paint, Paint)>,
+    /// Whether several cameras cover it.
+    pub covered: bool,
+    /// Whether nothing may flash.
+    pub steady: bool,
 }
 
-const DEG: f32 = std::f32::consts::PI / 180.0;
+pub(super) const DEG: f32 = std::f32::consts::PI / 180.0;
 
 /// An angle in degrees: turned left, tilted up, rolled, and how wide it sees.
-fn angle(yaw: f32, pitch: f32, roll: f32, spread: f32) -> Angle {
+pub(super) fn angle(yaw: f32, pitch: f32, roll: f32, spread: f32) -> Angle {
     Angle {
         yaw: yaw * DEG,
         pitch: pitch * DEG,
@@ -166,7 +189,7 @@ fn angle(yaw: f32, pitch: f32, roll: f32, spread: f32) -> Angle {
 }
 
 /// A word that goes small beside the words that matter.
-fn small_word(w: &Word) -> bool {
+pub(super) fn small_word(w: &Word) -> bool {
     !w.emphasis
         && w.spelled == 0
         && lexicon::is_stopword(&w.text)
@@ -174,12 +197,12 @@ fn small_word(w: &Word) -> bool {
 }
 
 impl Stager<'_> {
-    fn r(&self, k: u32) -> f32 {
+    pub(super) fn r(&self, k: u32) -> f32 {
         rand(self.seed, k)
     }
 
     /// -1 or 1.
-    fn side(&self, k: u32) -> f32 {
+    pub(super) fn side(&self, k: u32) -> f32 {
         if self.r(k) < 0.5 {
             -1.0
         } else {
@@ -187,7 +210,7 @@ impl Stager<'_> {
         }
     }
 
-    fn tall(&self) -> bool {
+    pub(super) fn tall(&self) -> bool {
         self.aspect < 0.9
     }
 
@@ -202,7 +225,7 @@ impl Stager<'_> {
         }
     }
 
-    fn blank(&self) -> Station {
+    pub(super) fn blank(&self) -> Station {
         Station {
             shot: 0,
             staging: Staging::Poster,
@@ -221,6 +244,8 @@ impl Stager<'_> {
             soft: 0.0,
             push: 0.06,
             table: false,
+            levels: Vec::new(),
+            apart: None,
             ground: 0.0,
             tones: Default::default(),
             dark: 0.0,
@@ -233,7 +258,7 @@ impl Stager<'_> {
     }
 
     /// The piece for word `i`, its middle at `place`.
-    fn piece(&self, i: usize, word: Arc<Cut>, size: f32, place: Mat4, small: bool) -> Piece {
+    pub(super) fn piece(&self, i: usize, word: Arc<Cut>, size: f32, place: Mat4, small: bool) -> Piece {
         let w = &self.shot.words[i];
         let strong = i == self.key && !small;
         let mut finish = if small {
@@ -267,6 +292,8 @@ impl Stager<'_> {
             bend: 0.0,
             trail: (0, Vec3::ZERO),
             away: Vec3::ZERO,
+            drift: Vec3::ZERO,
+            level: 0,
             seed: self.seed ^ (i as u32).wrapping_mul(0x9E37_79B9),
         }
     }
@@ -571,7 +598,7 @@ impl Stager<'_> {
 
     /// Splits the words into at most `most` phrases of about the same length, small words
     /// going with what follows them.
-    fn phrases(&self, order: &[usize], most: usize) -> Vec<Vec<usize>> {
+    pub(super) fn phrases(&self, order: &[usize], most: usize) -> Vec<Vec<usize>> {
         let words = &self.shot.words;
         let mut out: Vec<Vec<usize>> = Vec::new();
         for &i in order {
@@ -606,7 +633,7 @@ impl Stager<'_> {
 
     /// Phrases with at least `least` seconds from one to the next: what follows sooner goes
     /// with the one before, and the last has as long before the line ends.
-    fn spaced(&self, phrases: Vec<Vec<usize>>, least: f32) -> Vec<Vec<usize>> {
+    pub(super) fn spaced(&self, phrases: Vec<Vec<usize>>, least: f32) -> Vec<Vec<usize>> {
         let mut out: Vec<Vec<usize>> = Vec::new();
         for p in phrases {
             match out.last_mut() {
@@ -624,7 +651,7 @@ impl Stager<'_> {
     }
 
     /// When the first of `words` is sung.
-    fn when(&self, words: &[usize]) -> f32 {
+    pub(super) fn when(&self, words: &[usize]) -> f32 {
         words.iter().map(|&i| self.shot.words[i].at).fold(f32::MAX, f32::min)
     }
 
@@ -633,17 +660,15 @@ impl Stager<'_> {
         // No sooner than the look before has had time to arrive.
         let quick = 0.42;
         st.looks.push(Look {
-            at: at - 0.3,
-            dur: quick,
-            points,
             zoom,
             turn,
+            ..Look::new(at - 0.3, quick, points)
         });
     }
 
     /// Puts the words of a block on the plane through `m`, and returns their corners' range
     /// in the station's points, row by row.
-    fn lay(&mut self, st: &mut Station, block: &Block, m: Mat4, each: impl Fn(&Spot) -> Mat4) -> Vec<std::ops::Range<usize>> {
+    pub(super) fn lay(&mut self, st: &mut Station, block: &Block, m: Mat4, each: impl Fn(&Spot) -> Mat4) -> Vec<std::ops::Range<usize>> {
         let mut rows = vec![0..0; block.rows.max(1)];
         let k = m.x_axis.length();
         for spot in &block.spots {
@@ -710,17 +735,28 @@ impl Stager<'_> {
             Staging::Heavy => self.heavy(&order),
             Staging::Spell => self.spell(&order),
             Staging::Portrait => self.portrait(&order),
+            Staging::Burst => self.burst(&order),
+            Staging::Tiles => self.tiles(&order),
+            Staging::Dive => self.dive(&order),
         };
         if !matches!(staging, Staging::Title | Staging::Break | Staging::Outro) {
             // Every word sets off early enough to be there when it is sung.
             for p in &mut st.pieces {
                 if let Some(w) = self.shot.words.get(p.of) {
-                    p.on = w.at - p.come.lead(p.word.letters.len());
+                    // What a dive goes into is there before.
+                    let early = if p.level > 0 { p.on } else { f32::MAX };
+                    p.on = early.min(w.at - p.come.lead(p.word.letters.len()));
+                    if p.off < f32::MAX {
+                        p.off = p.off.max(p.on + 0.2);
+                    }
                 }
             }
             self.icon(&mut st);
             self.number(&mut st);
             self.asides(&mut st);
+            if self.covered && matches!(staging, Staging::Poster | Staging::Echo | Staging::Stairs | Staging::Tower | Staging::Heavy) {
+                self.cover(&mut st);
+            }
         }
         if st.points.is_empty() {
             st.points = vec![Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)];
@@ -729,15 +765,18 @@ impl Stager<'_> {
             let all = 0..st.points.len();
             self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
         }
+        if let Some((paint, _)) = self.apart {
+            self.set_apart(&mut st, staging, &paint);
+        }
         st
     }
 
     /// How wide a block should be for its height, in this window.
-    fn shape(&self) -> f32 {
+    pub(super) fn shape(&self) -> f32 {
         (self.aspect * 1.05).clamp(0.62, 2.3)
     }
 
-    fn poster(&mut self, order: &[usize]) -> Station {
+    pub(super) fn poster(&mut self, order: &[usize]) -> Station {
         let mut st = self.blank();
         let shape = self.shape();
         let block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
@@ -814,11 +853,8 @@ impl Stager<'_> {
             let left = 1.0 - super::motion::smooth(p);
             let shown = corners_of.iter().filter(|c| c.0 <= at + 0.4).count().clamp(1, n);
             st.looks.push(Look {
-                at: at - 0.25,
-                dur: (step * 2.0).max(0.5),
-                points: if k == steps { 0..4 } else { 4..4 + shown * 4 },
-                zoom: 1.0,
                 turn: [left * swing * DEG * side, left * 10.0 * DEG],
+                ..Look::new(at - 0.25, (step * 2.0).max(0.5), if k == steps { 0..4 } else { 4..4 + shown * 4 })
             });
         }
         st.push = 0.0;
@@ -1408,13 +1444,7 @@ impl Stager<'_> {
         st.points.extend(key_points);
         let all = 0..st.points.len();
         // Back in one jump as it lands.
-        st.looks.push(Look {
-            at: hit - 0.16,
-            dur: 0.2,
-            points: all,
-            zoom: 1.0,
-            turn: [0.0; 2],
-        });
+        st.looks.push(Look::new(hit - 0.16, 0.2, all));
         st.knocks.push(Knock {
             at: hit + 0.06,
             place: Vec3::ZERO,
@@ -1560,20 +1590,26 @@ impl Stager<'_> {
             bend: 0.0,
             trail: (0, Vec3::ZERO),
             away: Vec3::ZERO,
+            drift: Vec3::ZERO,
+            level: 0,
             seed: 59,
         });
     }
 
-    /// A $uicideboy$ line that says grey gets its 59 too, stuck on the word's corner.
-    fn number(&mut self, st: &mut Station) {
+    /// The word of a $uicideboy$ line that says grey, for the 59 that belongs to it.
+    pub(super) fn grey(&self) -> Option<usize> {
         if !self.film.artist.to_lowercase().contains("uicideboy") || self.shot.words.iter().any(|w| w.spelled > 0) {
-            return;
+            return None;
         }
-        let grey = |t: &str| {
-            let core: String = t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        self.shot.words.iter().position(|w| {
+            let core: String = w.text.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
             core == "grey" || core == "gray"
-        };
-        let Some(i) = self.shot.words.iter().position(|w| grey(&w.text)) else { return };
+        })
+    }
+
+    /// It is stuck on the word's corner.
+    fn number(&mut self, st: &mut Station) {
+        let Some(i) = self.grey() else { return };
         let Some(host) = st.pieces.iter().find(|p| p.of == i).cloned() else { return };
         let (w, h) = (host.word.width() * host.size, host.word.height() * host.size);
         let high = (h * 0.42).clamp(0.5, 1.5);
@@ -1690,6 +1726,8 @@ impl Stager<'_> {
             bend: 0.0,
             trail: (0, Vec3::ZERO),
             away: Vec3::ZERO,
+            drift: Vec3::ZERO,
+            level: host.level,
             seed: self.seed ^ 0x1C0,
         };
         st.pieces.push(piece);
@@ -1766,6 +1804,8 @@ impl Stager<'_> {
                     bend: 0.0,
                     trail: (0, Vec3::ZERO),
                     away: Vec3::ZERO,
+                    drift: Vec3::ZERO,
+                    level: if st.levels.is_empty() { 0 } else { st.looks.iter().rposition(|l| l.at <= at + 0.3).unwrap_or(0) as u8 },
                     seed: self.seed ^ (900 + k as u32),
                 });
                 x += half * 2.0 + sizes.space * em;
@@ -1805,6 +1845,10 @@ impl Stager<'_> {
             style: self.style,
             aspect: self.aspect,
             seed: self.seed,
+            tones: self.tones,
+            apart: None,
+            covered: false,
+            steady: self.steady,
             key: if key { words.iter().enumerate().max_by_key(|(_, w)| w.chars().count()).map_or(0, |(i, _)| i) } else { usize::MAX },
         };
         let order: Vec<usize> = (0..words.len()).collect();
@@ -1873,18 +1917,22 @@ impl Stager<'_> {
 pub fn audition(stager: &mut Stager, staging: Staging, world: World, until: f32) -> (Station, Staging) {
     use Staging::*;
     let seed = stager.seed;
+    let covered = stager.covered;
+    let apart = stager.apart.is_some();
     let own = [staging; 6];
-    let others = [Poster, Align, Tower, Poster, Echo, Align, Poster];
+    let others: &[Staging] = if apart { &[Poster, Echo, Poster, Stairs, Poster] } else { &[Poster, Align, Tower, Poster, Echo, Align, Poster] };
     let mut best: Option<(f32, Station, Staging)> = None;
     let fixed = matches!(staging, Title | Break | Outro | Spell);
-    for (k, s) in own.into_iter().chain(others).enumerate() {
+    for (k, s) in own.into_iter().chain(others.iter().copied()).enumerate() {
         let other = k >= own.len();
         // These are wanted for what is sung, so they are only given up when they come out badly.
         let wanted = matches!(staging, Heavy | Portrait | Quiet) && best.as_ref().is_some_and(|b| b.0 > 0.8);
-        if other && (wanted || s == staging || super::cast::room(world, s) <= 0.0) {
+        if other && (wanted || s == staging || !apart && super::cast::room(world, s) <= 0.0) {
             continue;
         }
         stager.seed = seed ^ (k as u32).wrapping_mul(0x9E37_79B1);
+        // Several cameras while there is hope of it.
+        stager.covered = covered && k < 4;
         let st = stager.build(s);
         if fixed {
             return (st, s);
@@ -1900,6 +1948,7 @@ pub fn audition(stager: &mut Stager, staging: Staging, world: World, until: f32)
         }
     }
     stager.seed = seed;
+    stager.covered = covered;
     let (_, st, s) = best.expect("at least one try");
     (st, s)
 }

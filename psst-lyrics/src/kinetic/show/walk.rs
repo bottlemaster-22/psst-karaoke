@@ -291,7 +291,14 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
                 Move::Through | Move::Here | Move::TurnLeft | Move::TurnRight => 0.0,
                 _ => rng.range(0.02, 0.22),
             };
-            Travel::Fly { from, dur: there - from, hump }
+            // Once in a while it goes over on its way.
+            let over = match (world, way) {
+                (World::Tunnel, Move::Through) => 0.34,
+                (World::City | World::Nave | World::Studio | World::Water | World::Sky | World::Blocks, Move::Through) => 0.13,
+                _ => 0.0,
+            } * energy;
+            let rolls = if there - from > 0.42 && rng.chance(over) { if rng.chance(0.5) { 1.0 } else { -1.0 } } else { 0.0 };
+            Travel::Fly { from, dur: there - from, hump, rolls }
         };
         if i > 0 {
             let (before, rest) = stations.split_at_mut(i);
@@ -327,11 +334,11 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
             let r = s.length() * 0.42;
             out.push((at, r, at, r));
         }
-        if let (Travel::Fly { from, dur, hump }, true) = (st.travel, i > 0) {
+        if let (Travel::Fly { from, dur, hump, .. }, true) = (st.travel, i > 0) {
             let mut was: Option<Vec3> = None;
             for k in 0..=6 {
                 let t = from + k as f32 / 6.0 * dur;
-                let pose = between(&stations[i - 1].pose(t, aspect), &st.pose(t, aspect), flown(t, from, dur), hump);
+                let pose = between(&stations[i - 1].pose(t, aspect), &st.pose(t, aspect), flown(t, from, dur), hump, 0.0);
                 let eye = pose.camera().eye;
                 if let Some(was) = was {
                     out.push((was, 1.1, eye, 1.1));
@@ -363,8 +370,10 @@ fn clear_out(old: &mut Station, off: f32, go: Go) {
 /// picture.
 fn in_the_way(old: &Station, next: &Station, aspect: f32) -> bool {
     let len = next.end - next.start;
-    [0.2, 0.55, 0.95].into_iter().any(|k| {
-        let camera = next.pose(next.start + len * k, aspect).camera();
+    let mut times: Vec<f32> = [0.2, 0.55, 0.95].iter().map(|k| next.start + len * k).collect();
+    times.extend(next.looks.iter().filter(|l| l.cut).map(|l| l.at + 0.02));
+    times.into_iter().any(|t| {
+        let camera = next.pose(t, aspect).camera();
         let own: Vec<[f32; 4]> = next.pieces.iter().filter_map(|p| p.seen(&camera, aspect)).collect();
         let over = |b: Option<[f32; 4]>, middle: Vec3| match b {
             Some(b) => own.iter().any(|o| b[0] < o[2] + 0.06 && b[2] > o[0] - 0.06 && b[1] < o[3] + 0.08 && b[3] > o[1] - 0.08),

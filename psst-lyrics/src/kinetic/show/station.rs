@@ -12,9 +12,9 @@ use glam::{Mat4, Quat, Vec3};
 use super::{
     camera::{frame, Angle, Pose},
     letters::{Make, Word},
-    motion::smoother,
+    motion::{sat, smooth, smoother},
     staging::Staging,
-    world::Tones,
+    world::{Rig, Tones},
 };
 use crate::{
     kinetic::{film::Fx, lexicon::Life},
@@ -79,6 +79,8 @@ pub enum Come {
     Turn,
     /// Pops up from nothing.
     Pop,
+    /// There at once, too large, and down to its size: for the first frame after a cut.
+    Hit,
     /// Comes up softly.
     Fade,
 }
@@ -100,6 +102,7 @@ impl Come {
             Come::Fade => 0.28,
             Come::Fly => 0.17,
             Come::Swing | Come::Grow => 0.11,
+            Come::Hit => 0.05,
             Come::Type => 0.06,
             Come::Flicker => 0.04,
         }
@@ -156,6 +159,10 @@ pub struct Piece {
     pub trail: (u8, Vec3),
     /// Where it stands in its phrase, for the way it parts.
     pub away: Vec3,
+    /// How it slides along all the while, in units a second.
+    pub drift: Vec3,
+    /// Which level of a dive it belongs to.
+    pub level: u8,
     pub seed: u32,
 }
 
@@ -171,7 +178,7 @@ impl Piece {
     }
 
     pub fn radius(&self) -> f32 {
-        (self.word.width().hypot(self.word.height()) * self.size + self.deep) * 0.5
+        (self.word.width().hypot(self.word.height()) * self.size + self.deep) * 0.5 * self.place.x_axis.truncate().length()
     }
 }
 
@@ -199,14 +206,73 @@ pub struct Look {
     pub zoom: f32,
     /// Turned left of the line's own angle by this much, and tilted up.
     pub turn: [f32; 2],
+    /// Rolled further by this much, and the lens this much wider.
+    pub roll: f32,
+    pub lens: f32,
+    /// The camera is there at once.
+    pub cut: bool,
+}
+
+impl Look {
+    /// Moves there to frame `points`.
+    pub fn new(at: f32, dur: f32, points: Range<usize>) -> Self {
+        Self {
+            at,
+            dur,
+            points,
+            zoom: 1.0,
+            turn: [0.0; 2],
+            roll: 0.0,
+            lens: 1.0,
+            cut: false,
+        }
+    }
+}
+
+/// One level of a dive: its frame in the frame of the level before it.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    pub place: Mat4,
+    pub scale: f32,
+    pub turn: f32,
+}
+
+/// What a line that moves before the camera does to its pieces.
+#[derive(Clone, Copy, Debug)]
+pub enum Carry {
+    /// It stands still.
+    Still,
+    /// All of it is turned.
+    Turned(Mat4),
+    /// The level the camera is on, with the ones before and after it.
+    Dive { level: usize, by: [Mat4; 3] },
+}
+
+impl Carry {
+    /// Where a piece of `level` is taken, or `None` when it is not there at all.
+    pub fn of(&self, level: u8) -> Option<Mat4> {
+        match self {
+            Carry::Still => Some(Mat4::IDENTITY),
+            Carry::Turned(m) => Some(*m),
+            Carry::Dive { level: on, by } => {
+                let k = level as i32 - *on as i32 + 1;
+                (0..3).contains(&k).then(|| by[k as usize])
+            }
+        }
+    }
+
+    pub fn still(&self) -> bool {
+        matches!(self, Carry::Still)
+    }
 }
 
 /// How the camera gets to a line from the one before.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Travel {
     Cut,
-    /// Flies there, setting off at `from` and taking `dur`, pulling back by `hump` on the way.
-    Fly { from: f32, dur: f32, hump: f32 },
+    /// Flies there, setting off at `from` and taking `dur`, pulling back by `hump` on the way
+    /// and rolling over `rolls` times.
+    Fly { from: f32, dur: f32, hump: f32, rolls: f32 },
 }
 
 impl Travel {
@@ -262,6 +328,10 @@ pub struct Station {
     pub push: f32,
     /// It turns before the camera, as on a table, where the camera would go round it.
     pub table: bool,
+    /// The levels of a dive, one look to each; none for a line that is not one.
+    pub levels: Vec<Level>,
+    /// The light of a line that has cut away from its world to a ground of its own.
+    pub apart: Option<Rig>,
     /// The ground the camera stays above.
     pub ground: f32,
     /// Its colours, and how far the lights go down for it.
@@ -304,6 +374,9 @@ impl Prop {
 impl Station {
     /// The camera at song time `t`, on this line alone.
     pub fn pose(&self, t: f32, aspect: f32) -> Pose {
+        if !self.levels.is_empty() {
+            return self.dive(t, aspect).0;
+        }
         let (mut pose, round) = self.posed(t, aspect);
         if self.table {
             // It stays in front, and the line comes round to it.
@@ -313,13 +386,89 @@ impl Station {
         pose
     }
 
-    /// How a line on a table has turned at `t`.
-    pub fn spin(&self, t: f32, aspect: f32) -> Option<Mat4> {
+    /// Where the line itself has gone at `t`, for one that moves before the camera.
+    pub fn carry(&self, t: f32, aspect: f32) -> Carry {
+        if !self.levels.is_empty() {
+            return self.dive(t, aspect).1;
+        }
         if !self.table {
-            return None;
+            return Carry::Still;
         }
         let (_, round) = self.posed(t, aspect);
-        Some(Mat4::from_translation(self.base) * Mat4::from_rotation_y(-round) * Mat4::from_translation(-self.base))
+        Carry::Turned(Mat4::from_translation(self.base) * Mat4::from_rotation_y(-round) * Mat4::from_translation(-self.base))
+    }
+
+    /// How much larger a dive has made things at `t` than they were at `t0`.
+    pub fn grown(&self, t0: f32, t: f32, aspect: f32) -> f32 {
+        if self.levels.is_empty() {
+            return 1.0;
+        }
+        (self.dive(t, aspect).2 - self.dive(t0, aspect).2).exp()
+    }
+
+    /// Until when a piece is there to be read: cut away, or gone past on the way into the next
+    /// phrase of a dive.
+    pub fn until(&self, p: &Piece) -> f32 {
+        match self.levels.is_empty() {
+            true => p.off,
+            false => p.off.min(self.looks.get(p.level as usize + 1).map_or(f32::MAX, |l| l.at + 0.06)),
+        }
+    }
+
+    /// Whether the camera has cut within the line between `t0` and `t`.
+    pub fn cuts(&self, t0: f32, t: f32) -> bool {
+        self.looks.iter().skip(1).any(|l| l.cut && l.at > t0 && l.at <= t)
+    }
+
+    /// Down through the letters of a line, each phrase on the face of a letter of the one
+    /// before: the camera stands still and the levels grow past it, so that it can go on
+    /// for ever without running out of numbers. The camera, where each level is, and the
+    /// logarithm of how much has been gone through.
+    fn dive(&self, t: f32, aspect: f32) -> (Pose, Carry, f32) {
+        let n = self.levels.len();
+        let (mut on, mut e) = (0, 0.0);
+        for k in 1..n {
+            let l = &self.looks[k];
+            if t <= l.at {
+                break;
+            }
+            let p = sat((t - l.at) / l.dur.max(0.01));
+            if p < 1.0 {
+                // Off at once and into it: half the way is gone before it is noticed.
+                e = smooth(p.powf(0.8));
+                break;
+            }
+            on = k;
+        }
+        let k = sat((t - self.start) / (self.end - self.start).max(0.3));
+        let angle = self.angle[0].mix(self.angle[1], k);
+        // Creeps closer while a level is on.
+        let own = |k: usize| {
+            let l = &self.looks[k];
+            let mut pose = frame(&self.points[l.points.clone()], angle, aspect, self.safe);
+            let since = (t - l.at - if k == 0 { 0.0 } else { l.dur }).max(0.0);
+            pose.dist = (pose.dist / l.zoom * (1.0 - 0.07 * (since / 1.2).min(2.0))).max(0.5);
+            pose
+        };
+        let here = own(on);
+        let (focus, dist, turn, stand) = if e > 0.0 {
+            let next = own(on + 1);
+            let l = &self.levels[on + 1];
+            let (to, d1, d0) = (l.place.transform_point3(next.focus), next.dist * l.scale, here.dist);
+            let d = (d0.ln() * (1.0 - e) + d1.ln() * e).exp();
+            // What it goes into stays where it is in the picture, only nearer the middle.
+            let w = (d - d1) / (d0 - d1).max(1e-6);
+            (to + (here.focus - to) * w, d, l.turn * e, here.dist * (1.0 - e) + next.dist * e)
+        } else {
+            (here.focus, here.dist, 0.0, here.dist)
+        };
+        let grow = stand / dist;
+        let m = Mat4::from_translation(self.base) * Mat4::from_rotation_z(-turn) * Mat4::from_scale(Vec3::splat(grow)) * Mat4::from_translation(-focus);
+        let before = if on > 0 { m * self.levels[on].place.inverse() } else { m };
+        let after = self.levels.get(on + 1).map_or(m, |l| m * l.place);
+        let pose = Pose { focus: self.base, dist: stand, angle };
+        let gone: f32 = self.levels[1..=on].iter().map(|l| -l.scale.ln()).sum();
+        (pose, Carry::Dive { level: on, by: [before, m, after] }, gone + grow.ln())
     }
 
     /// The camera as it goes round the line, and how far round it has gone.
@@ -334,12 +483,15 @@ impl Station {
         for look in &self.looks {
             let k = match pose {
                 None => 1.0,
-                Some(_) if t <= look.at => break,
+                Some(_) if t < look.at || (t == look.at && !look.cut) => break,
+                Some(_) if look.cut => 1.0,
                 Some(_) => smoother((t - look.at) / look.dur.max(0.01)),
             };
             let mut angle = angle;
             angle.yaw += look.turn[0];
             angle.pitch += look.turn[1];
+            angle.roll += look.roll;
+            angle.spread = (angle.spread * look.lens).clamp(0.16, 0.95);
             let points = &self.points[look.points.clone()];
             let mut next = frame(points, angle, aspect, self.safe);
             // Never from under the ground.
@@ -366,6 +518,11 @@ impl Station {
     /// Moves everything from the line's own frame to where it stands in the world.
     pub fn stand(&mut self, base: Vec3, yaw: f32) {
         let m = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), base);
+        if !self.levels.is_empty() {
+            // Its levels have frames of their own.
+            self.base = m.transform_point3(self.base);
+            return;
+        }
         for p in &mut self.pieces {
             p.place = m * p.place;
         }
@@ -404,11 +561,10 @@ impl Station {
     pub fn read(&self) -> f32 {
         self.words().map(|p| p.sung + p.hold.clamp(0.2, 0.42)).fold(self.start, f32::max)
     }
-
 }
 
 /// The camera between two lines: on `from` until the way to `to` begins, then over to it.
-pub fn between(from: &Pose, to: &Pose, k: f32, hump: f32) -> Pose {
+pub fn between(from: &Pose, to: &Pose, k: f32, hump: f32, rolls: f32) -> Pose {
     let e = smoother(k);
     let mut pose = from.mix(to, e);
     let arc = (e * (1.0 - e) * 4.0).max(0.0);
@@ -417,7 +573,7 @@ pub fn between(from: &Pose, to: &Pose, k: f32, hump: f32) -> Pose {
     // It leans into the turn and sees wider while it is quick.
     pose.angle.spread *= 1.0 + 0.22 * arc;
     let turn = to.angle.yaw - from.angle.yaw;
-    pose.angle.roll += arc * (turn * 0.16).clamp(-0.12, 0.12);
+    pose.angle.roll += arc * (turn * 0.16).clamp(-0.12, 0.12) + rolls * TAU * e;
     pose
 }
 

@@ -95,7 +95,7 @@ impl Rig {
 
     /// Lit so that ground of any colour in the light looks exactly that colour, and runs
     /// into a sky the same.
-    fn flat(ground: [f32; 3], shade: f32) -> Self {
+    pub fn flat(ground: [f32; 3], shade: f32) -> Self {
         let mut rig = Self::new();
         let g = &mut rig.globals;
         let up = g.light[1];
@@ -380,6 +380,13 @@ fn rz(a: f32) -> Quat {
     Quat::from_rotation_z(a * DEG)
 }
 
+/// How far a colour is from white, 0 to 1.
+pub fn vivid(c: [f32; 3]) -> f32 {
+    let (lo, hi) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    let k = ((1.0 - lo / hi.max(1e-4)) * 1.5 - 0.45).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
+
 /// What the letters of a place are made of and how they come on, for one line.
 pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> Style {
     let typo = film.typo;
@@ -399,8 +406,9 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         side: mul(face, 0.32),
         stuff: Stuff::Glow,
         gloss: 0.0,
-        keep: 0.06,
-        glow,
+        keep: 0.012,
+        // A pale colour burnt brighter is only white: it shines no more than it is.
+        glow: 0.96 + (glow - 0.96) * vivid(face),
         make: Make::Solid,
     };
     let metal = |face: [f32; 3]| Finish {
