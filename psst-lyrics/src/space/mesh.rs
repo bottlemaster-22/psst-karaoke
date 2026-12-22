@@ -378,10 +378,14 @@ pub fn cube() -> Mesh {
     mesh
 }
 
-/// A cube with every edge rounded off by `r`, for blocks and cabinets.
-pub fn rounded_cube(r: f32) -> Mesh {
-    // Each face is a grid whose outer rows wrap round the edges.
-    let steps = [-0.5, -0.5 + r * 0.29, -0.5 + r, 0.5 - r, 0.5 - r * 0.29, 0.5];
+/// A cube with every edge rounded off by `r`, in `fine` steps from a face to the middle of
+/// an edge, for blocks and cabinets.
+pub fn rounded_cube(r: f32, fine: usize) -> Mesh {
+    // Each face is a grid whose outer rows wrap round the edges, turning by the same angle
+    // at every step.
+    let turn = |i: usize| r * (1.0 - (std::f32::consts::FRAC_PI_4 * (1.0 - i as f32 / fine as f32)).tan());
+    let near: Vec<f32> = (0..=fine).map(|i| -0.5 + turn(i)).collect();
+    let steps: Vec<f32> = near.iter().copied().chain(near.iter().rev().map(|v| -v)).collect();
     let mut mesh = Mesh::default();
     for (n, u, v) in [
         (Vec3::Z, Vec3::X, Vec3::Y),
@@ -393,8 +397,8 @@ pub fn rounded_cube(r: f32) -> Mesh {
     ] {
         let at = mesh.vertices.len() as u32;
         let part = if n == Vec3::Z { FACE } else { SIDE };
-        for y in steps {
-            for x in steps {
+        for &y in &steps {
+            for &x in &steps {
                 let flat = n * 0.5 + u * x + v * y;
                 let core = flat.clamp(Vec3::splat(-0.5 + r), Vec3::splat(0.5 - r));
                 let normal = (flat - core).normalize_or(n);
@@ -565,7 +569,7 @@ mod tests {
     fn solids_are_closed_and_look_outward() {
         for (name, mesh, want, slack) in [
             ("cube", cube(), 1.0, 1e-3),
-            ("rounded cube", rounded_cube(0.1), 1.0, 0.05),
+            ("rounded cube", rounded_cube(0.1, 2), 1.0, 0.05),
             ("cylinder", cylinder(48), std::f32::consts::PI * 0.25, 0.01),
             ("sphere", sphere(32, 20), std::f32::consts::PI / 6.0, 0.02),
             ("torus", torus(48, 16, 0.1), std::f32::consts::PI.powi(2) * 0.01, 0.01),

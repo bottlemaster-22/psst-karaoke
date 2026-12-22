@@ -52,15 +52,21 @@ fn grainy(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(floor(p), vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// The golden angle: a direction turned by it again and again never comes back.
+const GOLDEN: vec2<f32> = vec2<f32>(-0.7373688, 0.6754903);
+fn onward(d: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(d.x * GOLDEN.x - d.y * GOLDEN.y, d.x * GOLDEN.y + d.y * GOLDEN.x);
+}
+
 // The mirror picture, spread out for floors that are not quite smooth.
 @fragment
 fn fs_soft(in: Full) -> @location(0) vec4<f32> {
     let px = 1.0 / vec2<f32>(textureDimensions(src));
     var c = vec4<f32>(0.0);
+    var d = vec2<f32>(9.0, 0.0);
     for (var i = 0; i < 13; i = i + 1) {
-        let r = sqrt((f32(i) + 0.5) / 13.0) * 9.0;
-        let a = f32(i) * 2.39996;
-        c = c + textureSampleLevel(src, smp, in.uv + vec2<f32>(cos(a), sin(a) * 1.6) * r * px, 0.0);
+        c = c + textureSampleLevel(src, smp, in.uv + d * vec2<f32>(1.0, 1.6) * sqrt((f32(i) + 0.5) / 13.0) * px, 0.0);
+        d = onward(d);
     }
     return c / 13.0;
 }
@@ -121,13 +127,14 @@ fn fs_lens(in: Full) -> @location(0) vec4<f32> {
     let mid = textureSampleLevel(src, smp, in.uv, 0.0);
     let own = blur_of(mid.a);
     let turn = grainy(in.clip.xy) * 6.2831853;
+    var d = vec2<f32>(cos(turn), sin(turn)) * o.lens.z;
     var c = mid.rgb;
     var n = 1.0;
     var spread = own;
     for (var i = 0; i < 26; i = i + 1) {
         let k = sqrt((f32(i) + 0.5) / 26.0);
-        let a = f32(i) * 2.39996 + turn;
-        let s = textureSampleLevel(src, smp, in.uv + vec2<f32>(cos(a), sin(a)) * k * o.lens.z * px, 0.0);
+        let s = textureSampleLevel(src, smp, in.uv + d * k * px, 0.0);
+        d = onward(d);
         var b = blur_of(s.a);
         // What lies behind does not spill over what is sharp in front of it.
         if (s.a > mid.a) { b = min(b, own * 2.0); }

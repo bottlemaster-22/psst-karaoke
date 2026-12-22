@@ -89,6 +89,7 @@ fn gpu() -> Result<(wgpu::Device, wgpu::Queue), String> {
     eprintln!("rendering on {} ({:?})", info.name, info.backend);
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("psst lyrics offscreen"),
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
         required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
         ..Default::default()
     }))
@@ -894,7 +895,8 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
     player.set_film(Some(Arc::new(film)), &photos);
     if let Some((from, to, fps)) = shot.clip {
         std::fs::create_dir_all(out).map_err(|err| format!("cannot make {}: {err}", out.display()))?;
-        let step = 1.0 / fps.max(1.0) as f64;
+        let step = 1.0 / fps.max(0.01) as f64;
+        let to = to.min(player.film().map_or(to, |f| f.duration));
         let mut t = from as f64;
         let mut n = 0;
         while t <= to as f64 {
@@ -951,6 +953,102 @@ pub fn film_audit(shot: &FilmShot) -> Result<String, String> {
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
     Ok(player.audit().join("\n"))
+}
+
+/// What each pass of a song's film costs the graphics card, over `frames` moments of it.
+pub fn film_cost(shot: &FilmShot, frames: usize) -> Result<String, String> {
+    let (device, queue) = gpu()?;
+    let (film, photos) = match &shot.song {
+        Some(dir) => song_film(dir, shot)?,
+        None => demo_film(shot)?,
+    };
+    let mut timer = crate::GpuTimer::new(&device, &queue).ok_or("this graphics driver cannot time its work")?;
+    let (_texture, view) = target(&device, shot.width, shot.height);
+    let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue.clone(), FORMAT), shot.width, shot.height);
+    let step = std::env::var("PSST_DETAIL").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    player.set_step(step);
+    let end = film.duration as f64;
+    player.set_film(Some(Arc::new(film)), &photos);
+    // Each moment is drawn a few times and the fastest counts: the rest is noise.
+    let mut parts: Vec<(&'static str, f32)> = Vec::new();
+    let mut timed = 0usize;
+    for n in 0..frames {
+        player.sync((n as f64 + 0.37) / frames as f64 * end, false);
+        player.build_frame();
+        player.draw_frame(&view, None);
+        let mut best: Option<(f32, Vec<(&'static str, f32)>)> = None;
+        for _ in 0..5 {
+            player.draw_frame(&view, Some(&timer));
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let slot = timer.resolve(&mut encoder);
+            queue.submit(Some(encoder.finish()));
+            if let Some(slot) = slot {
+                timer.submitted(slot);
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|err| err.to_string())?;
+            let sum: f32 = timer.collect(&device).iter().sum();
+            let own = timer.parts();
+            if best.as_ref().is_none_or(|b| sum < b.0) {
+                best = Some((sum, own));
+            }
+        }
+        timed += 1;
+        for (name, ms) in best.into_iter().flat_map(|b| b.1) {
+            match parts.iter_mut().find(|p| p.0 == name) {
+                Some(p) => p.1 += ms,
+                None => parts.push((name, ms)),
+            }
+        }
+    }
+    let n = timed.max(1) as f32;
+    let sum: f32 = parts.iter().map(|p| p.1).sum();
+    let mut out = format!("{timed} moments at step {step}: {:.2} ms a frame", sum / n);
+    for (name, ms) in parts {
+        out += &format!("\n  {name:8} {:8.2} ms  {:4.1}%", ms / n, ms * 100.0 / sum);
+    }
+    Ok(out)
+}
+
+/// How much a song's film asks the graphics card to draw, without drawing it.
+pub fn film_load(shot: &FilmShot) -> Result<String, String> {
+    let (device, queue) = gpu()?;
+    let (film, photos) = match &shot.song {
+        Some(dir) => song_film(dir, shot)?,
+        None => demo_film(shot)?,
+    };
+    let mut player = Kinetic::new(kinetic::Backstage::new(device, queue, FORMAT), shot.width, shot.height);
+    let end = film.duration as f64;
+    player.set_film(Some(Arc::new(film)), &photos);
+    let mut frames: Vec<([crate::space::Tally; 3], String, f64)> = Vec::new();
+    let mut t = 0.0;
+    while t < end {
+        player.sync(t, false);
+        player.build_frame();
+        frames.push((player.tally(), player.describe(t as f32), t));
+        t += 0.1;
+    }
+    let mut out = Vec::new();
+    let n = frames.len().max(1);
+    for (k, name) in ["shadows", "mirror", "picture"].iter().enumerate() {
+        let mean = |f: &dyn Fn(&crate::space::Tally) -> usize| frames.iter().map(|x| f(&x.0[k])).sum::<usize>() / n;
+        let most = frames.iter().map(|x| x.0[k].triangles).max().unwrap_or(0);
+        out.push(format!(
+            "  {name}: {} draws, {} bodies, {} triangles on average, at most {most} triangles",
+            mean(&|t| t.draws),
+            mean(&|t| t.bodies),
+            mean(&|t| t.triangles),
+        ));
+    }
+    let mut heavy: Vec<_> = frames.iter().map(|x| (x.0.iter().map(|t| t.triangles).sum::<usize>(), x.2, x.1.as_str())).collect();
+    heavy.sort_by_key(|h| std::cmp::Reverse(h.0));
+    let mut seen: Vec<&str> = Vec::new();
+    for (sum, at, what) in heavy {
+        if !seen.contains(&what) && seen.len() < 5 {
+            seen.push(what);
+            out.push(format!("  {sum} triangles in all passes at {at:.1} s, {what}"));
+        }
+    }
+    Ok(out.join("\n"))
 }
 
 /// The CPU cost of Dynamic Lyrics frames: composing, uploading and recording.

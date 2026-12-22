@@ -4,7 +4,7 @@
 //! is not run.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 use super::mesh::{Mesh, Vertex};
 use crate::cover::Photo;
@@ -15,6 +15,10 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GLOWS: usize = 5;
 /// What comes nearer the lens than this is not drawn.
 const NEAR: f32 = 0.08;
+/// The most bodies of a set that are drawn or passed over together.
+const TOGETHER: usize = 8;
+/// How far a coarser cut of a shape may stray from it, in pixels.
+const STRAY: f32 = 0.5;
 
 /// One body, placed: the rows of its matrix, its two colours, what it is made of, what is
 /// happening to it, and how it moves by itself. The shader says what each number means.
@@ -203,10 +207,68 @@ impl List {
     }
 }
 
-/// Bodies that stay: uploaded once and drawn from there.
+/// Bodies that stay: uploaded once and drawn from there, as far as they are in sight.
 pub struct Baked {
     buffer: wgpu::Buffer,
-    draws: Vec<Draw>,
+    bunches: Vec<Bunch>,
+    /// Where each body stands, as [`Span::stand`] has it.
+    stands: Vec<Vec4>,
+}
+
+/// A few bodies of one mesh that stand near each other.
+struct Bunch {
+    draw: Draw,
+    /// A ball that none of them ever leaves.
+    middle: Vec3,
+    radius: f32,
+}
+
+/// Puts bodies that stand near each other next to each other in the list.
+fn gather(bodies: &mut [Body]) {
+    if bodies.len() <= TOGETHER {
+        return;
+    }
+    let (lo, hi) = bodies.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), body| (a.min(body.at()), b.max(body.at())));
+    let along = (hi - lo).max_position();
+    // Only whole bunches, but for the last.
+    let half = (bodies.len() / 2).next_multiple_of(TOGETHER);
+    bodies.select_nth_unstable_by(half, |a, b| a.at()[along].total_cmp(&b.at()[along]));
+    let (a, b) = bodies.split_at_mut(half);
+    gather(a);
+    gather(b);
+}
+
+/// What one pass looks at: what it cannot see is left out of it, and what it sees small is
+/// drawn from a coarser cut.
+struct View {
+    /// The planes it ends at, looking inward.
+    sides: [Vec4; 5],
+    /// Where it looks from; none when it looks along parallel lines.
+    eye: Option<Vec3>,
+    /// The pixels one unit takes up, at distance 1 when it looks from a point.
+    pixels: f32,
+}
+
+impl View {
+    fn new(vp: &[[f32; 4]; 4], eye: Option<Vec3>, pixels: f32) -> Self {
+        let m = Mat4::from_cols_array_2d(vp);
+        let (x, y, z, w) = (m.row(0), m.row(1), m.row(2), m.row(3));
+        Self {
+            sides: [w + x, w - x, w + y, w - y, w - z].map(|s| s / s.truncate().length().max(1e-9)),
+            eye,
+            pixels,
+        }
+    }
+
+    /// Whether any of a ball can be in it.
+    fn sees(&self, middle: Vec3, radius: f32) -> bool {
+        self.sides.iter().all(|s| s.truncate().dot(middle) + s.w >= -radius)
+    }
+
+    /// How many pixels one unit of a mesh takes up that stands at `at.xyz`, enlarged by `at.w`.
+    fn fineness(&self, at: Vec4) -> f32 {
+        at.w * self.eye.map_or(self.pixels, |eye| self.pixels / at.truncate().distance(eye).max(NEAR))
+    }
 }
 
 #[repr(C)]
@@ -233,6 +295,9 @@ pub struct Globals {
     pub ground_b: [f32; 4],
     pub pool: [f32; 4],
     pub gobo: [f32; 4],
+    /// Worked out from the light and the slant when a frame is drawn.
+    pub gobo_x: [f32; 4],
+    pub gobo_y: [f32; 4],
     pub beat: [f32; 4],
     pub song: [f32; 4],
     pub screen: [f32; 4],
@@ -340,10 +405,55 @@ pub const DETAILS: [Detail; 6] = [
     Detail { pixels: 960.0 * 540.0, samples: 1, mirror: false, shadows: false, fps: 30.0, cost: 0.08 },
 ];
 
+/// Where a mesh lies in the buffers, and the ball round it.
 struct Span {
     first: u32,
     count: u32,
     base: i32,
+    middle: Vec3,
+    radius: f32,
+    /// How many coarser cuts of the same shape come after it, and how far this one strays
+    /// from the shape, in its own units.
+    coarser: u32,
+    strays: f32,
+}
+
+/// What a step of 1 along each axis of a mesh comes to in the world.
+fn columns(body: &Body) -> [Vec3; 3] {
+    let [a, b, c] = body.rows;
+    [0, 1, 2].map(|i| Vec3::new(a[i], b[i], c[i]))
+}
+
+impl Span {
+    /// Where the middle of `body` is, drawn from this mesh, and how much it enlarges what a
+    /// cut strays by. A long thin body shows that across, hardly along.
+    fn stand(&self, body: &Body) -> Vec4 {
+        let [a, b, c] = columns(body).map(Vec3::length);
+        let (long, wide) = (a.max(b).max(c), a.max(b).min(a.min(b).max(c)));
+        let scale = std::f32::consts::SQRT_2 * long * wide / (long * long + wide * wide).sqrt().max(1e-9);
+        self.middle_of(body).extend(scale)
+    }
+
+    fn middle_of(&self, body: &Body) -> Vec3 {
+        let [a, b, c] = columns(body);
+        body.at() + a * self.middle.x + b * self.middle.y + c * self.middle.z
+    }
+
+    /// A ball that `body`, drawn from this mesh, never leaves however it moves with the song.
+    fn ball(&self, body: &Body) -> (Vec3, f32) {
+        let scale = columns(body).map(Vec3::length).into_iter().fold(0.0, f32::max);
+        if body.fx[0] > 1.0 {
+            // It melts: there is no telling where to.
+            return (body.at(), f32::INFINITY);
+        }
+        if body.act[0] <= 0.5 {
+            return (self.middle_of(body), self.radius * scale);
+        }
+        // Turning goes about its own middle, the rest up and down or out by what `act` says.
+        let much = body.act[2].abs() * 1.5;
+        let own = (self.middle.length() + self.radius) * scale * (1.0 + much);
+        (body.at(), own + much * scale.max(1.0))
+    }
 }
 
 struct Pipes {
@@ -396,6 +506,8 @@ pub struct Engine {
     shadow_smp: wgpu::Sampler,
     sampler: wgpu::Sampler,
     pictures: wgpu::TextureView,
+    random: wgpu::TextureView,
+    random_smp: wgpu::Sampler,
     fine: Pipes,
     coarse: Pipes,
     shadow_pipe: wgpu::RenderPipeline,
@@ -416,6 +528,14 @@ pub struct Engine {
     capacity: usize,
     /// Which of [`DETAILS`] it is drawn at.
     step: usize,
+}
+
+/// How much one pass draws.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tally {
+    pub draws: usize,
+    pub bodies: usize,
+    pub triangles: usize,
 }
 
 /// Everything that makes up one frame.
@@ -484,6 +604,8 @@ impl Engine {
                 sampling(1, wgpu::SamplerBindingType::Comparison),
                 image(2, smooth, Dim::D2Array),
                 sampling(3, wgpu::SamplerBindingType::Filtering),
+                image(4, smooth, Dim::D2),
+                sampling(5, wgpu::SamplerBindingType::Filtering),
             ],
         });
         let mirror_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -757,6 +879,15 @@ impl Engine {
             compare: Some(Test::LessEqual),
             ..Default::default()
         });
+        let random_smp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("stage noise"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let random = super::pictures::random(&device, &queue);
         let shadow_map = target(&device, "stage shadows", (SHADOW_SIDE, SHADOW_SIDE), DEPTH, 1, true);
         let pictures = super::pictures::upload(
             &device,
@@ -777,6 +908,8 @@ impl Engine {
             shadow_smp,
             sampler,
             pictures,
+            random,
+            random_smp,
             fine,
             coarse,
             shadow_pipe,
@@ -822,14 +955,29 @@ impl Engine {
 
     /// Keeps a mesh for drawing.
     pub fn add(&mut self, mesh: &Mesh) -> MeshId {
+        self.add_cuts(&[(mesh, 0.0)])
+    }
+
+    /// Keeps one shape cut ever more coarsely, each with how far it strays from the shape at
+    /// most: a set draws what is small in the picture from a coarser one.
+    pub fn add_cuts(&mut self, cuts: &[(&Mesh, f32)]) -> MeshId {
         let id = MeshId(self.spans.len() as u32);
-        self.spans.push(Span {
-            first: self.indices.len() as u32,
-            count: mesh.indices.len() as u32,
-            base: self.vertices.len() as i32,
-        });
-        self.vertices.extend_from_slice(&mesh.vertices);
-        self.indices.extend_from_slice(&mesh.indices);
+        for (i, (mesh, strays)) in cuts.iter().enumerate() {
+            let (lo, hi) = if mesh.vertices.is_empty() { Default::default() } else { mesh.bounds() };
+            let middle = (lo + hi) * 0.5;
+            let radius = mesh.vertices.iter().map(|v| Vec3::from(v.pos).distance(middle)).fold(0.0, f32::max);
+            self.spans.push(Span {
+                first: self.indices.len() as u32,
+                count: mesh.indices.len() as u32,
+                base: self.vertices.len() as i32,
+                middle,
+                radius,
+                coarser: (cuts.len() - 1 - i) as u32,
+                strays: *strays,
+            });
+            self.vertices.extend_from_slice(&mesh.vertices);
+            self.indices.extend_from_slice(&mesh.indices);
+        }
         id
     }
 
@@ -880,14 +1028,158 @@ impl Engine {
     /// Puts bodies that stay where they are on the GPU for good.
     pub fn bake(&mut self, list: &mut List) -> Baked {
         list.seal();
+        let mut bunches = Vec::new();
+        let mut stands = vec![Vec4::ZERO; list.bodies.len()];
+        for d in &list.draws {
+            let Some(span) = self.spans.get(d.mesh.0 as usize) else { continue };
+            let own = d.first as usize..(d.first + d.count) as usize;
+            let bodies = &mut list.bodies[own.clone()];
+            if !d.how.clear {
+                gather(bodies);
+            }
+            for (stand, body) in stands[own].iter_mut().zip(bodies.iter()) {
+                *stand = span.stand(body);
+            }
+            for (i, few) in bodies.chunks(TOGETHER).enumerate() {
+                let balls: Vec<_> = few.iter().map(|b| span.ball(b)).collect();
+                let (lo, hi) = balls.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), l| (a.min(l.0), b.max(l.0)));
+                let middle = (lo + hi) * 0.5;
+                bunches.push(Bunch {
+                    draw: Draw {
+                        first: d.first + (i * TOGETHER) as u32,
+                        count: few.len() as u32,
+                        ..*d
+                    },
+                    middle,
+                    radius: balls.iter().map(|l| l.0.distance(middle) + l.1).fold(0.0, f32::max),
+                });
+            }
+        }
         let buffer = body_buffer(&self.device, list.bodies.len().max(1));
         if !list.bodies.is_empty() {
             self.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&list.bodies));
         }
-        Baked {
-            buffer,
-            draws: list.draws.clone(),
+        Baked { buffer, bunches, stands }
+    }
+
+    /// The draws that show the bodies `pick` takes in `view`: whether they are the set's, the
+    /// mesh, and which bodies. Those that stay come before those of the moment.
+    fn draws(&self, frame: &Frame, view: &View, pick: impl Fn(How) -> bool, mut each: impl FnMut(bool, &Span, std::ops::Range<u32>)) {
+        // Neighbours that look the same are drawn as one.
+        let mut open: Option<(usize, std::ops::Range<u32>)> = None;
+        for (set, b) in frame.set.iter().flat_map(|s| s.bunches.iter().map(move |b| (s, b))) {
+            if !pick(b.draw.how) || !view.sees(b.middle, b.radius) {
+                continue;
+            }
+            let own = b.draw.first..b.draw.first + b.draw.count;
+            let at = self.cut(b.draw.mesh, view, set.stands[own.start as usize..own.end as usize].iter().copied());
+            match &mut open {
+                Some((mesh, range)) if *mesh == at && range.end == own.start => range.end = own.end,
+                _ => {
+                    if let Some((mesh, range)) = open.replace((at, own)) {
+                        each(true, &self.spans[mesh], range);
+                    }
+                }
+            }
         }
+        if let Some((mesh, range)) = open {
+            each(true, &self.spans[mesh], range);
+        }
+        for d in frame.list.draws.iter().filter(|d| pick(d.how)) {
+            let Some(span) = self.spans.get(d.mesh.0 as usize) else { continue };
+            let bodies = d.first..d.first + d.count;
+            let own = &frame.list.bodies[bodies.start as usize..bodies.end as usize];
+            let at = self.cut(d.mesh, view, own.iter().map(|b| span.stand(b)));
+            each(false, &self.spans[at], bodies);
+        }
+    }
+
+    /// The coarsest cut of a mesh that does for bodies standing at `stands`.
+    fn cut(&self, mesh: MeshId, view: &View, stands: impl Iterator<Item = Vec4>) -> usize {
+        let mut at = mesh.0 as usize;
+        if self.spans[at].coarser > 0 {
+            let fine = STRAY / stands.map(|s| view.fineness(s)).fold(1e-6, f32::max);
+            while self.spans[at].coarser > 0 && self.spans[at + 1].strays <= fine {
+                at += 1;
+            }
+        }
+        at
+    }
+
+    /// What the light, the mirror and the camera of a frame look at.
+    fn views(&self, g: &Globals, mirror: &Globals, camera: &Camera, size: (u32, u32)) -> [View; 3] {
+        let pixels = size.1 as f32 * 0.5 / camera.spread.max(1e-3);
+        let lamp = Mat4::from_cols_array_2d(&g.light_vp).row(0).truncate().length();
+        let flipped = Vec3::new(mirror.eye[0], mirror.eye[1], mirror.eye[2]);
+        [
+            // Its edges are soft, whatever throws it.
+            View::new(&g.light_vp, None, lamp * SHADOW_SIDE as f32 * 0.25),
+            View::new(&mirror.vp, Some(flipped), pixels * 0.5),
+            View::new(&g.vp, Some(camera.eye), pixels),
+        ]
+    }
+
+    /// The globals of a frame as its camera sees it and as the floor does.
+    fn globals_of(&self, frame: &Frame, aspect: f32, size: (u32, u32)) -> (Globals, Globals) {
+        let mut g = frame.globals;
+        let cam = &frame.camera;
+        let [r, u, f] = cam.axes();
+        let four = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
+        g.vp = cam.matrix(aspect).to_cols_array_2d();
+        g.eye = four(cam.eye, g.eye[3]);
+        g.right = four(r * cam.spread * aspect, 0.0);
+        g.up = four(u * cam.spread, 0.0);
+        g.fwd = four(f, 0.0);
+        g.screen = [size.0 as f32, size.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32];
+        if !self.detail().shadows {
+            g.light[3] = 0.0;
+        }
+        let light = Vec3::new(g.light[0], g.light[1], g.light[2]);
+        let side = light.cross(Vec3::Y).normalize_or(Vec3::X);
+        let over = side.cross(light);
+        let (s, c) = g.gobo[3].sin_cos();
+        let scale = g.gobo[1].max(1e-3);
+        g.gobo_x = four((side * c - over * s) / scale, 0.0);
+        g.gobo_y = four((side * s + over * c) / scale, 0.0);
+        // The world upside down through the floor, seen by the same camera.
+        let y = g.ground[0];
+        let flip = Mat4::from_translation(Vec3::Y * 2.0 * y) * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+        let mut m = g;
+        m.vp = (cam.matrix(aspect) * flip).to_cols_array_2d();
+        m.eye[1] = 2.0 * y - cam.eye.y;
+        m.fwd[1] = -f.y;
+        (g, m)
+    }
+
+    /// Which passes a frame runs besides its picture: shadows and the mirror.
+    fn passes(&self, frame: &Frame, g: &Globals) -> (bool, bool) {
+        // Without the mirror a floor still has the sky in it.
+        (g.light[3] > 0.001, frame.floor && g.ground[1] > 0.001 && self.detail().mirror)
+    }
+
+    /// How much a frame draws into the shadows, the mirror and the picture on a screen of
+    /// this size.
+    pub fn tally(&self, frame: &Frame, screen: (u32, u32)) -> [Tally; 3] {
+        let size = picture_size(self.detail(), screen);
+        let (g, m) = self.globals_of(frame, screen.0 as f32 / screen.1.max(1) as f32, size);
+        let (shadows, mirrored) = self.passes(frame, &g);
+        let views = self.views(&g, &m, &frame.camera, size);
+        let mut out = [Tally::default(); 3];
+        let picks: [(bool, Pick); 3] = [
+            (shadows, |how| how.casts && !how.clear),
+            (mirrored, |how| how.mirrored),
+            (true, |_| true),
+        ];
+        for ((tally, view), (runs, pick)) in out.iter_mut().zip(&views).zip(picks) {
+            if runs {
+                self.draws(frame, view, pick, |_, span, bodies| {
+                    tally.draws += 1;
+                    tally.bodies += bodies.len();
+                    tally.triangles += span.count as usize / 3 * bodies.len();
+                });
+            }
+        }
+        out
     }
 
     fn send_meshes(&mut self) {
@@ -948,12 +1240,7 @@ impl Engine {
         if self.targets.as_ref().is_some_and(fresh) {
             return;
         }
-        let area = (screen.0 * screen.1).max(1) as f32;
-        let k = (detail.pixels / area).sqrt().min(1.0);
-        let size = (
-            ((screen.0 as f32 * k).round() as u32).max(2),
-            ((screen.1 as f32 * k).round() as u32).max(2),
-        );
+        let size = picture_size(detail, screen);
         let device = &self.device;
         let half = |n: u32| ((size.0 >> n).max(1), (size.1 >> n).max(1));
         let color = (samples > 1).then(|| target(device, "stage picture, sampled", size, HDR, samples, false));
@@ -1071,31 +1358,11 @@ impl Engine {
         let Some(t) = &self.targets else { return };
         let detail = self.detail();
         let aspect = screen.0 as f32 / screen.1.max(1) as f32;
-        let mut g = frame.globals;
-        let cam = &frame.camera;
-        let [r, u, f] = cam.axes();
-        let four = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
-        g.vp = cam.matrix(aspect).to_cols_array_2d();
-        g.eye = four(cam.eye, g.eye[3]);
-        g.right = four(r * cam.spread * aspect, 0.0);
-        g.up = four(u * cam.spread, 0.0);
-        g.fwd = four(f, 0.0);
-        g.screen = [t.size.0 as f32, t.size.1 as f32, 1.0 / t.size.0 as f32, 1.0 / t.size.1 as f32];
-        if !detail.shadows {
-            g.light[3] = 0.0;
-        }
-        let shadows = g.light[3] > 0.001;
-        // Without it a floor still has the sky in it: the mirror stays empty.
-        let mirrored = frame.floor && g.ground[1] > 0.001 && detail.mirror;
+        let (g, m) = self.globals_of(frame, aspect, t.size);
+        let (shadows, mirrored) = self.passes(frame, &g);
+        let [lamp, floor, eye] = self.views(&g, &m, &frame.camera, t.size);
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         if mirrored {
-            // The world upside down through the floor, seen by the same camera.
-            let y = g.ground[0];
-            let flip = Mat4::from_translation(Vec3::Y * 2.0 * y) * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
-            let mut m = g;
-            m.vp = (cam.matrix(aspect) * flip).to_cols_array_2d();
-            m.eye[1] = 2.0 * y - cam.eye.y;
-            m.fwd[1] = -f.y;
             self.queue.write_buffer(&self.globals, SLOT, bytemuck::bytes_of(&m));
         }
         let mut post = frame.post;
@@ -1133,53 +1400,54 @@ impl Engine {
                         binding: 3,
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&self.random),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&self.random_smp),
+                    },
                 ],
             }));
         }
         let world = self.world_group.as_ref();
-        // Draws the bodies `pick` takes, those that stay before those of the moment.
-        let draw = |pass: &mut wgpu::RenderPass<'_>, pick: &dyn Fn(How) -> bool| {
-            let lists = [
-                frame.set.map(|s| (&s.buffer, &s.draws)),
-                Some((&self.bodies, &frame.list.draws)),
-            ];
-            for (buffer, draws) in lists.into_iter().flatten() {
-                let mut bound = false;
-                for d in draws.iter().filter(|d| pick(d.how)) {
-                    let Some(span) = self.spans.get(d.mesh.0 as usize) else { continue };
-                    if !bound {
-                        pass.set_vertex_buffer(1, buffer.slice(..));
-                        bound = true;
-                    }
-                    pass.draw_indexed(span.first..span.first + span.count, span.base, d.first..d.first + d.count);
+        let draw = |pass: &mut wgpu::RenderPass<'_>, view: &View, pick: Pick| {
+            let mut bound = None;
+            self.draws(frame, view, pick, |set, span, bodies| {
+                if bound != Some(set) {
+                    let own = frame.set.filter(|_| set).map_or(&self.bodies, |s| &s.buffer);
+                    pass.set_vertex_buffer(1, own.slice(..));
+                    bound = Some(set);
                 }
-            }
+                pass.draw_indexed(span.first..span.first + span.count, span.base, bodies);
+            });
         };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("lyrics stage"),
         });
         if shadows {
-            let mut pass = begin(&mut encoder, "stage shadows", None, Some((&self.shadow_map, 1.0, true)), timer);
+            let mut pass = begin(&mut encoder, "shadows", None, Some((&self.shadow_map, 1.0, true)), timer);
             pass.set_pipeline(&self.shadow_pipe);
             pass.set_bind_group(0, &self.globals_group, &[0]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            draw(&mut pass, &|how| how.casts && !how.clear);
+            draw(&mut pass, &lamp, |how| how.casts && !how.clear);
         }
         if mirrored {
             {
                 let clear = Some(wgpu::Color::TRANSPARENT);
-                let mut pass = begin(&mut encoder, "stage mirror", Some((&t.mirror, None, clear)), Some((&t.mirror_depth, 0.0, false)), timer);
+                let mut pass = begin(&mut encoder, "mirror", Some((&t.mirror, None, clear)), Some((&t.mirror_depth, 0.0, false)), timer);
                 pass.set_bind_group(0, &self.globals_group, &[SLOT as u32]);
                 pass.set_bind_group(1, world, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
                 pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_pipeline(&self.coarse.solid);
-                draw(&mut pass, &|how| how.mirrored && !how.clear);
+                draw(&mut pass, &floor, |how| how.mirrored && !how.clear);
                 pass.set_pipeline(&self.coarse.clear);
-                draw(&mut pass, &|how| how.mirrored && how.clear);
+                draw(&mut pass, &floor, |how| how.mirrored && how.clear);
             }
-            let mut pass = begin(&mut encoder, "stage mirror, soft", Some((&t.mirror_soft, None, None)), None, timer);
+            let mut pass = begin(&mut encoder, "mirror", Some((&t.mirror_soft, None, None)), None, timer);
             pass.set_pipeline(&self.soft_pipe);
             pass.set_bind_group(0, &t.soft_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1191,13 +1459,13 @@ impl Engine {
                 None => (&t.scene, None),
             };
             let clear = Some(wgpu::Color::BLACK);
-            let mut pass = begin(&mut encoder, "stage picture", Some((view, resolve, clear)), Some((&t.depth, 0.0, false)), timer);
+            let mut pass = begin(&mut encoder, "picture", Some((view, resolve, clear)), Some((&t.depth, 0.0, false)), timer);
             pass.set_bind_group(0, &self.globals_group, &[0]);
             pass.set_bind_group(1, world, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_pipeline(&pipes.solid);
-            draw(&mut pass, &|how| !how.clear);
+            draw(&mut pass, &eye, |how| !how.clear);
             if frame.floor {
                 pass.set_pipeline(&pipes.floor);
                 pass.set_bind_group(2, &t.mirrors, &[]);
@@ -1207,21 +1475,21 @@ impl Engine {
             pass.set_pipeline(&pipes.sky);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&pipes.clear);
-            draw(&mut pass, &|how| how.clear);
+            draw(&mut pass, &eye, |how| how.clear);
             if frame.dust > 0 {
                 pass.set_pipeline(&pipes.dust);
                 pass.draw(0..6, 0..frame.dust);
             }
         }
         if lens {
-            let mut pass = begin(&mut encoder, "stage lens", Some((&t.lens, None, None)), None, timer);
+            let mut pass = begin(&mut encoder, "lens", Some((&t.lens, None, None)), None, timer);
             pass.set_pipeline(&self.lens_pipe);
             pass.set_bind_group(0, &t.scene_group, &[]);
             pass.draw(0..3, 0..1);
         }
         if glows {
             for n in 0..GLOWS {
-                let mut pass = begin(&mut encoder, "stage glow", Some((&t.glows[n], None, None)), None, timer);
+                let mut pass = begin(&mut encoder, "glow", Some((&t.glows[n], None, None)), None, timer);
                 let (pipe, group) = if n == 0 {
                     (&self.bright_pipe, &t.scene_group)
                 } else {
@@ -1232,14 +1500,14 @@ impl Engine {
                 pass.draw(0..3, 0..1);
             }
             for n in (0..GLOWS - 1).rev() {
-                let mut pass = begin_over(&mut encoder, "stage glow", &t.glows[n], timer);
+                let mut pass = begin_over(&mut encoder, "glow", &t.glows[n], timer);
                 pass.set_pipeline(&self.up_pipe);
                 pass.set_bind_group(0, &t.up_groups[n], &[]);
                 pass.draw(0..3, 0..1);
             }
         }
         {
-            let mut pass = begin(&mut encoder, "stage film", Some((target, None, None)), None, timer);
+            let mut pass = begin(&mut encoder, "film", Some((target, None, None)), None, timer);
             pass.set_pipeline(&self.final_pipe);
             pass.set_bind_group(0, &t.final_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1248,13 +1516,24 @@ impl Engine {
     }
 }
 
+/// Which bodies a pass draws.
+type Pick = fn(How) -> bool;
+
+/// How large the picture is drawn for a screen of this size.
+fn picture_size(detail: &Detail, screen: (u32, u32)) -> (u32, u32) {
+    let area = (screen.0 * screen.1).max(1) as f32;
+    let k = (detail.pixels / area).sqrt().min(1.0);
+    let side = |n: u32| ((n as f32 * k).round() as u32).max(2);
+    (side(screen.0), side(screen.1))
+}
+
 type Onto<'a> = (&'a wgpu::TextureView, Option<&'a wgpu::TextureView>, Option<wgpu::Color>);
 
 /// A pass onto a picture (with where it resolves to and what it is cleared to), with a depth
 /// buffer (cleared to a number, and kept or not).
 fn begin<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
-    label: &str,
+    label: &'static str,
     onto: Option<Onto>,
     depth: Option<(&wgpu::TextureView, f32, bool)>,
     timer: Option<&crate::GpuTimer>,
@@ -1280,7 +1559,7 @@ fn begin<'e>(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: timer.and_then(|t| t.pass()),
+        timestamp_writes: timer.and_then(|t| t.pass(label)),
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -1289,7 +1568,7 @@ fn begin<'e>(
 /// A pass onto a picture as it is.
 fn begin_over<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
-    label: &str,
+    label: &'static str,
     view: &wgpu::TextureView,
     timer: Option<&crate::GpuTimer>,
 ) -> wgpu::RenderPass<'e> {
@@ -1305,7 +1584,7 @@ fn begin_over<'e>(
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: timer.and_then(|t| t.pass()),
+        timestamp_writes: timer.and_then(|t| t.pass(label)),
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -1387,6 +1666,154 @@ mod tests {
         assert!(std::mem::size_of::<Globals>() as u64 <= SLOT);
         assert_eq!(std::mem::size_of::<Body>(), 8 * 16);
         assert_eq!(std::mem::size_of::<Vertex>(), 24);
+    }
+
+    /// Whether anything in here can leave the function or the pixel early.
+    fn leaves(block: &naga::Block) -> bool {
+        use naga::Statement as S;
+        block.iter().any(|s| match s {
+            S::Kill | S::Return { .. } => true,
+            S::Block(b) => leaves(b),
+            S::If { accept, reject, .. } => leaves(accept) || leaves(reject),
+            S::Switch { cases, .. } => cases.iter().any(|c| leaves(&c.body)),
+            S::Loop { body, continuing, .. } => leaves(body) || leaves(continuing),
+            _ => false,
+        })
+    }
+
+    /// The compiler on Windows works a branch out for every pixel when a gradient is taken in
+    /// it, so that a plain wall pays for the bricks of another. They are all taken first.
+    #[test]
+    fn gradients_are_taken_before_any_branch() {
+        fn walk(f: &naga::Function, block: &naga::Block, mut free: bool, what: &str) {
+            use naga::{Expression as E, SampleLevel as L, Statement as S};
+            for s in block.iter() {
+                match s {
+                    S::Emit(range) => {
+                        for e in range.clone() {
+                            let gradient = matches!(f.expressions[e], E::Derivative { .. } | E::ImageSample { level: L::Auto | L::Bias(_), .. });
+                            assert!(free || !gradient, "{what}: a gradient inside a branch or after one that leaves");
+                        }
+                    }
+                    S::Block(b) => walk(f, b, free, what),
+                    S::If { accept, reject, .. } => [accept, reject].into_iter().for_each(|b| walk(f, b, false, what)),
+                    S::Switch { cases, .. } => cases.iter().for_each(|c| walk(f, &c.body, false, what)),
+                    S::Loop { body, continuing, .. } => [body, continuing].into_iter().for_each(|b| walk(f, b, false, what)),
+                    _ => {}
+                }
+                free &= !matches!(s, S::If { .. } | S::Switch { .. } | S::Loop { .. }) || !leaves(&naga::Block::from_vec(vec![s.clone()]));
+            }
+        }
+        for source in [include_str!("../shaders/space.wgsl"), include_str!("../shaders/post.wgsl")] {
+            let (module, _) = checked(source);
+            for e in &module.entry_points {
+                walk(&e.function, &e.function.body, true, &e.name);
+            }
+            // Whoever calls the others may do so from a branch.
+            for (_, f) in module.functions.iter() {
+                walk(f, &f.body, false, f.name.as_deref().unwrap_or("?"));
+            }
+        }
+    }
+
+    fn span_of(mesh: &Mesh) -> Span {
+        let (lo, hi) = mesh.bounds();
+        let middle = (lo + hi) * 0.5;
+        Span {
+            first: 0,
+            count: 0,
+            base: 0,
+            middle,
+            radius: mesh.vertices.iter().map(|v| Vec3::from(v.pos).distance(middle)).fold(0.0, f32::max),
+            coarser: 0,
+            strays: 0.0,
+        }
+    }
+
+    /// Bodies are passed over by the ball they are said to stay in, so they have to: with every
+    /// motion `place` in `space.wgsl` knows, at its widest.
+    #[test]
+    fn bodies_stay_in_their_ball_however_they_move() {
+        let mut mesh = super::super::mesh::cube();
+        // Not about its own middle, as a cone or a lamp is.
+        for v in &mut mesh.vertices {
+            v.pos[1] -= 0.5;
+        }
+        let span = span_of(&mesh);
+        let turn = glam::Quat::from_euler(glam::EulerRot::YXZ, 0.7, 0.4, -0.3);
+        for size in [Vec3::ONE, Vec3::new(0.2, 9.0, 0.3), Vec3::splat(0.05), Vec3::new(6.0, 0.5, 4.0)] {
+            let place = Mat4::from_scale_rotation_translation(size, turn, Vec3::new(3.0, -1.0, 8.0));
+            for kind in 0..=10 {
+                for much in [0.0, 0.2, 1.0, 1.6] {
+                    let mut body = Body::new(place);
+                    body.act = [kind as f32, 0.0, much, 1.0];
+                    let (middle, radius) = span.ball(&body);
+                    for step in 0..24 {
+                        // How far through its motion, and the most the beat makes of it.
+                        let k = step as f32 / 23.0 * 2.0 - 1.0;
+                        for v in &mesh.vertices {
+                            let mut p = Vec3::from(v.pos);
+                            let mut shift = 0.0;
+                            match kind {
+                                1 => shift = much * k.abs(),
+                                2 => p *= 1.0 + much * k.abs(),
+                                3 => p.y = (p.y + 0.5) * (1.0 - much + much * 2.0 * k.abs()) - 0.5,
+                                4 => p = glam::Quat::from_rotation_y(k * 3.2) * p,
+                                5 | 8 => p = glam::Quat::from_rotation_z(k * 3.2) * p,
+                                6 => shift = much * k,
+                                7 | 10 => p.z += much * k.abs(),
+                                9 => p = glam::Quat::from_rotation_x(k * much * 0.6) * glam::Quat::from_rotation_z(k * much) * p,
+                                _ => {}
+                            }
+                            let at = place.transform_point3(p) + Vec3::Y * shift;
+                            assert!(at.distance(middle) <= radius * 1.0001, "kind {kind}, much {much}, size {size}: {} out of {radius}", at.distance(middle));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_view_sees_is_what_its_camera_shows() {
+        let cam = Camera { eye: Vec3::new(1.0, 2.0, 8.0), yaw: 0.4, pitch: -0.2, roll: 0.1, spread: 0.5 };
+        let view = View::new(&cam.matrix(1.6).to_cols_array_2d(), Some(cam.eye), 1000.0);
+        let mut seen = 0;
+        for i in 0..4000 {
+            let r = |n: u32| ((i as u32).wrapping_mul(2_654_435_761).wrapping_add(n.wrapping_mul(0x9e37_79b9)) >> 7) as f32 / (1u32 << 25) as f32;
+            let p = Vec3::new(r(1) - 0.5, r(2) - 0.5, r(3) - 0.5) * 60.0;
+            let c = cam.matrix(1.6) * p.extend(1.0);
+            let shown = c.w > NEAR && c.x.abs() <= c.w && c.y.abs() <= c.w;
+            seen += usize::from(shown);
+            assert!(!shown || view.sees(p, 0.0), "{p} is in the picture and passed over");
+            // A point well out of it is not worth drawing.
+            let out = c.w < -1.0 || c.x.abs() > c.w.abs() * 1.2 + 1.0 || c.y.abs() > c.w.abs() * 1.2 + 1.0;
+            assert!(!out || !view.sees(p, 0.0), "{p} is far out of the picture and drawn");
+        }
+        assert!(seen > 100, "only {seen} points were in the picture");
+    }
+
+    /// Nothing is lost when a set is sorted into bunches, and each keeps to its own place.
+    #[test]
+    fn a_set_is_gathered_into_close_bunches() {
+        let mut bodies: Vec<Body> = (0..1003u32)
+            .map(|i| {
+                let r = |n: u32| (i.wrapping_mul(2_654_435_761).wrapping_add(n.wrapping_mul(0x9e37_79b9)) >> 7) as f32 / (1u32 << 25) as f32;
+                let mut b = Body::new(Mat4::from_translation(Vec3::new(r(1), 0.02 * r(2), r(3)) * 100.0));
+                b.fx[3] = i as f32;
+                b
+            })
+            .collect();
+        gather(&mut bodies);
+        let mut names: Vec<u32> = bodies.iter().map(|b| b.fx[3] as u32).collect();
+        names.sort_unstable();
+        assert!(names.iter().copied().eq(0..1003));
+        let reach: Vec<f32> = bodies
+            .chunks(TOGETHER)
+            .map(|few| few.iter().map(|b| b.at().distance(few[0].at())).fold(0.0, f32::max))
+            .collect();
+        let mean = reach.iter().sum::<f32>() / reach.len() as f32;
+        assert!(mean < 16.0, "a bunch reaches {mean:.1} of 100 on average");
     }
 
     #[test]

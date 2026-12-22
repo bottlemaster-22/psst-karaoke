@@ -6,5 +6,5 @@ pub mod governor;
 pub mod mesh;
 mod pictures;
 
-pub use engine::{Act, Air, Baked, Body, Camera, Engine, Frame, Globals, How, List, MeshId, Post, Stuff};
+pub use engine::{Act, Air, Baked, Body, Camera, Engine, Frame, Globals, How, List, MeshId, Post, Stuff, Tally};
 pub use governor::Governor;

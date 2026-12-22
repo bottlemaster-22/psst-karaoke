@@ -1,4 +1,5 @@
-//! The pictures prints and screens show, on the GPU: one layer each.
+//! The pictures prints and screens show, on the GPU: one layer each. And one of nothing but
+//! random numbers, from which the shader makes its noise.
 
 use crate::cover::Photo;
 
@@ -54,4 +55,50 @@ pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, photos: &[Photo]) -> w
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
+}
+
+/// The side of the picture of random numbers. The shader knows it too.
+const SIDE: usize = 256;
+
+/// Random numbers, one a texel. The second channel is the first shifted by (37, 17), as
+/// `noise3` in `space.wgsl` expects.
+pub fn random(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let mut state = 0x9e37_79b9_u32;
+    let own: Vec<u8> = (0..SIDE * SIDE)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect();
+    let at = |x: usize, y: usize| own[y % SIDE * SIDE + x % SIDE];
+    let both: Vec<u8> = (0..SIDE * SIDE).flat_map(|i| [own[i], at(i % SIDE + 37, i / SIDE + 17)]).collect();
+    let side = SIDE as u32;
+    let size = wgpu::Extent3d {
+        width: side,
+        height: side,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("stage noise"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rg8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        &both,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(side * 2),
+            rows_per_image: Some(side),
+        },
+        size,
+    );
+    texture.create_view(&Default::default())
 }

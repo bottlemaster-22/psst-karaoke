@@ -101,6 +101,11 @@ impl Kinetic {
         }
     }
 
+    /// Draws at one step without anybody watching the cost.
+    pub(crate) fn set_step(&mut self, step: usize) {
+        self.engine.set_step(step);
+    }
+
     /// The step it draws at just now, 0 the finest.
     pub fn step(&self) -> usize {
         self.engine.step()
@@ -167,6 +172,11 @@ impl Kinetic {
     /// How many bodies the last frame drew beside its set.
     pub fn bodies(&self) -> usize {
         self.show.bodies()
+    }
+
+    /// How much the last frame drew into the shadows, the mirror and the picture.
+    pub(crate) fn tally(&self) -> [crate::space::Tally; 3] {
+        self.show.tally(&self.engine, (self.width, self.height))
     }
 
     pub fn film(&self) -> Option<&Arc<Film>> {

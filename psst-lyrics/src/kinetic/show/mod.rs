@@ -43,7 +43,7 @@ use super::{
     palette,
 };
 use crate::{
-    space::{Baked, Body, Camera, Engine, Frame, Globals, List, MeshId, Post},
+    space::{Baked, Body, Camera, Engine, Frame, Globals, List, MeshId, Post, Tally},
     text::TextEngine,
     GpuTimer,
 };
@@ -770,10 +770,10 @@ impl Show {
         }
     }
 
-    /// Draws the frame laid out last. Returns whether there was one.
-    pub fn draw(&self, engine: &mut Engine, target: &wgpu::TextureView, screen: (u32, u32), timer: Option<&GpuTimer>) -> bool {
-        let Some(still) = &self.still else { return false };
-        let frame = Frame {
+    /// The frame laid out last.
+    fn frame(&self) -> Option<Frame<'_>> {
+        let still = self.still.as_ref()?;
+        Some(Frame {
             camera: still.camera,
             before: still.before,
             globals: still.globals,
@@ -782,9 +782,19 @@ impl Show {
             floor: still.floor,
             set: self.act(still.act).filter(|_| !still.apart).map(|b| &b.set),
             list: &self.list,
-        };
+        })
+    }
+
+    /// Draws the frame laid out last. Returns whether there was one.
+    pub fn draw(&self, engine: &mut Engine, target: &wgpu::TextureView, screen: (u32, u32), timer: Option<&GpuTimer>) -> bool {
+        let Some(frame) = self.frame() else { return false };
         engine.render(target, screen, &frame, timer);
         true
+    }
+
+    /// How much the frame laid out last draws into the shadows, the mirror and the picture.
+    pub fn tally(&self, engine: &Engine, screen: (u32, u32)) -> [Tally; 3] {
+        self.frame().map_or_else(Default::default, |f| engine.tally(&f, screen))
     }
 }
 

@@ -21,7 +21,11 @@ psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH
                                directs a song Psst kept again (prints no words), and
                                --clip FROM,TO,FPS saves those frames into the OUT folder
 psst-lyrics --film-bench N     measure the CPU cost of a Dynamic Lyrics frame (takes the
-                               --film options)";
+                               --film options)
+psst-lyrics --film-load        count what a film has the graphics card draw (takes the
+                               --film options)
+psst-lyrics --film-cost N      time each pass of N frames of a film on the graphics card
+                               (takes the --film options)";
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -40,6 +44,8 @@ fn run() -> Result<(), String> {
     let mut shot = Shot::default();
     let mut film: Option<PathBuf> = None;
     let mut film_bench: Option<usize> = None;
+    let mut film_load = false;
+    let mut film_cost: Option<usize> = None;
     let mut audit = false;
     let mut film_shot = FilmShot::default();
     while let Some(arg) = args.next() {
@@ -82,6 +88,14 @@ fn run() -> Result<(), String> {
                 ));
             }
             "--film" => film = Some(PathBuf::from(value("--film")?)),
+            "--film-load" => film_load = true,
+            "--film-cost" => {
+                film_cost = Some(
+                    value("--film-cost")?
+                        .parse()
+                        .map_err(|_| "--film-cost needs a number")?,
+                )
+            }
             "--film-bench" => {
                 film_bench = Some(
                     value("--film-bench")?
@@ -182,6 +196,14 @@ fn run() -> Result<(), String> {
     }
     if let Some(out) = film {
         return psst_lyrics::film_sheet(&film_shot, &out);
+    }
+    if let Some(frames) = film_cost {
+        println!("{}", psst_lyrics::film_cost(&film_shot, frames)?);
+        return Ok(());
+    }
+    if film_load {
+        println!("{}", psst_lyrics::film_load(&film_shot)?);
+        return Ok(());
     }
     if let Some(frames) = film_bench {
         println!("{}", psst_lyrics::film_bench(&film_shot, frames)?);

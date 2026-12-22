@@ -27,6 +27,8 @@ struct Globals {
     ground_b: vec4<f32>,  // the pattern's colour, and how much that glows
     pool: vec4<f32>,      // where on the floor the light falls, its reach, its strength
     gobo: vec4<f32>,      // what the key light shines through: kind, scale, strength, slant
+    gobo_x: vec4<f32>,    // which way its picture runs through the world, across and up
+    gobo_y: vec4<f32>,
     beat: vec4<f32>,      // the time, beats counted, the beat's pulse, the bar's pulse
     song: vec4<f32>,      // loudness, a hit, how much may move, a number of the scene's own
     screen: vec4<f32>,    // the picture's size and its inverse
@@ -41,6 +43,8 @@ struct Globals {
 @group(1) @binding(1) var shadow_smp: sampler_comparison;
 @group(1) @binding(2) var pictures: texture_2d_array<f32>;
 @group(1) @binding(3) var smp: sampler;
+@group(1) @binding(4) var random: texture_2d<f32>;
+@group(1) @binding(5) var random_smp: sampler;
 
 @group(2) @binding(0) var mirror_sharp: texture_2d<f32>;
 @group(2) @binding(1) var mirror_soft: texture_2d<f32>;
@@ -53,24 +57,34 @@ fn hash1(p: f32) -> f32 { return fract(sin(p * 127.1 + 3.7) * 43758.5453); }
 fn hash2(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
 fn hash3(p: vec3<f32>) -> f32 { return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453); }
 
+// Smooth noise, read from a picture of random numbers: the sampler blends the corners of a
+// cell. Its second channel is the first shifted, which makes it the next layer in space.
 fn noise2(p: vec2<f32>) -> f32 {
     let i = floor(p);
-    let f = fract(p);
+    let f = p - i;
     let u = f * f * (3.0 - 2.0 * f);
-    let a = mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x);
-    let b = mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x);
-    return mix(a, b, u.y);
+    return textureSampleLevel(random, random_smp, (i + u + 0.5) / 256.0, 0.0).x;
 }
 
 fn noise3(p: vec3<f32>) -> f32 {
     let i = floor(p);
-    let f = fract(p);
+    let f = p - i;
     let u = f * f * (3.0 - 2.0 * f);
-    let a = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
-    let b = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
-    let c = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
-    let d = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
-    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+    let at = i.xy + i.z * vec2<f32>(37.0, 17.0) + u.xy + 0.5;
+    let two = textureSampleLevel(random, random_smp, at / 256.0, 0.0);
+    return mix(two.x, two.y, u.z);
+}
+
+// The same along a line, for where no picture can be read.
+fn noise1(p: f32) -> f32 {
+    let f = fract(p);
+    return mix(hash1(floor(p)), hash1(floor(p) + 1.0), f * f * (3.0 - 2.0 * f));
+}
+
+// The golden angle: a direction turned by it again and again never comes back.
+const GOLDEN: vec2<f32> = vec2<f32>(-0.7373688, 0.6754903);
+fn onward(d: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(d.x * GOLDEN.x - d.y * GOLDEN.y, d.x * GOLDEN.y + d.y * GOLDEN.x);
 }
 
 // Interleaved gradient noise: a dither that leaves no pattern the eye finds.
@@ -194,7 +208,7 @@ fn place(in: VIn) -> Placed {
     // Something that sinks or tears as it goes: `fx.x` past 1 is how far it has melted.
     if (in.fx.x > 1.0) {
         let m = in.fx.x - 1.0;
-        let drip = noise2(vec2<f32>(p.x * 5.0 + in.fx.w * 13.0, in.fx.w * 7.0));
+        let drip = noise1(p.x * 5.0 + in.fx.w * 131.0);
         p.y = p.y - m * (0.25 + 1.6 * drip * drip) * (0.35 + max(p.y, 0.0));
     }
     let r0 = in.m0.xyz;
@@ -246,13 +260,22 @@ fn shadow(world: vec3<f32>, normal: vec3<f32>, pix: vec2<f32>) -> f32 {
     let out = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
     if (out >= 1.0 || p.z >= 1.0) { return 1.0; }
     let turn = grainy(pix) * TAU;
+    var d = vec2<f32>(cos(turn), sin(turn)) * g.key.w;
     var lit = 0.0;
-    for (var i = 0; i < 7; i = i + 1) {
-        let r = sqrt((f32(i) + 0.5) / 7.0) * g.key.w;
-        let a = f32(i) * 2.39996 + turn;
-        lit = lit + textureSampleCompareLevel(shadow_map, shadow_smp, uv + vec2<f32>(cos(a), sin(a)) * r, p.z);
+    // Four round the outside tell whether an edge is near. Most of a picture is not.
+    for (var i = 0; i < 4; i = i + 1) {
+        lit = lit + textureSampleCompareLevel(shadow_map, shadow_smp, uv + d * sqrt((6.5 - f32(i)) / 7.0), p.z);
+        d = onward(d);
     }
-    lit = lit / 7.0;
+    if (lit > 0.01 && lit < 3.99) {
+        for (var i = 4; i < 7; i = i + 1) {
+            lit = lit + textureSampleCompareLevel(shadow_map, shadow_smp, uv + d * sqrt((6.5 - f32(i)) / 7.0), p.z);
+            d = onward(d);
+        }
+        lit = lit / 7.0;
+    } else {
+        lit = lit / 4.0;
+    }
     return mix(1.0, mix(lit, 1.0, smoothstep(0.82, 1.0, out)), g.light.w);
 }
 
@@ -260,12 +283,7 @@ fn shadow(world: vec3<f32>, normal: vec3<f32>, pix: vec2<f32>) -> f32 {
 fn gobo(world: vec3<f32>) -> f32 {
     let kind = g.gobo.x;
     if (kind < 0.5) { return 1.0; }
-    let side = normalize(cross(g.light.xyz, vec3<f32>(0.0, 1.0, 0.0)));
-    let up = cross(side, g.light.xyz);
-    var q = vec2<f32>(dot(world, side), dot(world, up)) / g.gobo.y;
-    let c = cos(g.gobo.w);
-    let s = sin(g.gobo.w);
-    q = vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
+    let q = vec2<f32>(dot(world, g.gobo_x.xyz), dot(world, g.gobo_y.xyz));
     var lit = 1.0;
     if (kind < 1.5) {
         // Tall windows with a lot of wall between, a blind in each.
@@ -328,17 +346,16 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
     let to_eye = g.eye.xyz - in.world;
     let far = length(to_eye);
     let v = to_eye / max(far, 1e-4);
-    // Texture reads happen before anything is thrown away, where every pixel takes them.
-    var art = vec3<f32>(0.0);
-    var art_uv = in.uv.xy;
-    if (kind == 7) {
-        // A screen's picture tears sideways now and then, and its lines wobble.
-        let row = floor(in.local.y * 24.0);
-        let tick = floor(g.beat.x * 9.0);
-        let tear = step(0.93, hash2(vec2<f32>(row, tick + in.fx.w)));
-        art_uv.x = art_uv.x + tear * (hash2(vec2<f32>(tick, row)) - 0.5) * 0.12;
-    }
-    art = textureSampleGrad(pictures, smp, art_uv, i32(max(in.fx.z, 0.0) + 0.5), dpdx(in.uv.xy), dpdy(in.uv.xy)).rgb;
+    // How everything runs on from this pixel to the next, across and down. It is taken here
+    // for all of them: a gradient inside a branch makes some compilers work out that whole
+    // branch for every pixel.
+    let world_x = dpdx(in.world);
+    let world_y = dpdy(in.world);
+    let local_x = dpdx(in.local);
+    let local_y = dpdy(in.local);
+    let uv_x = dpdx(in.uv.xy);
+    let uv_y = dpdy(in.uv.xy);
+    let wide = abs(world_x) + abs(world_y);
 
     // Too close to the lens, or on its way out: it comes apart grain by grain.
     let speck = grainy(pix);
@@ -361,6 +378,18 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
     // The sides fall into their own shade toward the back.
     let deep = in.uv.y * step(0.25, part);
 
+    var art = vec3<f32>(0.0);
+    if (kind == 4 || kind == 7 || kind == 11) {
+        var at = in.uv.xy;
+        if (kind == 7) {
+            // A screen's picture tears sideways now and then, and its lines wobble.
+            let row = floor(in.local.y * 24.0);
+            let tick = floor(g.beat.x * 9.0);
+            let tear = step(0.93, hash2(vec2<f32>(row, tick + in.fx.w)));
+            at.x = at.x + tear * (hash2(vec2<f32>(tick, row)) - 0.5) * 0.12;
+        }
+        art = textureSampleGrad(pictures, smp, at, i32(max(in.fx.z, 0.0) + 0.5), uv_x, uv_y).rgb;
+    }
     if (kind == 4 || kind == 7) {
         // A print, in its own colours or pulled into two tones; or a lit screen.
         let l = sqrt(dot(art, vec3<f32>(0.3, 0.59, 0.11)));
@@ -370,7 +399,7 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         base = mix(in.side.rgb, shown, on);
         if (kind == 7) {
             // Its lines fade out where they are too fine to draw.
-            let fine = fwidth(in.local.y) * 260.0;
+            let fine = (abs(local_x.y) + abs(local_y.y)) * 260.0;
             let lines = 1.0 - 0.28 * (0.5 - 0.5 * sin(in.local.y * 260.0)) * (1.0 - smoothstep(0.8, 2.2, fine));
             let roll = 0.92 + 0.08 * sin(in.local.y * 9.0 + g.beat.x * 5.0);
             let snow = hash2(floor(in.local.xy * vec2<f32>(120.0, 90.0)) + floor(g.beat.x * 24.0));
@@ -396,7 +425,7 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         let cell = vec2<f32>(along * in.fx.z, up * in.fx.z * 0.72);
         let id = floor(cell);
         let f = fract(cell);
-        let px = fwidth(cell) + 1e-4;
+        let px = vec2<f32>(select(wide.x, wide.z, abs(n.x) > 0.5), wide.y * 0.72) * abs(in.fx.z) + 1e-4;
         let front = step(abs(n.y), 0.5) * step(3.3, up);
         let near = 1.0 - smoothstep(0.3, 0.85, max(px.x, px.y));
         let own = fract(in.fx.w * 3.7);
@@ -440,7 +469,7 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
     } else if (kind == 8) {
         // Two colours in stripes along the body.
         let s = in.uv.x * in.fx.z - in.uv.y * in.fx.z * 0.5;
-        let px = fwidth(s);
+        let px = (abs(uv_x.x - uv_x.y * 0.5) + abs(uv_y.x - uv_y.y * 0.5)) * abs(in.fx.z);
         let k = smoothstep(0.5 - px, 0.5 + px, abs(fract(s) - 0.5) * 2.0);
         base = mix(in.color.rgb, in.side.rgb, k);
     } else if (kind == 9) {
@@ -457,7 +486,8 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
             let l = sat((sqrt(dot(art, vec3<f32>(0.3, 0.59, 0.11))) - 0.08) * 1.12);
             let q = vec2<f32>(in.local.x * 0.72 - in.local.y, in.local.x * 0.72 + in.local.y) * in.fx.y;
             let f = length(fract(q) - 0.5);
-            let px = fwidth(q.x) + fwidth(q.y);
+            let run = abs(vec4<f32>(local_x.x, local_x.x, local_y.x, local_y.x) * 0.72 + vec4<f32>(-local_x.y, local_x.y, -local_y.y, local_y.y));
+            let px = (run.x + run.y + run.z + run.w) * abs(in.fx.y);
             let dots = 1.0 - smoothstep(-0.6 * px, 0.6 * px, f - sqrt(1.0 - l) * 0.74);
             let ink = mix(dots, 1.0 - l, smoothstep(0.35, 0.9, px));
             base = mix(in.color.rgb, in.side.rgb, ink);
@@ -476,7 +506,7 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         let at = vec2<f32>(q.x * 0.92 + 0.5 * (row - 2.0 * floor(row * 0.5)), q.y * 2.6);
         let id = floor(at);
         let f = fract(at);
-        let px = fwidth(at) + 1e-4;
+        let px = wide.xy * vec2<f32>(0.92, 2.6) * abs(in.fx.z) + 1e-4;
         let e = min(f, 1.0 - f);
         let wear = noise2(q * 5.0) * 0.05;
         let joint = min(smoothstep(0.03 + wear * 0.6 - px.x, 0.05 + wear * 0.6 + px.x, e.x), smoothstep(0.07 + wear - px.y, 0.12 + wear + px.y, e.y));
@@ -496,12 +526,12 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         // A record. Outward along its face comes from how the radius changes over the picture;
         // the grooves run across that, and each throws the light back in a fan.
         let r = length(in.local.xy) * 2.0;
-        let wx = dpdx(in.world);
-        let wy = dpdy(in.world);
-        let ax = cross(wy, n);
-        let ay = cross(n, wx);
-        let turned = select(-1.0, 1.0, dot(wx, ax) >= 0.0);
-        let outward = normalize((ax * dpdx(r) + ay * dpdy(r)) * turned + n * 1e-5);
+        let run = vec2<f32>(dot(in.local.xy, local_x.xy), dot(in.local.xy, local_y.xy)) * 4.0 / max(r, 1e-3);
+        let px = abs(run.x) + abs(run.y) + 1e-4;
+        let ax = cross(world_y, n);
+        let ay = cross(n, world_x);
+        let turned = select(-1.0, 1.0, dot(world_x, ax) >= 0.0);
+        let outward = normalize((ax * run.x + ay * run.y) * turned + n * 1e-5);
         let along = cross(n, outward);
         let h = normalize(g.light.xyz + v);
         let across = dot(along, h);
@@ -509,10 +539,9 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         // No groove is quite like the next: the fans shimmer as it turns.
         let own = 0.72 + 0.4 * noise2(vec2<f32>(round * 5.0, r * 34.0)) + 0.16 * noise2(vec2<f32>(round * 22.0 + 9.0, r * 90.0));
         let fan = pow(max(1.0 - across * across, 0.0), 26.0) * own + 0.22 * pow(max(1.0 - across * across, 0.0), 4.0);
-        let fine = 1.0 - smoothstep(0.25, 0.7, fwidth(r) * 60.0);
+        let fine = 1.0 - smoothstep(0.25, 0.7, px * 60.0);
         let groove = 1.0 - 0.35 * fine * (0.5 + 0.5 * sin(r * 380.0));
         // Between the songs, at the rim and round the label it is smooth.
-        let px = fwidth(r) + 1e-4;
         var bare = max(smoothstep(0.965 - px, 0.965 + px, r), 1.0 - smoothstep(0.4 - px, 0.4 + px, r));
         bare = max(bare, line(r - 0.53, 0.006, px));
         bare = max(bare, line(r - 0.655, 0.006, px));
@@ -595,7 +624,7 @@ fn cloud(p: vec2<f32>) -> f32 {
 }
 
 // Everything behind the set, looking along `d`.
-fn heavens(d: vec3<f32>, pix: vec2<f32>) -> vec3<f32> {
+fn heavens(d: vec3<f32>) -> vec3<f32> {
     let kind = g.sky_high.w;
     var c = sky(d);
     let toward = dot(d, g.sun.xyz);
@@ -617,9 +646,10 @@ fn heavens(d: vec3<f32>, pix: vec2<f32>) -> vec3<f32> {
         // Rays fanning out from the sun.
         let side = normalize(cross(g.sun.xyz, vec3<f32>(0.0, 1.0, 0.0)));
         let up = cross(side, g.sun.xyz);
-        let a = atan2(dot(d, up), dot(d, side)) / TAU;
-        let q = fract((a + g.beat.x * 0.006 * g.song.z) * 18.0);
-        let w = fwidth(a * 18.0);
+        let at = vec2<f32>(dot(d, side), dot(d, up));
+        let q = fract((atan2(at.y, at.x) / TAU + g.beat.x * 0.006 * g.song.z) * 18.0);
+        // How much of a ray one pixel spans.
+        let w = 7.2 * length(g.right.xyz) * g.screen.z / max(length(at), 1e-3);
         let ray = smoothstep(0.5 - w, 0.5 + w, abs(q - 0.5) * 2.0);
         c = mix(c, g.sky_high.rgb, ray * smoothstep(0.999, 0.94, toward) * step(0.0, toward));
     } else if (kind > 2.5 && kind < 3.5) {
@@ -643,7 +673,7 @@ fn heavens(d: vec3<f32>, pix: vec2<f32>) -> vec3<f32> {
 fn fs_sky(in: Full) -> @location(0) vec4<f32> {
     let q = in.uv * 2.0 - 1.0;
     let d = normalize(g.fwd.xyz + g.right.xyz * q.x - g.up.xyz * q.y);
-    return vec4<f32>(heavens(d, in.clip.xy), 400.0);
+    return vec4<f32>(heavens(d), 400.0);
 }
 
 // ----------------------------------------------------------------------------------- floor
@@ -710,7 +740,10 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
     let kind = i32(g.ground.z + 0.5);
     let p = in.world.xz;
     let q = p / max(g.ground.w, 0.01);
-    let px = max(fwidth(q.x), fwidth(q.y));
+    let p_x = dpdx(p);
+    let p_y = dpdy(p);
+    let wide = abs(p_x) + abs(p_y);
+    let px = max(wide.x, wide.y) / max(g.ground.w, 0.01);
     var base = g.ground_a.rgb;
     var n = vec3<f32>(0.0, 1.0, 0.0);
     var rough = 0.35;
@@ -738,8 +771,8 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         mirror = mirror * mix(0.55, 1.0, wet);
         rough = mix(0.9, 0.12, wet);
         // Lane marks, worn.
-        let lane = line(p.x, 0.09, fwidth(p.x)) * step(0.45, fract(p.y * 0.16)) ;
-        let kerb = line(abs(p.x) - g.ground.w, 0.07, fwidth(p.x));
+        let lane = line(p.x, 0.09, wide.x) * step(0.45, fract(p.y * 0.16)) ;
+        let kerb = line(abs(p.x) - g.ground.w, 0.07, wide.x);
         base = mix(base, g.ground_b.rgb, max(lane, kerb) * 0.75 * (0.4 + 0.6 * grit));
         // It is never quite flat, and rain rings on it.
         n = vec3<f32>((n1 - 0.5) * 0.12, 1.0, (noise2(p * 0.9 + 40.0) - 0.5) * 0.12);
@@ -765,9 +798,10 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         rough = 0.6;
     } else if (kind == 6) {
         // Rings about the light, one following another out.
-        let r = length(p - g.pool.xy);
+        let out = p - g.pool.xy;
+        let r = length(out);
         let s = r / max(g.ground.w, 0.01) - g.beat.x * 0.25 * g.song.z;
-        let w = fwidth(s);
+        let w = (abs(dot(out, p_x)) + abs(dot(out, p_y))) / max(r * g.ground.w, 1e-3);
         let k = smoothstep(0.5 - w, 0.5 + w, abs(fract(s) - 0.5) * 2.0);
         base = mix(base, g.ground_b.rgb, k);
     } else if (kind == 7) {
@@ -787,23 +821,29 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
     var c = base * (g.high.rgb + g.key.rgb * facing * lit) * (1.0 + pool);
 
     // What stands on it, upside down in it.
-    let bend = n.xz * vec2<f32>(0.10, 0.22);
-    let suv = clamp(pix * g.screen.zw + bend, vec2<f32>(0.002), vec2<f32>(0.998));
-    var seen = textureSampleLevel(mirror_sharp, smp, suv, 0.0);
-    if (rough > 0.06) {
-        // Rough ground draws what it mirrors out toward the eye.
-        var soft = vec4<f32>(0.0);
-        for (var i = 0; i < 5; i = i + 1) {
-            let o = vec2<f32>(0.0, (f32(i) - 1.6) * 0.045 * rough);
-            soft = soft + textureSampleLevel(mirror_soft, smp, clamp(suv + o, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
-        }
-        seen = mix(seen, soft * 0.2, smoothstep(0.05, 0.4, rough));
-    }
-    let r = reflect(-v, n);
-    let behind = heavens(normalize(vec3<f32>(r.x, max(r.y, 0.01), r.z)), pix);
-    let there = mix(behind, seen.rgb / max(seen.a, 0.02), sat(seen.a));
     let fresnel = mix(select(0.25, 0.42, kind == 3), 1.0, pow(sat(1.0 - dot(n, v)), 3.0));
-    c = mix(c, there, sat(mirror * fresnel));
+    let share = sat(mirror * fresnel);
+    if (share > 0.004) {
+        let bend = n.xz * vec2<f32>(0.10, 0.22);
+        let suv = clamp(pix * g.screen.zw + bend, vec2<f32>(0.002), vec2<f32>(0.998));
+        var seen = textureSampleLevel(mirror_sharp, smp, suv, 0.0);
+        if (rough > 0.06) {
+            // Rough ground draws what it mirrors out toward the eye.
+            var soft = vec4<f32>(0.0);
+            for (var i = 0; i < 5; i = i + 1) {
+                let o = vec2<f32>(0.0, (f32(i) - 1.6) * 0.045 * rough);
+                soft = soft + textureSampleLevel(mirror_soft, smp, clamp(suv + o, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+            }
+            seen = mix(seen, soft * 0.2, smoothstep(0.05, 0.4, rough));
+        }
+        var there = seen.rgb / max(seen.a, 0.02);
+        if (seen.a < 0.996) {
+            // The sky, where nothing stands before it.
+            let r = reflect(-v, n);
+            there = mix(heavens(normalize(vec3<f32>(r.x, max(r.y, 0.01), r.z))), there, sat(seen.a));
+        }
+        c = mix(c, there, share);
+    }
     if (kind == 4) {
         let h = normalize(g.light.xyz + v);
         c = c + g.key.rgb * pow(max(dot(n, h), 0.0), 380.0) * 2.0 * lit;
@@ -823,7 +863,8 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
 fn fs_clear(in: VOut) -> @location(0) vec4<f32> {
     let kind = i32(in.mat.x + 0.5);
     let q = in.uv.xy * 2.0 - 1.0;
-    let art = textureSampleGrad(pictures, smp, in.uv.xy, i32(max(in.fx.z, 0.0) + 0.5), dpdx(in.uv.xy), dpdy(in.uv.xy)).rgb;
+    let uv_x = dpdx(in.uv.xy);
+    let uv_y = dpdy(in.uv.xy);
     let far = length(in.world - g.eye.xyz);
     var a = in.color.a;
     var c = in.color.rgb;
@@ -840,7 +881,7 @@ fn fs_clear(in: VOut) -> @location(0) vec4<f32> {
     } else if (kind == 2) {
         // A ring.
         let r = length(q);
-        let w = fwidth(r);
+        let w = (abs(dot(q, uv_x)) + abs(dot(q, uv_y))) * 2.0 / max(r, 1e-3);
         a = a * smoothstep(in.fx.z - w, in.fx.z + w, r) * smoothstep(1.0, 1.0 - w * 2.0 - 0.01, r);
     } else if (kind == 3) {
         // A streak: sharp at its head, gone at its tail.
@@ -856,6 +897,7 @@ fn fs_clear(in: VOut) -> @location(0) vec4<f32> {
         a = a * (s + exp(-dot(q, q) * 26.0)) * smoothstep(1.0, 0.6, max(abs(q.x), abs(q.y)));
     } else if (kind == 7) {
         // A picture.
+        let art = textureSampleGrad(pictures, smp, in.uv.xy, i32(max(in.fx.z, 0.0) + 0.5), uv_x, uv_y).rgb;
         c = mix(art, mix(in.side.rgb, in.color.rgb, dot(art, vec3<f32>(0.3, 0.59, 0.11))), in.fx.y);
     } else if (kind == 8) {
         // A pane of glass.

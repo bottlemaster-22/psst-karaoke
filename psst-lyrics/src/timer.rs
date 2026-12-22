@@ -2,7 +2,7 @@
 //! pass. Results arrive a frame or two late and never make the CPU wait for the GPU.
 
 use std::{
-    cell::Cell,
+    cell::RefCell,
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc,
@@ -21,7 +21,8 @@ const READY: u8 = 2;
 struct Slot {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
-    stamps: u32,
+    /// What the passes it times are called, in order.
+    passes: Vec<&'static str>,
 }
 
 /// Times the render passes of each frame on the GPU.
@@ -29,9 +30,12 @@ pub struct GpuTimer {
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     slots: Vec<Slot>,
-    used: Cell<u32>,
+    /// What the passes timed so far in this frame are called.
+    passes: RefCell<Vec<&'static str>>,
     next: usize,
     period_ns: f64,
+    /// Milliseconds by pass since somebody last asked.
+    parts: Vec<(&'static str, f32)>,
 }
 
 impl GpuTimer {
@@ -61,26 +65,28 @@ impl GpuTimer {
                     mapped_at_creation: false,
                 }),
                 state: Arc::new(AtomicU8::new(FREE)),
-                stamps: 0,
+                passes: Vec::new(),
             })
             .collect();
         Some(Self {
             set,
             resolve,
             slots,
-            used: Cell::new(0),
+            passes: RefCell::default(),
             next: 0,
             period_ns: queue.get_timestamp_period() as f64,
+            parts: Vec::new(),
         })
     }
 
     /// Timestamp writes for one more render pass of this frame, while there is room.
-    pub fn pass(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        let at = self.used.get();
+    pub fn pass(&self, name: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let mut passes = self.passes.borrow_mut();
+        let at = passes.len() as u32 * 2;
         if at + 2 > CAPACITY {
             return None;
         }
-        self.used.set(at + 2);
+        passes.push(name);
         Some(wgpu::RenderPassTimestampWrites {
             query_set: &self.set,
             beginning_of_pass_write_index: Some(at),
@@ -92,15 +98,18 @@ impl GpuTimer {
     /// submission. Gives the slot to pass to [`Self::submitted`], or `None` when this frame goes
     /// untimed because every readback is still busy.
     pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<usize> {
-        let used = self.used.replace(0);
         let index = self.next;
         let slot = &mut self.slots[index];
-        if used == 0 || slot.state.load(Ordering::Acquire) != FREE {
+        let passes = self.passes.get_mut();
+        if passes.is_empty() || slot.state.load(Ordering::Acquire) != FREE {
+            passes.clear();
             return None;
         }
+        let used = passes.len() as u32 * 2;
         encoder.resolve_query_set(&self.set, 0..used, &self.resolve, 0);
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &slot.buffer, 0, used as u64 * 8);
-        slot.stamps = used;
+        slot.passes.clear();
+        slot.passes.append(passes);
         self.next = (index + 1) % RING;
         Some(index)
     }
@@ -111,7 +120,7 @@ impl GpuTimer {
         slot.state.store(MAPPING, Ordering::Release);
         let state = slot.state.clone();
         slot.buffer
-            .slice(..slot.stamps as u64 * 8)
+            .slice(..slot.passes.len() as u64 * 16)
             .map_async(wgpu::MapMode::Read, move |result| {
                 state.store(if result.is_ok() { READY } else { FREE }, Ordering::Release);
             });
@@ -127,19 +136,31 @@ impl GpuTimer {
             }
             if let Ok(data) = slot
                 .buffer
-                .slice(..slot.stamps as u64 * 8)
+                .slice(..slot.passes.len() as u64 * 16)
                 .get_mapped_range()
             {
                 let stamps: &[u64] = bytemuck::cast_slice(&data[..]);
-                let ticks: u64 = stamps
-                    .chunks_exact(2)
-                    .map(|pair| pair[1].saturating_sub(pair[0]))
-                    .sum();
-                frames.push((ticks as f64 * self.period_ns / 1e6) as f32);
+                let mut frame = 0.0;
+                for (pair, name) in stamps.chunks_exact(2).zip(&slot.passes) {
+                    let ticks = pair[1].saturating_sub(pair[0]);
+                    let ms = (ticks as f64 * self.period_ns / 1e6) as f32;
+                    frame += ms;
+                    match self.parts.iter_mut().find(|p| p.0 == *name) {
+                        Some(part) => part.1 += ms,
+                        None => self.parts.push((name, ms)),
+                    }
+                }
+                frames.push(frame);
             }
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
         }
         frames
+    }
+
+    /// GPU milliseconds spent on each kind of pass since the last call, over all the frames
+    /// [`Self::collect`] gave in between.
+    pub fn parts(&mut self) -> Vec<(&'static str, f32)> {
+        std::mem::take(&mut self.parts)
     }
 }

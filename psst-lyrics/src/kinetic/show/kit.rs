@@ -76,6 +76,11 @@ fn torn(seed: u32, rough: f32, corner: f32, foot: f32) -> Mesh {
     mesh
 }
 
+/// How far a ring of `n` corners strays from a circle `r` in radius.
+fn strays(n: usize, r: f32) -> f32 {
+    r * (1.0 - (std::f32::consts::PI / n as f32).cos())
+}
+
 impl Kit {
     /// What a mesh of the kit is called, for whoever checks the staging.
     pub fn name(&self, id: MeshId) -> &'static str {
@@ -171,15 +176,31 @@ impl Kit {
         for v in &mut ray.vertices {
             v.pos[1] -= 0.5;
         }
+        // Round shapes come in several cuts: a fine one for what fills the picture, coarse
+        // ones for a head in a crowd.
+        let mut cuts = |all: Vec<(Mesh, f32)>| engine.add_cuts(&all.iter().map(|(m, strays)| (m, *strays)).collect::<Vec<_>>());
+        let bevel = 0.07;
+        let block = cuts(vec![
+            (mesh::rounded_cube(bevel, 2), strays(16, bevel)),
+            (mesh::rounded_cube(bevel, 1), strays(8, bevel)),
+            // Its corners are off by this much.
+            (mesh::cube(), bevel * 0.73),
+        ]);
+        let drum = cuts([96, 56, 32, 18, 10].map(|n| (mesh::cylinder(n), strays(n, 0.5))).into());
+        let cone = cuts([72, 40, 22, 12].map(|n| (mesh::cone(n, 0.5, 0.0), strays(n, 0.5))).into());
+        let ball = cuts([(72, 44), (40, 24), (26, 16), (17, 10), (10, 7)].map(|(a, d)| (mesh::sphere(a, d), strays(a.min(d * 2), 0.5))).into());
+        let ring = |thin: f32, all: [(usize, usize); 4]| all.map(|(a, t)| (mesh::torus(a, t, thin), strays(a, 0.5 + thin).max(strays(t, thin)))).into();
+        let donut = cuts(ring(0.16, [(72, 28), (48, 18), (28, 11), (16, 7)]));
+        let hoop = cuts(ring(0.012, [(96, 10), (64, 7), (36, 5), (20, 3)]));
         Self {
             quad: engine.add(&mesh::quad()),
             cube: engine.add(&mesh::cube()),
-            block: engine.add(&mesh::rounded_cube(0.07)),
-            drum: engine.add(&mesh::cylinder(56)),
-            cone: engine.add(&mesh::cone(48, 0.5, 0.0)),
-            ball: engine.add(&mesh::sphere(40, 24)),
-            donut: engine.add(&mesh::torus(56, 20, 0.16)),
-            hoop: engine.add(&mesh::torus(72, 8, 0.012)),
+            block,
+            drum,
+            cone,
+            ball,
+            donut,
+            hoop,
             pipe: engine.add(&mesh::tube(48)),
             arch: engine.add(&gate(&round)),
             gothic: engine.add(&gate(&pointed)),

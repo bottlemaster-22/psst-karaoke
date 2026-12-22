@@ -579,7 +579,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: timer.and_then(|t| t.pass()),
+                timestamp_writes: timer.and_then(|t| t.pass("backdrop")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -601,7 +601,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: timer.and_then(|t| t.pass()),
+                timestamp_writes: timer.and_then(|t| t.pass("lyrics")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
