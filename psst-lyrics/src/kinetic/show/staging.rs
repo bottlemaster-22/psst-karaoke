@@ -1035,9 +1035,13 @@ impl Stager<'_> {
             return self.poster(order);
         }
         let em = size / cap;
-        let gap = 0.9;
+        // Seen on the slant a gap closes up, and deep letters lean into it.
+        let gap = size * 0.72;
         let total: f32 = words.iter().map(|(_, w)| w.width() * em + gap).sum();
-        let radius = (total / (std::f32::consts::TAU * 0.86)).max(4.2);
+        // No word goes so far round that its ends turn away.
+        let widest = words.iter().map(|(_, w)| w.width() * em).fold(0.0, f32::max);
+        let radius = (total / (std::f32::consts::TAU * 0.86)).max(4.2).max(widest / 1.3);
+        let mut turns = Vec::new();
         let dir = 1.0;
         let mut along = 0.0;
         let ups = 1.0;
@@ -1045,6 +1049,7 @@ impl Stager<'_> {
             let half = w.width() * em * 0.5;
             along += half;
             let theta = along / radius * dir;
+            turns.push(theta);
             let y = ups + w.mid().y * em;
             let m = Mat4::from_rotation_y(theta) * Mat4::from_translation(Vec3::new(0.0, y, radius));
             let mut p = self.piece(*i, w.clone(), em, m, false);
@@ -1069,8 +1074,18 @@ impl Stager<'_> {
             } else if let Some(l) = st.looks.last_mut() {
                 l.points.end = z;
                 l.turn[0] = (l.turn[0] + theta) * 0.5;
+                // Its neighbours are in the picture already.
+                l.zoom = 0.88;
             }
             along += half + gap;
+        }
+        // What has gone round the bend folds up rather than leave its last letters there, once
+        // the next word has landed.
+        for (p, theta) in st.pieces.iter_mut().zip(turns) {
+            if let Some(l) = st.looks.iter().find(|l| l.at > p.sung && l.turn[0] - theta > 0.85) {
+                p.off = (l.at + 0.36).max(p.on + 0.3);
+                p.go = Go::Fold;
+            }
         }
         // Two hoops of light, over and under the words.
         let mut light = self.style.key.body(Mat4::IDENTITY);

@@ -590,8 +590,9 @@ fn shade(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, pix: vec
     if (facing > 0.0) { lit = shadow(world, n, pix) * mix(gobo(world), 1.0, sat(keep * 1.45)); }
     let around = mix(g.low.rgb, g.high.rgb, n.y * 0.5 + 0.5);
     var c = base * (around + g.key.rgb * facing * lit);
-    // A face that is read keeps its own colour, only shaded by what falls across it.
-    c = mix(c, base * (0.5 + 0.5 * max(lit, 0.35 * f32(facing <= 0.0))), keep);
+    // A face that is read keeps its own colour, only shaded by what falls across it. Round
+    // things turn away from the light little by little.
+    c = mix(c, base * (0.5 + 0.5 * mix(0.35, lit, smoothstep(0.0, 0.18, facing))), keep);
     c = c * mix(1.0, 0.42, deep * deep);
     if (gloss > 0.0) {
         let h = normalize(g.light.xyz + v);
