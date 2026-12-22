@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Timestamps one frame can hold: a begin and an end for each render pass.
-const CAPACITY: u32 = 16;
+const CAPACITY: u32 = 48;
 /// Frames whose timings can be on their way back at once.
 const RING: usize = 3;
 

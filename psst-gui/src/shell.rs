@@ -446,7 +446,9 @@ impl Running {
             self.egui_dirty = true;
         }
         if let (Some(perf), Some(timer)) = (&mut self.perf, &mut self.timer) {
-            perf.gpu(timer.collect(&self.gpu.device));
+            let frames = timer.collect(&self.gpu.device);
+            self.app.lyrics.timed(&frames);
+            perf.gpu(frames);
         }
         if self.minimized {
             return false;
@@ -708,7 +710,9 @@ impl Running {
         }
         let perf = self.perf.as_mut()?;
         if let Some(timer) = &mut self.timer {
-            perf.gpu(timer.collect(&self.gpu.device));
+            let frames = timer.collect(&self.gpu.device);
+            self.app.lyrics.timed(&frames);
+            perf.gpu(frames);
         }
         if let Some(report) = perf.tick(self.timer.is_some()) {
             self.app.perf = Some(report);

@@ -19,6 +19,7 @@ mod scene;
 mod sdf;
 mod settings;
 mod shot;
+pub mod space;
 mod spring;
 mod stage;
 mod text;

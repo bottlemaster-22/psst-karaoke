@@ -2,36 +2,52 @@
 //! frame by frame from the song time, inside Psst's own window.
 
 pub mod art;
-mod compose;
 pub mod director;
 pub mod film;
 pub mod hearing;
 mod lexicon;
 pub mod music;
 pub mod palette;
-mod render;
+mod show;
 
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 
-pub use compose::{current_shot, Options, Pace};
 pub use director::{direct, FilmInput, PictureInput};
 pub use film::*;
+pub use show::{current_shot, Options, Pace};
 
 use crate::{
     clock::Clock,
     cover::Photo,
+    space::{Engine, Governor},
     text::TextEngine,
 };
 
-/// Time each frame may spend laying out the words of the shots ahead.
-const PREFETCH_BUDGET: Duration = Duration::from_micros(1500);
+/// What every film needs before the first frame: the shaders, the faces, the solids. Making it
+/// takes a moment, so make it off the interface's thread and keep it.
+pub struct Backstage {
+    engine: Engine,
+    show: show::Show,
+    text: TextEngine,
+}
+
+impl Backstage {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let mut engine = Engine::new(device, queue, format);
+        Self {
+            show: show::Show::new(&mut engine),
+            engine,
+            text: TextEngine::with_fonts(&FONT_FILES),
+        }
+    }
+}
 
 pub struct Kinetic {
-    renderer: render::Renderer,
-    composer: compose::Composer,
+    engine: Engine,
+    show: show::Show,
     text: TextEngine,
     clock: Clock,
     film: Option<Arc<Film>>,
@@ -45,27 +61,16 @@ pub struct Kinetic {
     pending_seek: Option<(f64, Instant)>,
     /// Something changed that a paused frame should show.
     dirty: bool,
+    /// Keeps what it costs near a set share of the graphics card.
+    governor: Option<Governor>,
 }
 
 impl Kinetic {
-    /// `text` should come from [`TextEngine::with_fonts`] with [`FONT_FILES`]; building one
-    /// takes a moment, so make it off the UI thread.
-    pub fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        mut text: TextEngine,
-    ) -> Self {
-        let renderer = render::Renderer::new(device, queue, format);
-        text.atlas.max_size = renderer.max_texture_side().min(4096);
-        if text.atlas.size() < 2048 {
-            text.atlas.reset(2048);
-        }
+    pub fn new(stage: Backstage, width: u32, height: u32) -> Self {
+        let Backstage { engine, show, text } = stage;
         Self {
-            renderer,
-            composer: compose::Composer::new(),
+            show,
+            engine,
             text,
             clock: Clock::new(),
             film: None,
@@ -76,19 +81,40 @@ impl Kinetic {
             last_t: 0.0,
             pending_seek: None,
             dirty: true,
+            governor: None,
         }
     }
 
-    /// Gives the text engine back with an empty atlas, freeing every GPU resource.
-    pub fn into_text(mut self) -> TextEngine {
-        let size = self.text.atlas.size().min(2048);
-        self.text.atlas.reset(size);
-        self.text
+    /// From here on it watches what its frames cost and draws more coarsely when that is too
+    /// much for the card. `step` holds it at one of the steps instead, 0 the finest.
+    pub fn guard(&mut self, step: Option<usize>) {
+        let governor = self
+            .governor
+            .get_or_insert_with(|| Governor::new(self.engine.device(), self.engine.queue()));
+        governor.pin(step);
     }
 
-    /// The text engine every Dynamic Lyrics view needs.
-    pub fn text_engine() -> TextEngine {
-        TextEngine::with_fonts(&FONT_FILES)
+    /// GPU milliseconds of frames that were timed with a timer from outside.
+    pub fn timed(&mut self, frames: &[f32]) {
+        if let Some(governor) = &mut self.governor {
+            governor.note(frames);
+        }
+    }
+
+    /// The step it draws at just now, 0 the finest.
+    pub fn step(&self) -> usize {
+        self.engine.step()
+    }
+
+    /// Gives back what the next film can use, and frees the rest.
+    pub fn into_backstage(mut self) -> Backstage {
+        self.show.set_film(None, &mut self.engine);
+        self.engine.rest();
+        Backstage {
+            engine: self.engine,
+            show: self.show,
+            text: self.text,
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -112,52 +138,28 @@ impl Kinetic {
             return;
         }
         if photos.is_empty() {
-            self.renderer.set_photos(&[crate::cover::placeholder().photo()]);
+            self.engine.set_photos(&[crate::cover::placeholder().photo()]);
         } else {
-            self.renderer.set_photos(photos);
+            self.engine.set_photos(photos);
         }
+        self.show.set_film(film.as_deref(), &mut self.engine);
         self.film = film;
         self.dirty = true;
     }
 
-    /// How many quads the last frame drew.
-    pub fn quads(&self) -> usize {
-        self.composer.instances.len()
+    /// Plays every film from here on in one world or one staging, by name, to look at it.
+    pub fn rehearse(&mut self, world: &str, staging: &str) {
+        self.show.rehearse(world, staging);
     }
 
-    /// The screens' worth of pixels the last frame's quads cover, by what they paint.
-    pub(crate) fn coverage_by_paint(&self) -> [f32; 20] {
-        let (w, h) = (self.width as f32, self.height as f32);
-        let mut out = [0.0f32; 20];
-        for q in &self.composer.instances {
-            let (sin, cos) = q.xform[0].sin_cos();
-            let (sin, cos) = (sin.abs(), cos.abs());
-            let hx = (cos * q.size[0] + sin * q.size[1]) * 0.5;
-            let hy = (sin * q.size[0] + cos * q.size[1]) * 0.5;
-            let x = ((q.center[0] + hx).min(w) - (q.center[0] - hx).max(0.0)).max(0.0);
-            let y = ((q.center[1] + hy).min(h) - (q.center[1] - hy).max(0.0)).max(0.0);
-            let paint = (q.xform[2] + 0.5) as usize;
-            out[paint.min(19)] += x * y * (q.size[0] * q.size[1]) / (4.0 * hx * hy).max(1e-6) / (w * h).max(1.0);
-        }
-        out
+    /// Which world and staging play at `t`.
+    pub fn describe(&self, t: f32) -> String {
+        self.film.as_ref().map_or(String::new(), |f| self.show.describe(f, t))
     }
 
-    /// The pixels the last frame's quads cover on screen, as a multiple of the screen: the
-    /// fragment work it asked of the GPU.
-    pub(crate) fn coverage(&self) -> f32 {
-        let (w, h) = (self.width as f32, self.height as f32);
-        let mut covered = 0.0;
-        for q in &self.composer.instances {
-            let (sin, cos) = q.xform[0].sin_cos();
-            let (sin, cos) = (sin.abs(), cos.abs());
-            let hx = (cos * q.size[0] + sin * q.size[1]) * 0.5;
-            let hy = (sin * q.size[0] + cos * q.size[1]) * 0.5;
-            let x = ((q.center[0] + hx).min(w) - (q.center[0] - hx).max(0.0)).max(0.0);
-            let y = ((q.center[1] + hy).min(h) - (q.center[1] - hy).max(0.0)).max(0.0);
-            // A turned quad fills only part of its box.
-            covered += x * y * (q.size[0] * q.size[1]) / (4.0 * hx * hy).max(1e-6);
-        }
-        covered / (w * h).max(1.0)
+    /// How many bodies the last frame drew beside its set.
+    pub fn bodies(&self) -> usize {
+        self.show.bodies()
     }
 
     pub fn film(&self) -> Option<&Arc<Film>> {
@@ -213,22 +215,22 @@ impl Kinetic {
     pub fn set_offsets_ms(&mut self, all_ms: i32, song_ms: i32) {
         let offset = -(all_ms as f64) / 1000.0;
         let shift = song_ms as f32 / 1000.0;
-        if (offset - self.clock.offset).abs() > 1e-6 || shift != self.composer.music_shift {
+        if (offset - self.clock.offset).abs() > 1e-6 || shift != self.show.music_shift {
             self.clock.offset = offset;
-            self.composer.music_shift = shift;
+            self.show.music_shift = shift;
             self.dirty = true;
         }
     }
 
     /// The beat heard live while the song plays, for a film made without hearing it.
     pub fn set_live_music(&mut self, music: Option<Arc<music::Music>>) {
-        let same = match (&self.composer.live, &music) {
+        let same = match (&self.show.live, &music) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
         if !same {
-            self.composer.live = music;
+            self.show.set_live(music);
             self.dirty = true;
         }
     }
@@ -248,57 +250,40 @@ impl Kinetic {
 
     /// [`Self::render`], timing its passes on the GPU with `timer`.
     pub fn render_timed(&mut self, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
-        let frame = self.build_frame();
-        self.draw_frame(target, frame, timer);
+        let mut governor = self.governor.take();
+        if let Some(governor) = &mut governor {
+            let step = governor.step(self.engine.device());
+            self.engine.set_step(step);
+        }
+        self.build_frame();
+        match (timer, &mut governor) {
+            (None, Some(governor)) => {
+                self.draw_frame(target, governor.timer());
+                governor.sent(self.engine.device(), self.engine.queue());
+            }
+            _ => self.draw_frame(target, timer),
+        }
+        self.governor = governor;
     }
 
-    /// The CPU half of a frame: lays out the words at the clock's time and builds the quads.
-    /// Returns that time and the colour to clear to.
-    pub(crate) fn build_frame(&mut self) -> (f32, [f32; 3]) {
+    /// The CPU half of a frame: puts everything in its place at the clock's time.
+    pub(crate) fn build_frame(&mut self) {
         self.last_render = Some(Instant::now());
         self.dirty = false;
-        let size = [self.width as f32, self.height as f32];
         let t = self.clock.now() as f32;
         self.last_t = t;
-        let Some(film) = self.film.clone() else {
-            self.composer.instances.clear();
-            self.composer.runs.clear();
-            return (t, [0.047, 0.047, 0.051]);
-        };
-        self.composer
-            .prefetch(&film, &mut self.text, t, PREFETCH_BUDGET);
-        let before = self.text.atlas.generation;
-        let mut clear = self
-            .composer
-            .compose(&film, &mut self.text, t, size, &self.options);
-        if self.text.atlas.generation != before {
-            // The atlas started over while laying out: build the frame again on the new one.
-            clear = self
-                .composer
-                .compose(&film, &mut self.text, t, size, &self.options);
+        if let Some(film) = self.film.clone() {
+            let size = [self.width as f32, self.height as f32];
+            self.show.compose(&film, &mut self.text, &mut self.engine, t, size, &self.options);
         }
-        (t, clear)
     }
 
     /// The GPU half: uploads what changed and records and submits the passes.
-    pub(crate) fn draw_frame(
-        &mut self,
-        target: &wgpu::TextureView,
-        (t, clear): (f32, [f32; 3]),
-        timer: Option<&crate::GpuTimer>,
-    ) {
-        let size = [self.width as f32, self.height as f32];
-        self.renderer.sync_atlas(&mut self.text.atlas);
-        self.renderer.render(
-            target,
-            size,
-            t,
-            clear,
-            &self.composer.instances,
-            &self.composer.runs,
-            self.composer.grade,
-            timer,
-        );
+    pub(crate) fn draw_frame(&mut self, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
+        let screen = (self.width, self.height);
+        if self.film.is_none() || !self.show.draw(&mut self.engine, target, screen, timer) {
+            self.engine.blank(target, [0.0037, 0.0037, 0.004]);
+        }
     }
 
     /// When the next frame is due. While words come on, the beat kicks or a cut lands, at the
@@ -313,11 +298,11 @@ impl Kinetic {
         if self.film.is_none() || !self.clock.playing() {
             return None;
         }
-        let cap = cap_hz.min(refresh_hz).max(1.0);
+        let cap = cap_hz.min(refresh_hz).min(self.engine.detail().fps).max(1.0);
         // A whole number of display refreshes per frame keeps the motion even.
         let every = |fps: f64| (refresh_hz / fps.min(cap)).round().max(1.0) / refresh_hz;
         let t = self.clock.now() as f32;
-        let pace = self.composer.pace;
+        let pace = self.show.pace;
         let drift = (pace.drift > 0.0).then(|| every(pace.drift as f64) as f32);
         let due = next_due(pace, t, self.last_t, every(cap) as f32, drift);
         let last = self.last_render.unwrap_or(now);
@@ -327,7 +312,7 @@ impl Kinetic {
 
     /// How soon the picture last drawn changes.
     pub fn pace(&self) -> Pace {
-        self.composer.pace
+        self.show.pace
     }
 }
 

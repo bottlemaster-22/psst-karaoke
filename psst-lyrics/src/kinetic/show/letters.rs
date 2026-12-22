@@ -1,0 +1,257 @@
+//! Words as solid letters: shaped once, cut from their outlines once, drawn as often as
+//! wanted. Everything here is measured in ems, from a word's start on its baseline, y up.
+
+use std::{collections::HashMap, sync::Arc};
+
+use cosmic_text::{CacheKey, Weight};
+use glam::Vec2;
+
+use crate::{
+    kinetic::film::Face,
+    space::{
+        mesh::{self, Body},
+        Engine, MeshId,
+    },
+    text::{TextEngine, OUTLINE_SIZE},
+};
+
+/// How a letter is made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Make {
+    /// A solid body with a rounded edge.
+    #[default]
+    Solid,
+    /// A glass tube along its outline.
+    Tube,
+    /// Its face alone.
+    Flat,
+}
+
+struct Glyph {
+    rings: Vec<Vec<Vec2>>,
+    /// Its box: left, bottom, right, top.
+    ink: [f32; 4],
+    delicate: bool,
+    /// Its meshes, by [`Make`], once needed.
+    meshes: [Option<Option<MeshId>>; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Letter {
+    pub glyph: u32,
+    /// Where its origin goes.
+    pub at: Vec2,
+    /// The middle of its box.
+    pub mid: Vec2,
+    /// Half its box.
+    pub half: Vec2,
+}
+
+/// A word ready to be placed.
+#[derive(Clone, Debug, Default)]
+pub struct Word {
+    pub letters: Vec<Letter>,
+    /// The box round all its letters: left, bottom, right, top.
+    pub ink: [f32; 4],
+}
+
+impl Word {
+    pub fn width(&self) -> f32 {
+        self.ink[2] - self.ink[0]
+    }
+
+    pub fn height(&self) -> f32 {
+        self.ink[3] - self.ink[1]
+    }
+
+    pub fn mid(&self) -> Vec2 {
+        Vec2::new((self.ink[0] + self.ink[2]) * 0.5, (self.ink[1] + self.ink[3]) * 0.5)
+    }
+}
+
+/// What a typeface measures.
+#[derive(Clone, Copy, Debug)]
+pub struct Sizes {
+    /// The height of its capitals, or of its small letters with their ascenders.
+    pub cap: f32,
+    pub space: f32,
+}
+
+#[derive(Default)]
+pub struct Letters {
+    glyphs: Vec<Glyph>,
+    by_key: HashMap<(CacheKey, bool), Option<u32>>,
+    words: HashMap<(Face, String), Option<Arc<Word>>>,
+    sizes: HashMap<Face, Sizes>,
+}
+
+impl Letters {
+    /// `raw` as `face` shows it, or `None` when nothing of it can be drawn.
+    pub fn word(&mut self, text: &mut TextEngine, face: Face, raw: &str) -> Option<Arc<Word>> {
+        let shown = shown(face, raw);
+        if shown.is_empty() {
+            return None;
+        }
+        let key = (face, shown);
+        if let Some(word) = self.words.get(&key) {
+            return word.clone();
+        }
+        let word = self.cut(text, face, &key.1).map(Arc::new);
+        self.words.insert(key, word.clone());
+        word
+    }
+
+    /// A pictogram.
+    pub fn icon(&mut self, text: &mut TextEngine, icon: char) -> Option<Arc<Word>> {
+        let mut buf = [0u8; 4];
+        self.word(text, Face::Emoji, icon.encode_utf8(&mut buf))
+    }
+
+    pub fn sizes(&mut self, text: &mut TextEngine, face: Face) -> Sizes {
+        if let Some(s) = self.sizes.get(&face) {
+            return *s;
+        }
+        let weight = Weight(face.weight());
+        let mut width = |s: &str| text.shape(s, face.family(), face.italic(), weight).1;
+        let space = (width("H H") - width("HH")).clamp(0.12, 0.5);
+        let cap = self.cut(text, face, "H").map_or(0.7, |w| w.ink[3].max(0.2));
+        let sizes = Sizes { cap, space };
+        self.sizes.insert(face, sizes);
+        sizes
+    }
+
+    fn cut(&mut self, text: &mut TextEngine, face: Face, shown: &str) -> Option<Word> {
+        let (shaped, _) = text.shape(shown, face.family(), face.italic(), Weight(face.weight()));
+        let mut word = Word {
+            letters: Vec::with_capacity(shaped.len()),
+            ink: [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+        };
+        for l in shaped {
+            let Some(glyph) = self.glyph(text, face, l.key) else { continue };
+            let ink = self.glyphs[glyph as usize].ink;
+            let b = [ink[0] + l.x, ink[1] + l.y, ink[2] + l.x, ink[3] + l.y];
+            word.ink = [
+                word.ink[0].min(b[0]),
+                word.ink[1].min(b[1]),
+                word.ink[2].max(b[2]),
+                word.ink[3].max(b[3]),
+            ];
+            word.letters.push(Letter {
+                glyph,
+                at: Vec2::new(l.x, l.y),
+                mid: Vec2::new((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5),
+                half: Vec2::new((b[2] - b[0]) * 0.5, (b[3] - b[1]) * 0.5),
+            });
+        }
+        (!word.letters.is_empty()).then_some(word)
+    }
+
+    fn glyph(&mut self, text: &mut TextEngine, face: Face, key: CacheKey) -> Option<u32> {
+        let delicate = face.delicate();
+        if let Some(found) = self.by_key.get(&(key, delicate)) {
+            return *found;
+        }
+        let rings = text
+            .outline(key)
+            .map(|commands| mesh::flatten(&commands, 1.0 / OUTLINE_SIZE, 0.0016))
+            .filter(|r| !r.is_empty());
+        let id = rings.map(|rings| {
+            let mut ink = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for p in rings.iter().flatten() {
+                ink = [ink[0].min(p.x), ink[1].min(p.y), ink[2].max(p.x), ink[3].max(p.y)];
+            }
+            self.glyphs.push(Glyph {
+                rings,
+                ink,
+                delicate,
+                meshes: [None; 3],
+            });
+            self.glyphs.len() as u32 - 1
+        });
+        self.by_key.insert((key, delicate), id);
+        id
+    }
+
+    /// The mesh of a letter, cut the first time it is needed.
+    pub fn mesh(&mut self, engine: &mut Engine, glyph: u32, make: Make) -> Option<MeshId> {
+        let g = &mut self.glyphs[glyph as usize];
+        if let Some(found) = g.meshes[make as usize] {
+            return found;
+        }
+        let made = match make {
+            Make::Solid => mesh::extrude(
+                g.rings.clone(),
+                Body {
+                    depth: 0.2,
+                    bevel: if g.delicate { 0.004 } else { 0.013 },
+                    tolerance: 0.002,
+                },
+            ),
+            Make::Flat => mesh::extrude(
+                g.rings.clone(),
+                Body {
+                    depth: 0.0,
+                    bevel: 0.0,
+                    tolerance: 0.004,
+                },
+            ),
+            Make::Tube => mesh::piped(&g.rings, if g.delicate { 0.009 } else { 0.017 }, 6),
+        };
+        let id = made.map(|m| engine.add(&m));
+        g.meshes[make as usize] = Some(id);
+        id
+    }
+
+    /// Whether [`Self::mesh`] would have to cut the letter first.
+    pub fn uncut(&self, glyph: u32, make: Make) -> bool {
+        self.glyphs[glyph as usize].meshes[make as usize].is_none()
+    }
+}
+
+/// The word as shown: sentence punctuation trimmed from its ends, capitals for faces set in
+/// capitals. Symbols that belong to the word stay: $uicideboy$, #1, 100%, A$AP.
+pub fn shown(face: Face, raw: &str) -> String {
+    let loose = |c: char| c.is_whitespace() || ",.;:\"“”„«»()[]{}…–—-_/\\¿¡‘".contains(c);
+    let trimmed = raw.trim_matches(loose).trim_start_matches(['!', '?']);
+    let text = if trimmed.is_empty() { raw.trim() } else { trimmed };
+    if face.caps() {
+        text.to_uppercase()
+    } else {
+        text.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinetic::FONT_FILES;
+
+    #[test]
+    fn words_are_cut_from_every_face() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let mut letters = Letters::default();
+        for face in [Face::Anton, Face::Unbounded, Face::Pirata, Face::DmSerif, Face::Inter, Face::Sacramento] {
+            let s = letters.sizes(&mut text, face);
+            assert!((0.4..1.1).contains(&s.cap) && s.space > 0.1, "{face:?}: {s:?}");
+            let w = letters.word(&mut text, face, "(Hello,").unwrap();
+            assert_eq!(w.letters.len(), 5, "{face:?}");
+            assert!(w.width() > 0.8 && w.height() > 0.4, "{face:?}: {:?}", w.ink);
+            for l in &w.letters {
+                let g = &letters.glyphs[l.glyph as usize];
+                let body = Body { depth: 0.2, bevel: 0.01, tolerance: 0.002 };
+                assert!(mesh::extrude(g.rings.clone(), body).is_some(), "{face:?}");
+                assert!(mesh::piped(&g.rings, 0.015, 6).is_some(), "{face:?}");
+            }
+        }
+        assert!(letters.icon(&mut text, '🔥').is_some());
+        assert!(letters.word(&mut text, Face::Anton, "...").is_some_and(|w| !w.letters.is_empty()));
+        assert!(letters.word(&mut text, Face::Anton, "  ").is_none());
+    }
+
+    #[test]
+    fn symbols_that_belong_to_a_word_stay() {
+        assert_eq!(shown(Face::Anton, "(a$ap,"), "A$AP");
+        assert_eq!(shown(Face::Inter, "\"100%\""), "100%");
+        assert_eq!(shown(Face::Inter, "?!"), "?!");
+    }
+}

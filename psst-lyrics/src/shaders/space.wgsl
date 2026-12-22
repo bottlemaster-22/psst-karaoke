@@ -1,0 +1,891 @@
+// The 3D stage of Dynamic Lyrics: solid letters and sets under one key light, a floor that
+// can mirror them, light and dust in the air. Colour is linear and may go past 1, which the
+// post pass turns into glow; the alpha of the picture holds how far away each pixel is.
+
+struct Globals {
+    vp: mat4x4<f32>,
+    light_vp: mat4x4<f32>,
+    // The camera. `eye.w`: what comes closer than this melts away. `right` and `up` reach
+    // from the middle of the picture to its edges at distance 1.
+    eye: vec4<f32>,
+    right: vec4<f32>,
+    up: vec4<f32>,
+    fwd: vec4<f32>,
+    // Toward the key light, and how dark its shadows are; its colour, and how soft they are.
+    light: vec4<f32>,
+    key: vec4<f32>,
+    high: vec4<f32>,      // light from above
+    low: vec4<f32>,       // light from below
+    rim: vec4<f32>,       // light from behind, and its strength
+    sky_high: vec4<f32>,  // the colour overhead, and what kind of sky it is
+    sky_low: vec4<f32>,   // the colour at the horizon, and how fast one turns into the other
+    sun: vec4<f32>,       // toward the disc, and its size
+    sun_col: vec4<f32>,   // its colour, and how wide it glows
+    fog: vec4<f32>,       // how thick, where it starts, how much it can hide, the lens' reach
+    ground: vec4<f32>,    // height, how much it mirrors, pattern, the pattern's scale
+    ground_a: vec4<f32>,  // colour, and how much it ripples
+    ground_b: vec4<f32>,  // the pattern's colour, and how much that glows
+    pool: vec4<f32>,      // where on the floor the light falls, its reach, its strength
+    gobo: vec4<f32>,      // what the key light shines through: kind, scale, strength, slant
+    beat: vec4<f32>,      // the time, beats counted, the beat's pulse, the bar's pulse
+    song: vec4<f32>,      // loudness, a hit, how much may move, a number of the scene's own
+    screen: vec4<f32>,    // the picture's size and its inverse
+    dust: vec4<f32>,      // what is in the air: kind, size, speed, reach
+    dust_col: vec4<f32>,
+    waves: array<vec4<f32>, 4>, // where something hit the floor (x, z), when, and how hard
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+
+@group(1) @binding(0) var shadow_map: texture_depth_2d;
+@group(1) @binding(1) var shadow_smp: sampler_comparison;
+@group(1) @binding(2) var pictures: texture_2d_array<f32>;
+@group(1) @binding(3) var smp: sampler;
+
+@group(2) @binding(0) var mirror_sharp: texture_2d<f32>;
+@group(2) @binding(1) var mirror_soft: texture_2d<f32>;
+
+const TAU: f32 = 6.2831853;
+
+fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
+
+fn hash1(p: f32) -> f32 { return fract(sin(p * 127.1 + 3.7) * 43758.5453); }
+fn hash2(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
+fn hash3(p: vec3<f32>) -> f32 { return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453); }
+
+fn noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x);
+    let b = mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x);
+    return mix(a, b, u.y);
+}
+
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+    let b = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+    let c = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+    let d = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+}
+
+// Interleaved gradient noise: a dither that leaves no pattern the eye finds.
+fn grainy(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(p), vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// A line of width `w` about 0, as sharp as the picture allows.
+fn line(d: f32, w: f32, px: f32) -> f32 {
+    return 1.0 - smoothstep(w - px, w + px, abs(d));
+}
+
+// How high a bar of the spectrum stands: a new height each beat, falling away until the next.
+fn level(id: f32) -> f32 {
+    let b = floor(g.beat.y);
+    let f = fract(g.beat.y);
+    let a = hash2(vec2<f32>(id, b));
+    let c = hash2(vec2<f32>(id, b + 1.0));
+    let rest = mix(a, c, smoothstep(0.0, 1.0, f));
+    let kick = a * exp(-f * 4.0);
+    return (0.25 + 0.75 * g.song.x) * (0.45 * rest + 0.55 * kick);
+}
+
+// ---------------------------------------------------------------------------------- bodies
+
+struct VIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) nrm: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) m0: vec4<f32>,
+    @location(4) m1: vec4<f32>,
+    @location(5) m2: vec4<f32>,
+    @location(6) color: vec4<f32>,
+    @location(7) side: vec4<f32>,
+    // What it is made of: material, gloss, how much its face keeps its own colour, glow.
+    @location(8) mat: vec4<f32>,
+    // How far gone it is, how much its glow follows the beat, a picture or pattern, a seed.
+    @location(9) fx: vec4<f32>,
+    // How it moves with the song by itself: kind, phase, amount, speed.
+    @location(10) act: vec4<f32>,
+};
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec3<f32>,   // z: the part of the body
+    // The same all over a body, and exactly so: seeds are hashed from them.
+    @location(3) @interpolate(flat) color: vec4<f32>,
+    @location(4) @interpolate(flat) side: vec4<f32>,
+    @location(5) @interpolate(flat) mat: vec4<f32>,
+    @location(6) @interpolate(flat) fx: vec4<f32>,
+    @location(7) local: vec3<f32>,
+};
+
+struct Placed {
+    world: vec3<f32>,
+    normal: vec3<f32>,
+};
+
+fn place(in: VIn) -> Placed {
+    var p = in.pos;
+    var n = in.nrm.xyz;
+    let kind = in.act.x;
+    let t = g.beat.x;
+    let much = in.act.z * g.song.z;
+    var shift = vec3<f32>(0.0);
+    if (kind > 0.5) {
+        if (kind < 1.5) {
+            // Hops, landing on the beat.
+            let f = fract(g.beat.y + in.act.y);
+            shift.y = much * 4.0 * f * (1.0 - f) * (0.4 + 0.6 * g.song.x);
+        } else if (kind < 2.5) {
+            // Swells on the beat.
+            p = p * (1.0 + much * g.beat.z);
+        } else if (kind < 3.5) {
+            // A bar of the spectrum, standing on its foot.
+            p.y = (p.y + 0.5) * (1.0 - in.act.z + in.act.z * 2.0 * level(in.act.y)) - 0.5;
+        } else if (kind < 4.5) {
+            // Turns about its own y.
+            let a = in.act.y + t * in.act.w * g.song.z;
+            let c = cos(a);
+            let s = sin(a);
+            p = vec3<f32>(p.x * c + p.z * s, p.y, p.z * c - p.x * s);
+            n = vec3<f32>(n.x * c + n.z * s, n.y, n.z * c - n.x * s);
+        } else if (kind < 5.5) {
+            // Swings about its own z, as if hung from its top.
+            let a = sin(t * in.act.w + in.act.y) * much;
+            let c = cos(a);
+            let s = sin(a);
+            p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+            n = vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+        } else if (kind < 6.5) {
+            // Floats.
+            shift.y = sin(t * in.act.w + in.act.y) * much;
+        } else if (kind < 7.5) {
+            // Pumps toward its face with the beat.
+            p.z = p.z + much * g.beat.z;
+        } else if (kind < 8.5) {
+            // Turns about its own z.
+            let a = in.act.y + t * in.act.w * g.song.z + much * g.beat.w;
+            let c = cos(a);
+            let s = sin(a);
+            p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+            n = vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+        } else {
+            // Sweeps about its own x and z, as a lamp does.
+            let a = sin(t * in.act.w + in.act.y) * much;
+            let b = cos(t * in.act.w * 0.73 + in.act.y * 1.7) * much * 0.6;
+            let c = cos(a);
+            let s = sin(a);
+            p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+            let d = cos(b);
+            let e = sin(b);
+            p = vec3<f32>(p.x, p.y * d - p.z * e, p.y * e + p.z * d);
+        }
+    }
+    // Something that sinks or tears as it goes: `fx.x` past 1 is how far it has melted.
+    if (in.fx.x > 1.0) {
+        let m = in.fx.x - 1.0;
+        let drip = noise2(vec2<f32>(p.x * 5.0 + in.fx.w * 13.0, in.fx.w * 7.0));
+        p.y = p.y - m * (0.25 + 1.6 * drip * drip) * (0.35 + max(p.y, 0.0));
+    }
+    let r0 = in.m0.xyz;
+    let r1 = in.m1.xyz;
+    let r2 = in.m2.xyz;
+    var out: Placed;
+    out.world = vec3<f32>(dot(r0, p) + in.m0.w, dot(r1, p) + in.m1.w, dot(r2, p) + in.m2.w) + shift;
+    // The rows of the inverse transpose, up to a scale: right for squashed and deepened bodies.
+    let c0 = cross(r1, r2);
+    let c1 = cross(r2, r0);
+    let c2 = cross(r0, r1);
+    let flip = select(-1.0, 1.0, dot(r0, c0) >= 0.0);
+    out.normal = normalize(vec3<f32>(dot(c0, n), dot(c1, n), dot(c2, n)) * flip + vec3<f32>(0.0, 0.0, 1e-6));
+    return out;
+}
+
+@vertex
+fn vs_body(in: VIn) -> VOut {
+    let at = place(in);
+    var out: VOut;
+    out.clip = g.vp * vec4<f32>(at.world, 1.0);
+    out.world = at.world;
+    out.normal = at.normal;
+    out.uv = vec3<f32>(in.uv, in.nrm.w);
+    if (in.act.x < 0.0) {
+        // A picture shown in part: `act` is how wide, the middle, and how high.
+        out.uv = vec3<f32>(in.act.yz + (in.uv - 0.5) * vec2<f32>(-in.act.x, in.act.w), in.nrm.w);
+    }
+    out.color = in.color;
+    out.side = in.side;
+    out.mat = in.mat;
+    out.mat.w = in.mat.w * (1.0 + in.fx.y * (g.beat.z - 0.35));
+    out.fx = in.fx;
+    out.local = in.pos;
+    return out;
+}
+
+@vertex
+fn vs_shadow(in: VIn) -> @builtin(position) vec4<f32> {
+    return g.light_vp * vec4<f32>(place(in).world, 1.0);
+}
+
+// ----------------------------------------------------------------------------------- light
+
+fn shadow(world: vec3<f32>, normal: vec3<f32>, pix: vec2<f32>) -> f32 {
+    if (g.light.w <= 0.001) { return 1.0; }
+    let p = g.light_vp * vec4<f32>(world + normal * 0.04, 1.0);
+    let uv = p.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    let out = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
+    if (out >= 1.0 || p.z >= 1.0) { return 1.0; }
+    let turn = grainy(pix) * TAU;
+    var lit = 0.0;
+    for (var i = 0; i < 7; i = i + 1) {
+        let r = sqrt((f32(i) + 0.5) / 7.0) * g.key.w;
+        let a = f32(i) * 2.39996 + turn;
+        lit = lit + textureSampleCompareLevel(shadow_map, shadow_smp, uv + vec2<f32>(cos(a), sin(a)) * r, p.z);
+    }
+    lit = lit / 7.0;
+    return mix(1.0, mix(lit, 1.0, smoothstep(0.82, 1.0, out)), g.light.w);
+}
+
+// What the key light shines through: a blind's slats, a window's panes, leaves.
+fn gobo(world: vec3<f32>) -> f32 {
+    let kind = g.gobo.x;
+    if (kind < 0.5) { return 1.0; }
+    let side = normalize(cross(g.light.xyz, vec3<f32>(0.0, 1.0, 0.0)));
+    let up = cross(side, g.light.xyz);
+    var q = vec2<f32>(dot(world, side), dot(world, up)) / g.gobo.y;
+    let c = cos(g.gobo.w);
+    let s = sin(g.gobo.w);
+    q = vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
+    var lit = 1.0;
+    if (kind < 1.5) {
+        // Tall windows with a lot of wall between, a blind in each.
+        let id = floor(q * vec2<f32>(0.115, 0.1));
+        let at = fract(q * vec2<f32>(0.115, 0.1));
+        let w = vec2<f32>(0.24 + 0.05 * hash1(id.x + 3.0), 0.29);
+        let e = abs(at - vec2<f32>(0.5, 0.46 + 0.05 * hash1(id.x)));
+        let frame = smoothstep(w.x, w.x - 0.012, e.x) * smoothstep(w.y, w.y - 0.012, e.y);
+        let y = q.y * 1.2 + (at.x - 0.5) * 0.35 * (hash1(id.x + 9.0) - 0.5);
+        lit = frame * smoothstep(0.13, 0.22, abs(fract(y) - 0.5)) * smoothstep(0.006, 0.016, e.x);
+    } else if (kind < 2.5) {
+        // Panes of a tall window, one after another.
+        let cell = vec2<f32>(fract(q.x * 0.5), fract(q.y * 0.34));
+        let a = smoothstep(0.08, 0.13, cell.x) * (1.0 - smoothstep(0.87, 0.92, cell.x));
+        let b = smoothstep(0.05, 0.09, cell.y) * (1.0 - smoothstep(0.91, 0.95, cell.y));
+        let bar = smoothstep(0.015, 0.05, abs(cell.x - 0.5)) * smoothstep(0.012, 0.035, abs(cell.y - 0.5));
+        lit = a * b * bar * step(0.35, hash1(floor(q.x * 0.5) + g.song.w));
+    } else {
+        // Leaves moving in a slow wind.
+        let w = g.beat.x * 0.13;
+        let n = noise2(q * 1.4 + vec2<f32>(w, w * 0.6)) * 0.65 + noise2(q * 3.1 - vec2<f32>(w * 1.7, 0.0)) * 0.35;
+        lit = smoothstep(0.38, 0.62, n);
+    }
+    return mix(1.0, lit, g.gobo.z);
+}
+
+// The room as a shiny body sees it: light above, dark at the horizon, two bright windows.
+fn room(d: vec3<f32>) -> vec3<f32> {
+    var c = mix(g.low.rgb, g.high.rgb, smoothstep(-0.35, 0.65, d.y)) * 0.75;
+    c = c * mix(0.25, 1.0, smoothstep(0.0, 0.22, abs(d.y + 0.05)));
+    c = c + g.key.rgb * smoothstep(0.78, 0.9, dot(d, g.light.xyz)) * 1.5;
+    let across = normalize(vec3<f32>(-g.light.z, 0.25, g.light.x));
+    c = c + g.rim.rgb * smoothstep(0.84, 0.92, dot(d, across)) * 1.1;
+    return c;
+}
+
+fn sky(d: vec3<f32>) -> vec3<f32> {
+    let k = 1.0 - exp(-max(d.y, 0.0) * g.sky_low.w);
+    return mix(g.sky_low.rgb, g.sky_high.rgb, k);
+}
+
+fn fogged(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let to = world - g.eye.xyz;
+    let far = length(to);
+    let f = (1.0 - exp(-max(far - g.fog.y, 0.0) * g.fog.x)) * g.fog.z;
+    return mix(color, sky(vec3<f32>(0.0, max(to.y / max(far, 0.01), 0.0) * 0.5, -1.0)), f);
+}
+
+fn depth_of(world: vec3<f32>) -> f32 {
+    return dot(world - g.eye.xyz, g.fwd.xyz);
+}
+
+// ----------------------------------------------------------------------------------- solids
+
+@fragment
+fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
+    let pix = in.clip.xy;
+    let kind = i32(in.mat.x + 0.5);
+    let part = in.uv.z;
+    let to_eye = g.eye.xyz - in.world;
+    let far = length(to_eye);
+    let v = to_eye / max(far, 1e-4);
+    // Texture reads happen before anything is thrown away, where every pixel takes them.
+    var art = vec3<f32>(0.0);
+    var art_uv = in.uv.xy;
+    if (kind == 7) {
+        // A screen's picture tears sideways now and then, and its lines wobble.
+        let row = floor(in.local.y * 24.0);
+        let tick = floor(g.beat.x * 9.0);
+        let tear = step(0.93, hash2(vec2<f32>(row, tick + in.fx.w)));
+        art_uv.x = art_uv.x + tear * (hash2(vec2<f32>(tick, row)) - 0.5) * 0.12;
+    }
+    art = textureSampleGrad(pictures, smp, art_uv, i32(max(in.fx.z, 0.0) + 0.5), dpdx(in.uv.xy), dpdy(in.uv.xy)).rgb;
+
+    // Too close to the lens, or on its way out: it comes apart grain by grain.
+    let speck = grainy(pix);
+    if (far < g.eye.w * (0.55 + 0.9 * speck)) { discard; }
+    var edge = 0.0;
+    if (in.fx.x > 0.0 && in.fx.x <= 1.0) {
+        let n = noise3(in.world * 2.6 + in.fx.w * 17.0) * 0.72 + noise3(in.world * 8.0) * 0.28;
+        let gone = in.fx.x * 1.12 - 0.06;
+        if (n < gone) { discard; }
+        edge = 1.0 - smoothstep(gone, gone + 0.07, n);
+    }
+
+    var n = normalize(in.normal);
+    if (dot(n, v) < 0.0) { n = -n; }
+    var base = mix(in.color.rgb, in.side.rgb, sat(part));
+    var gloss = in.mat.y;
+    // Above 1 it holds all round, not only on the face.
+    var keep = select(in.mat.z * (1.0 - sat(part * 1.5)), in.mat.z - 1.0, in.mat.z > 1.0);
+    var glow = in.mat.w;
+    // The sides fall into their own shade toward the back.
+    let deep = in.uv.y * step(0.25, part);
+
+    if (kind == 4 || kind == 7) {
+        // A print, in its own colours or pulled into two tones; or a lit screen.
+        let l = sqrt(dot(art, vec3<f32>(0.3, 0.59, 0.11)));
+        let duo = mix(in.side.rgb, in.color.rgb, smoothstep(0.1, 0.92, l));
+        let shown = mix(art, duo, in.color.a);
+        let on = 1.0 - sat(part * 2.0);
+        base = mix(in.side.rgb, shown, on);
+        if (kind == 7) {
+            // Its lines fade out where they are too fine to draw.
+            let fine = fwidth(in.local.y) * 260.0;
+            let lines = 1.0 - 0.28 * (0.5 - 0.5 * sin(in.local.y * 260.0)) * (1.0 - smoothstep(0.8, 2.2, fine));
+            let roll = 0.92 + 0.08 * sin(in.local.y * 9.0 + g.beat.x * 5.0);
+            let snow = hash2(floor(in.local.xy * vec2<f32>(120.0, 90.0)) + floor(g.beat.x * 24.0));
+            let c = in.local.xy;
+            let round = 1.0 - smoothstep(0.16, 0.5, dot(c, c) * 1.5);
+            base = mix(base, vec3<f32>(snow) * 0.8, sat(in.side.a) * on);
+            base = base * lines * roll * (0.35 + 0.65 * round);
+        }
+        keep = max(keep, on * 0.6);
+    } else if (kind == 5) {
+        // Stone or concrete: pitted, stained, a little rough to the light.
+        let q = in.world * 0.9 + in.fx.w * 9.0;
+        let rough = noise3(q) * 0.5 + noise3(q * 3.7) * 0.3 + noise3(q * 13.0) * 0.2;
+        base = base * (0.62 + 0.62 * rough);
+        let pit = smoothstep(0.72, 0.8, noise3(q * 7.0));
+        base = base * (1.0 - 0.45 * pit);
+        n = normalize(n + (vec3<f32>(noise3(q * 9.0), noise3(q * 9.0 + 5.0), noise3(q * 9.0 + 11.0)) - 0.5) * 0.22);
+    } else if (kind == 6) {
+        // A building: floors and piers, rows of windows, some of them lit and some of those
+        // blinking with the song.
+        let up = in.world.y;
+        let along = select(in.world.x, in.world.z, abs(n.x) > 0.5);
+        let cell = vec2<f32>(along * in.fx.z, up * in.fx.z * 0.72);
+        let id = floor(cell);
+        let f = fract(cell);
+        let px = fwidth(cell) + 1e-4;
+        let front = step(abs(n.y), 0.5) * step(3.3, up);
+        let near = 1.0 - smoothstep(0.3, 0.85, max(px.x, px.y));
+        let own = fract(in.fx.w * 3.7);
+        let r = hash3(vec3<f32>(id, floor(in.fx.w * 8.0)));
+        // Narrow windows or wide ones, a bar or two across them.
+        let m = mix(0.12, 0.27, own);
+        let q = vec2<f32>((f.x - m) / (1.0 - 2.0 * m), (f.y - 0.2) / 0.6);
+        let qx = px / vec2<f32>(1.0 - 2.0 * m, 0.6);
+        let pane = smoothstep(-qx.x, qx.x, min(q.x, 1.0 - q.x)) * smoothstep(-qx.y, qx.y, min(q.y, 1.0 - q.y));
+        let bars = (1.0 - 0.8 * line(q.x - 0.5, 0.018, qx.x)) * (1.0 - 0.8 * line(q.y - 0.68, 0.02, qx.y) * step(0.4, own));
+        let on = step(1.0 - in.color.a, r);
+        // Inside: a lamp under the ceiling, a curtain here and there, somebody's shadow.
+        let e = fract(r * 17.0);
+        let drape = mix(1.0, 0.3, step(0.62, e) * step(q.x, 0.25 + 0.5 * fract(r * 29.0)));
+        let who = 1.0 - 0.85 * step(0.93, e) * smoothstep(0.15, 0.1, length((q - vec2<f32>(0.6, 0.3)) * vec2<f32>(1.0, 0.6)));
+        let inside = mix(0.3, 1.25, smoothstep(0.0, 1.0, q.y)) * drape * who * bars;
+        let pulse = 0.6 + 0.4 * step(0.8, fract(r * 7.3)) * g.beat.z * 2.5;
+        let tone = mix(in.color.rgb, vec3<f32>(dot(in.color.rgb, vec3<f32>(0.33))), 0.5 * step(0.7, fract(r * 11.0)));
+        let lamp = tone * (0.35 + 0.85 * fract(r * 3.1)) * pulse;
+        // The wall between: a ledge under every window with its shadow, piers, stains.
+        let ledge = line(f.y - 0.155, 0.03, px.y);
+        let under = smoothstep(0.125, 0.1, f.y) * smoothstep(0.0, 0.1, f.y);
+        let recess = smoothstep(0.0, 0.12, q.y) * (1.0 - 0.6 * smoothstep(0.86, 1.0, q.y));
+        base = in.side.rgb * (0.75 + 0.4 * noise2(cell * vec2<f32>(0.4, 0.13) + in.fx.w));
+        base = base * (1.0 + near * (0.9 * ledge - 0.45 * under));
+        var c = shade(base, n, v, in.world, pix, 0.0, 0.0, 0.0);
+        // The street lights the first floors from below.
+        c = c + base * in.color.rgb * 2.2 * exp(-up * 0.2) * step(abs(n.y), 0.5);
+        let glassy = sky(reflect(-v, n)) * 0.55 + g.rim.rgb * 0.03;
+        let dark_pane = glassy * mix(0.6, 1.0, recess) * bars;
+        let seen_pane = mix(dark_pane, lamp * inside * in.mat.w, on);
+        c = mix(c, seen_pane, pane * front * near);
+        // Too far off to tell the windows: what they come to together.
+        c = c + lamp * front * (1.0 - near) * in.color.a * 0.26 * in.mat.w * (0.4 + 0.6 * r);
+        return vec4<f32>(fogged(c, in.world), depth_of(in.world));
+    } else if (kind == 8) {
+        // Two colours in stripes along the body.
+        let s = in.uv.x * in.fx.z - in.uv.y * in.fx.z * 0.5;
+        let px = fwidth(s);
+        let k = smoothstep(0.5 - px, 0.5 + px, abs(fract(s) - 0.5) * 2.0);
+        base = mix(in.color.rgb, in.side.rgb, k);
+    } else if (kind == 9) {
+        // A checkerboard on every side.
+        let q = in.uv.xy * in.fx.z;
+        let s = sin(q.x * 3.14159) * sin(q.y * 3.14159);
+        base = mix(in.color.rgb, in.side.rgb, smoothstep(-0.02, 0.02, s));
+    }
+
+    if (kind == 2) {
+        // Metal: nothing of its own but its tint, the rest is the room in it.
+        let r = reflect(-v, n);
+        let edge_on = pow(sat(1.0 - dot(n, v)), 4.0);
+        let seen = room(r);
+        let lit = shadow(in.world, n, pix) * gobo(in.world);
+        var c = seen * mix(base, vec3<f32>(1.0), edge_on * 0.7) * (0.55 + 0.45 * lit);
+        c = mix(c, base * (0.35 + 0.65 * lit), keep * 0.55);
+        c = c * mix(1.0, 0.45, deep) + base * glow;
+        return vec4<f32>(fogged(c, in.world), depth_of(in.world));
+    }
+    if (kind == 3) {
+        // A lit tube or a lit face: `keep` is how far a tube goes to white in the middle.
+        let facing = sat(dot(n, v));
+        let core = mix(base, vec3<f32>(1.0), in.mat.z * pow(facing, 3.0));
+        let dim = mix(1.0, 0.55, sat(part) * deep);
+        let c = core * glow * dim + base * 0.06;
+        return vec4<f32>(fogged(c, in.world), depth_of(in.world));
+    }
+    var c = shade(base, n, v, in.world, pix, gloss, keep, deep);
+    c = c + base * glow;
+    // What burns away glows at its edge.
+    c = c + in.side.rgb * edge * 3.0 + vec3<f32>(1.0, 0.5, 0.15) * edge * edge * 2.0 * step(0.5, in.side.a);
+    return vec4<f32>(fogged(c, in.world), depth_of(in.world));
+}
+
+fn shade(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, pix: vec2<f32>, gloss: f32, keep: f32, deep: f32) -> vec3<f32> {
+    let facing = max(dot(n, g.light.xyz), 0.0);
+    var lit = 0.0;
+    // What is read is hardly crossed by the pattern in the light.
+    if (facing > 0.0) { lit = shadow(world, n, pix) * mix(gobo(world), 1.0, sat(keep * 1.45)); }
+    let around = mix(g.low.rgb, g.high.rgb, n.y * 0.5 + 0.5);
+    var c = base * (around + g.key.rgb * facing * lit);
+    // A face that is read keeps its own colour, only shaded by what falls across it.
+    c = mix(c, base * (0.5 + 0.5 * max(lit, 0.35 * f32(facing <= 0.0))), keep);
+    c = c * mix(1.0, 0.42, deep * deep);
+    if (gloss > 0.0) {
+        let h = normalize(g.light.xyz + v);
+        let shine = pow(max(dot(n, h), 0.0), mix(18.0, 160.0, gloss)) * mix(0.25, 1.6, gloss) * lit;
+        let fresnel = 0.04 + 0.96 * pow(1.0 - sat(dot(n, v)), 5.0);
+        c = c + g.key.rgb * shine + room(reflect(-v, n)) * fresnel * gloss * 0.7;
+    }
+    let rim = pow(1.0 - sat(dot(n, v)), 3.0) * sat(0.6 - dot(n, g.light.xyz) * 0.6 + n.y * 0.3);
+    return c + g.rim.rgb * rim * g.rim.w;
+}
+
+// ------------------------------------------------------------------------------------- sky
+
+struct Full {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_full(@builtin(vertex_index) i: u32) -> Full {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var out: Full;
+    out.clip = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x, 1.0 - p.y);
+    return out;
+}
+
+fn cloud(p: vec2<f32>) -> f32 {
+    return noise2(p) * 0.5 + noise2(p * 2.1 + 7.0) * 0.27 + noise2(p * 4.3 + 19.0) * 0.15 + noise2(p * 8.7 + 3.0) * 0.08;
+}
+
+// Everything behind the set, looking along `d`.
+fn heavens(d: vec3<f32>, pix: vec2<f32>) -> vec3<f32> {
+    let kind = g.sky_high.w;
+    var c = sky(d);
+    let toward = dot(d, g.sun.xyz);
+    if (g.sun.w > 0.0) {
+        // The disc, and the light round it.
+        let disc = smoothstep(cos(g.sun.w), cos(g.sun.w * 0.97), toward);
+        let halo = pow(max(toward, 0.0), g.sun_col.w);
+        c = mix(c, g.sun_col.rgb, disc) + g.sun_col.rgb * halo * 0.35 * (1.0 - disc);
+    }
+    if (kind > 0.5 && kind < 1.5) {
+        // Stars.
+        let q = d / max(abs(d.x) + abs(d.y) + abs(d.z), 1e-4) * 46.0;
+        let id = floor(q);
+        let r = hash3(id);
+        let at = fract(q) - 0.5 - (vec3<f32>(hash3(id + 1.0), hash3(id + 2.0), hash3(id + 3.0)) - 0.5) * 0.5;
+        let twinkle = 0.6 + 0.4 * sin(g.beat.x * (1.0 + r * 3.0) + r * 40.0);
+        c = c + vec3<f32>(1.0, 0.97, 0.92) * step(0.86, r) * smoothstep(0.13, 0.0, length(at)) * twinkle * 1.1 * smoothstep(-0.02, 0.2, d.y);
+    } else if (kind > 1.5 && kind < 2.5) {
+        // Rays fanning out from the sun.
+        let side = normalize(cross(g.sun.xyz, vec3<f32>(0.0, 1.0, 0.0)));
+        let up = cross(side, g.sun.xyz);
+        let a = atan2(dot(d, up), dot(d, side)) / TAU;
+        let q = fract((a + g.beat.x * 0.006 * g.song.z) * 18.0);
+        let w = fwidth(a * 18.0);
+        let ray = smoothstep(0.5 - w, 0.5 + w, abs(q - 0.5) * 2.0);
+        c = mix(c, g.sky_high.rgb, ray * smoothstep(0.999, 0.94, toward) * step(0.0, toward));
+    } else if (kind > 2.5 && kind < 3.5) {
+        // Clouds, lit from the sun's side.
+        let q = d.xz / max(d.y + 0.18, 0.05) * 0.9 + vec2<f32>(g.beat.x * 0.012, 0.0);
+        let n = cloud(q);
+        let m = cloud(q + g.light.xz * 0.12);
+        let k = smoothstep(0.46, 0.74, n) * smoothstep(-0.02, 0.22, d.y);
+        c = mix(c, mix(g.sun_col.rgb, g.sky_low.rgb, sat(0.5 + (m - n) * 3.0)), k * 0.85);
+    } else if (kind > 3.5 && kind < 4.5) {
+        // Smoke hanging in the dark, moving slowly.
+        let q = vec2<f32>(atan2(d.x, -d.z) * 2.2, d.y * 3.0);
+        let w = g.beat.x * 0.03;
+        let n = cloud(q + vec2<f32>(w, cloud(q * 0.7 - w) * 1.3));
+        c = mix(c, g.sun_col.rgb, smoothstep(0.35, 0.85, n) * 0.55);
+    }
+    return c;
+}
+
+@fragment
+fn fs_sky(in: Full) -> @location(0) vec4<f32> {
+    let q = in.uv * 2.0 - 1.0;
+    let d = normalize(g.fwd.xyz + g.right.xyz * q.x - g.up.xyz * q.y);
+    return vec4<f32>(heavens(d, in.clip.xy), 400.0);
+}
+
+// ----------------------------------------------------------------------------------- floor
+
+struct FloorOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+};
+
+@vertex
+fn vs_floor(@builtin(vertex_index) i: u32) -> FloorOut {
+    let k = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+    let p = k[i] * 260.0;
+    var out: FloorOut;
+    out.world = vec3<f32>(g.eye.x + p.x, g.ground.x, g.eye.z + p.y);
+    out.clip = g.vp * vec4<f32>(out.world, 1.0);
+    return out;
+}
+
+// Rings running out over the floor from where something landed.
+fn landed(p: vec2<f32>) -> vec3<f32> {
+    var slope = vec2<f32>(0.0);
+    var height = 0.0;
+    for (var i = 0; i < 4; i = i + 1) {
+        let w = g.waves[i];
+        let age = g.beat.x - w.z;
+        if (w.w > 0.0 && age > 0.0 && age < 3.5) {
+            let to = p - w.xy;
+            let r = max(length(to), 0.001);
+            let front = r - age * 3.6;
+            let env = exp(-front * front * 0.55) * exp(-age * 1.1) * w.w;
+            slope = slope + to / r * cos(front * 5.0) * env;
+            height = height + env;
+        }
+    }
+    return vec3<f32>(slope, height);
+}
+
+// Rain on standing water: little rings, each cell of the ground in its own time.
+fn drops(p: vec2<f32>) -> vec2<f32> {
+    var s = vec2<f32>(0.0);
+    for (var i = 0; i < 2; i = i + 1) {
+        let k = f32(i);
+        let q = p * (1.2 + k * 0.7) + k * 17.3;
+        let id = floor(q);
+        let h = hash2(id + k * 3.0);
+        let age = fract(g.beat.x * (0.9 + 0.5 * h) + h * 7.0);
+        let at = fract(q) - 0.5 - (vec2<f32>(hash2(id + 5.0), hash2(id + 9.0)) - 0.5) * 0.35;
+        let r = length(at);
+        let d = r - age * 0.4;
+        s = s + at / max(r, 0.01) * sin(d * 60.0) * smoothstep(0.07, 0.0, abs(d)) * (1.0 - age);
+    }
+    return s;
+}
+
+@fragment
+fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
+    let pix = in.clip.xy;
+    let to = in.world - g.eye.xyz;
+    let far = length(to);
+    let v = -to / max(far, 1e-4);
+    let kind = i32(g.ground.z + 0.5);
+    let p = in.world.xz;
+    let q = p / max(g.ground.w, 0.01);
+    let px = max(fwidth(q.x), fwidth(q.y));
+    var base = g.ground_a.rgb;
+    var n = vec3<f32>(0.0, 1.0, 0.0);
+    var rough = 0.35;
+    var mirror = g.ground.y;
+    var glow = vec3<f32>(0.0);
+    let hit = landed(p);
+    let fade = 1.0 - smoothstep(0.25, 0.8, px);
+    if (kind == 1) {
+        // A grid of fine lines.
+        let f = abs(fract(q) - 0.5);
+        let k = max(line(0.5 - f.x, 0.012, px), line(0.5 - f.y, 0.012, px)) * fade;
+        base = mix(base, g.ground_b.rgb, k * (1.0 - sat(g.ground_b.w)));
+        glow = g.ground_b.rgb * k * g.ground_b.w * (0.55 + 0.45 * g.beat.w);
+    } else if (kind == 2) {
+        // A checkerboard, polished.
+        let s = sin(q.x * 3.14159) * sin(q.y * 3.14159);
+        base = mix(base, g.ground_b.rgb, mix(0.5, smoothstep(-px * 2.0, px * 2.0, s), fade));
+        rough = 0.15;
+    } else if (kind == 3) {
+        // Wet tarmac: rough where it is dry, a mirror where water stands.
+        let n1 = noise2(p * 0.42 + 3.0) * 0.6 + noise2(p * 1.3) * 0.4;
+        let wet = smoothstep(0.42, 0.62, n1);
+        let grit = noise2(p * 14.0) * 0.6 + noise2(p * 31.0) * 0.4;
+        base = base * (0.65 + 0.5 * grit) * mix(1.0, 0.45, wet);
+        mirror = mirror * mix(0.55, 1.0, wet);
+        rough = mix(0.9, 0.12, wet);
+        // Lane marks, worn.
+        let lane = line(p.x, 0.09, fwidth(p.x)) * step(0.45, fract(p.y * 0.16)) ;
+        let kerb = line(abs(p.x) - g.ground.w, 0.07, fwidth(p.x));
+        base = mix(base, g.ground_b.rgb, max(lane, kerb) * 0.75 * (0.4 + 0.6 * grit));
+        // It is never quite flat, and rain rings on it.
+        n = vec3<f32>((n1 - 0.5) * 0.12, 1.0, (noise2(p * 0.9 + 40.0) - 0.5) * 0.12);
+        if (g.dust.x > 3.5 && g.dust.x < 4.5 && far < 26.0) {
+            let d = drops(p) * wet * smoothstep(26.0, 8.0, far);
+            n = n + vec3<f32>(d.x, 0.0, d.y) * 1.6;
+        }
+    } else if (kind == 4) {
+        // Water.
+        let t = g.beat.x;
+        let a = noise2(p * 0.9 + vec2<f32>(t * 0.35, t * 0.21)) - noise2(p * 0.9 + vec2<f32>(0.18 + t * 0.35, t * 0.21));
+        let b = noise2(p * 0.9 + vec2<f32>(4.0 - t * 0.17, t * 0.31)) - noise2(p * 0.9 + vec2<f32>(4.0 - t * 0.17, 0.18 + t * 0.31));
+        let c = noise2(p * 3.1 + vec2<f32>(t * 0.8, -t * 0.5)) - noise2(p * 3.1 + vec2<f32>(0.2 + t * 0.8, -t * 0.5));
+        n = vec3<f32>(a * 0.9 + c * 0.35, 1.0, b * 0.9 + c * 0.25);
+        rough = 0.05;
+    } else if (kind == 5) {
+        // Worn concrete.
+        let m = noise2(p * 0.7) * 0.5 + noise2(p * 2.9) * 0.3 + noise2(p * 11.0) * 0.2;
+        base = base * (0.7 + 0.55 * m);
+        let f = abs(fract(q) - 0.5);
+        base = base * (1.0 - 0.5 * max(line(0.5 - f.x, 0.01, px), line(0.5 - f.y, 0.01, px)) * fade);
+        mirror = mirror * (0.5 + 0.8 * noise2(p * 0.5 + 9.0));
+        rough = 0.6;
+    } else if (kind == 6) {
+        // Rings about the light, one following another out.
+        let r = length(p - g.pool.xy);
+        let s = r / max(g.ground.w, 0.01) - g.beat.x * 0.25 * g.song.z;
+        let w = fwidth(s);
+        let k = smoothstep(0.5 - w, 0.5 + w, abs(fract(s) - 0.5) * 2.0);
+        base = mix(base, g.ground_b.rgb, k);
+    } else if (kind == 7) {
+        // Boards.
+        let b = floor(q.x);
+        let f = abs(fract(q.x) - 0.5);
+        let grain = noise2(vec2<f32>(p.x * 9.0 + b * 3.0, p.y * 0.7 + hash1(b) * 40.0));
+        base = base * (0.72 + 0.35 * grain + 0.2 * hash1(b + 3.0));
+        base = base * (1.0 - 0.75 * line(0.5 - f, 0.012, px) * fade);
+        rough = 0.5;
+    }
+    n = normalize(n * vec3<f32>(g.ground_a.w, 1.0, g.ground_a.w) + vec3<f32>(hit.x, 0.0, hit.y) * 0.35 * g.ground_a.w);
+
+    let lit = shadow(in.world, vec3<f32>(0.0, 1.0, 0.0), pix) * gobo(in.world);
+    let facing = max(dot(n, g.light.xyz), 0.0);
+    let pool = exp(-dot(p - g.pool.xy, p - g.pool.xy) / max(g.pool.z * g.pool.z, 0.01)) * g.pool.w;
+    var c = base * (g.high.rgb + g.key.rgb * facing * lit) * (1.0 + pool);
+
+    // What stands on it, upside down in it.
+    let bend = n.xz * vec2<f32>(0.10, 0.22);
+    let suv = clamp(pix * g.screen.zw + bend, vec2<f32>(0.002), vec2<f32>(0.998));
+    var seen = textureSampleLevel(mirror_sharp, smp, suv, 0.0);
+    if (rough > 0.06) {
+        // Rough ground draws what it mirrors out toward the eye.
+        var soft = vec4<f32>(0.0);
+        for (var i = 0; i < 5; i = i + 1) {
+            let o = vec2<f32>(0.0, (f32(i) - 1.6) * 0.045 * rough);
+            soft = soft + textureSampleLevel(mirror_soft, smp, clamp(suv + o, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        }
+        seen = mix(seen, soft * 0.2, smoothstep(0.05, 0.4, rough));
+    }
+    let r = reflect(-v, n);
+    let behind = heavens(normalize(vec3<f32>(r.x, max(r.y, 0.01), r.z)), pix);
+    let there = mix(behind, seen.rgb / max(seen.a, 0.02), sat(seen.a));
+    let fresnel = mix(select(0.25, 0.42, kind == 3), 1.0, pow(sat(1.0 - dot(n, v)), 3.0));
+    c = mix(c, there, sat(mirror * fresnel));
+    if (kind == 4) {
+        let h = normalize(g.light.xyz + v);
+        c = c + g.key.rgb * pow(max(dot(n, h), 0.0), 380.0) * 2.0 * lit;
+    }
+    c = c + glow + g.ground_b.rgb * hit.z * 0.25 * f32(g.ground_b.w > 0.0);
+
+    // The floor runs into the horizon.
+    let f = (1.0 - exp(-max(far - g.fog.y, 0.0) * g.fog.x)) * max(g.fog.z, smoothstep(90.0, 200.0, far));
+    c = mix(c, sky(vec3<f32>(0.0, 0.0, -1.0)), f);
+    return vec4<f32>(c, depth_of(in.world));
+}
+
+// ------------------------------------------------------------------------- light and shapes
+
+// Drawn over what is there: `mat.y` 0 covers it, 1 adds light to it.
+@fragment
+fn fs_clear(in: VOut) -> @location(0) vec4<f32> {
+    let kind = i32(in.mat.x + 0.5);
+    let q = in.uv.xy * 2.0 - 1.0;
+    let art = textureSampleGrad(pictures, smp, in.uv.xy, i32(max(in.fx.z, 0.0) + 0.5), dpdx(in.uv.xy), dpdy(in.uv.xy)).rgb;
+    let far = length(in.world - g.eye.xyz);
+    var a = in.color.a;
+    var c = in.color.rgb;
+    if (kind == 0) {
+        // A soft glow.
+        let r = dot(q, q);
+        a = a * exp(-r * 3.2) * smoothstep(1.0, 0.7, r);
+    } else if (kind == 1) {
+        // A beam from a lamp: bright at its root, spreading and thinning.
+        let w = abs(q.x);
+        let y = in.uv.y;
+        a = a * exp(-w * w * 4.5) * pow(sat(1.0 - y), 1.4) * smoothstep(0.0, 0.03, y) * smoothstep(1.0, 0.75, w);
+        a = a * (0.72 + 0.5 * noise2(vec2<f32>(in.world.x * 0.8 + g.beat.x * 0.2, in.world.y * 0.5 - g.beat.x * 0.12)));
+    } else if (kind == 2) {
+        // A ring.
+        let r = length(q);
+        let w = fwidth(r);
+        a = a * smoothstep(in.fx.z - w, in.fx.z + w, r) * smoothstep(1.0, 1.0 - w * 2.0 - 0.01, r);
+    } else if (kind == 3) {
+        // A streak: sharp at its head, gone at its tail.
+        a = a * exp(-q.y * q.y * 5.0) * in.uv.x * in.uv.x * smoothstep(1.0, 0.94, in.uv.x);
+    } else if (kind == 4) {
+        // A puff of smoke.
+        let r = dot(q, q);
+        let n = cloud(q * 1.3 + in.fx.w * 11.0 + vec2<f32>(g.beat.x * 0.05, 0.0));
+        a = a * smoothstep(1.0, 0.1, r) * smoothstep(0.25, 0.75, n);
+    } else if (kind == 6) {
+        // A glint: four thin points.
+        let s = exp(-abs(q.x) * 26.0) * exp(-q.y * q.y * 5.0) + exp(-abs(q.y) * 26.0) * exp(-q.x * q.x * 5.0);
+        a = a * (s + exp(-dot(q, q) * 26.0)) * smoothstep(1.0, 0.6, max(abs(q.x), abs(q.y)));
+    } else if (kind == 7) {
+        // A picture.
+        c = mix(art, mix(in.side.rgb, in.color.rgb, dot(art, vec3<f32>(0.3, 0.59, 0.11))), in.fx.y);
+    } else if (kind == 8) {
+        // A pane of glass.
+        let n = normalize(in.normal);
+        let v = normalize(g.eye.xyz - in.world);
+        let f = pow(1.0 - abs(dot(n, v)), 3.0);
+        c = mix(c, room(reflect(-v, n)), 0.5) ;
+        a = a * mix(0.18, 1.0, f);
+    }
+    a = a * smoothstep(g.eye.w * 0.6, g.eye.w * 1.8, far);
+    // The air dims lights as it does bodies.
+    a = a * exp(-max(far - g.fog.y, 0.0) * g.fog.x * g.fog.z * mix(0.4, 0.75, in.mat.y));
+    return vec4<f32>(c * a * (1.0 + in.mat.w), a * (1.0 - in.mat.y));
+}
+
+// ------------------------------------------------------------------------------------ dust
+
+struct DustOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) q: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) shape: vec2<f32>,
+};
+
+// What drifts in the air: each fleck finds its own way from its number and the time, and
+// comes round again in a box that goes with the camera.
+@vertex
+fn vs_dust(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> DustOut {
+    let corner = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+    let q = corner[vi];
+    let id = f32(ii);
+    let r = vec4<f32>(hash1(id), hash1(id + 0.37), hash1(id + 0.71), hash1(id + 0.93));
+    let t = g.beat.x * g.dust.z * mix(0.35, 1.0, g.song.z);
+    let kind = i32(g.dust.x + 0.5);
+    let box = g.dust.w;
+    var fall = vec3<f32>(0.0);
+    var size = g.dust.y * mix(0.35, 1.0, r.w * r.w);
+    var stretch = vec2<f32>(1.0, 1.0);
+    var spin = 0.0;
+    var bright = 0.5 + 0.5 * sin(g.beat.x * (0.6 + r.x) + r.y * 40.0);
+    if (kind == 1) {
+        // Dust: hangs.
+        fall = vec3<f32>(sin(t * 0.4 + r.x * 50.0), cos(t * 0.31 + r.y * 50.0), sin(t * 0.27 + r.z * 50.0)) * 0.7;
+    } else if (kind == 2) {
+        // Embers: rise, wander, flicker.
+        fall = vec3<f32>(sin(t * 0.9 + r.x * 40.0) * 0.8, t * (0.6 + r.y), cos(t * 0.8 + r.z * 40.0) * 0.8);
+        bright = 0.4 + 0.6 * hash2(vec2<f32>(id, floor(g.beat.x * 11.0)));
+    } else if (kind == 3) {
+        // Snow or ash: falls, rocking.
+        fall = vec3<f32>(sin(t * 0.7 + r.x * 40.0) * 0.7, -t * (0.5 + 0.6 * r.y), cos(t * 0.6 + r.z * 40.0) * 0.5);
+        bright = 0.9;
+    } else if (kind == 4) {
+        // Rain.
+        fall = vec3<f32>(-t * 0.8, -t * (9.0 + 4.0 * r.y), 0.0);
+        stretch = vec2<f32>(0.05, 2.4);
+        spin = 0.09;
+        bright = 0.6;
+    } else if (kind == 5) {
+        // Paper: falls, turning over.
+        fall = vec3<f32>(sin(t * 1.1 + r.x * 40.0) * 1.1, -t * (0.8 + 0.7 * r.y), cos(t * 0.9 + r.z * 40.0) * 0.9);
+        spin = t * (1.0 + 2.0 * r.x) + r.y * 6.0;
+        stretch = vec2<f32>(1.0, abs(cos(t * (2.0 + 2.5 * r.z) + r.x * 6.0)) * 0.6 + 0.05);
+        bright = 1.0;
+    } else if (kind == 6) {
+        // Lights out of focus, far off.
+        fall = vec3<f32>(t * 0.05 * (r.x - 0.5), sin(t * 0.2 + r.y * 20.0) * 0.3, 0.0);
+        size = size * mix(1.0, 2.2, r.z);
+    }
+    let home = (r.xyz - 0.5) * 2.0 * box;
+    // Wrapped about the camera, so it is everywhere the camera goes.
+    let around = g.eye.xyz + g.fwd.xyz * box * 0.75;
+    let p0 = home + fall - around;
+    let world = around + (fract(p0 / (2.0 * box) + 0.5) - 0.5) * 2.0 * box;
+    let off = world - around;
+    let edge = 1.0 - smoothstep(0.7, 1.0, max(max(abs(off.x), abs(off.y)), abs(off.z)) / box);
+    let far = dot(world - g.eye.xyz, g.fwd.xyz);
+    let c = cos(spin);
+    let s = sin(spin);
+    let e = vec2<f32>(q.x * stretch.x, q.y * stretch.y);
+    let k = vec2<f32>(e.x * c - e.y * s, e.x * s + e.y * c) * size;
+    let right = normalize(g.right.xyz);
+    let up = normalize(g.up.xyz);
+    var out: DustOut;
+    out.clip = g.vp * vec4<f32>(world + right * k.x + up * k.y, 1.0);
+    let above = f32(world.y > g.ground.x || g.ground.x < -90.0);
+    let near = smoothstep(0.5, 1.6, far);
+    var tint = g.dust_col.rgb;
+    if (kind == 5) {
+        // Paper comes in the scheme's colours.
+        tint = mix(mix(g.dust_col.rgb, g.ground_b.rgb, step(0.4, r.x)), g.key.rgb, step(0.75, r.x));
+    }
+    out.color = vec4<f32>(tint, g.dust_col.a * bright * edge * above * near);
+    out.q = q;
+    out.shape = vec2<f32>(f32(kind), r.x);
+    return out;
+}
+
+@fragment
+fn fs_dust(in: DustOut) -> @location(0) vec4<f32> {
+    let kind = i32(in.shape.x + 0.5);
+    var a = in.color.a;
+    var add = 1.0;
+    let r = length(in.q);
+    if (kind == 5) {
+        add = 0.0;
+        a = a * step(max(abs(in.q.x), abs(in.q.y)), 0.96);
+    } else if (kind == 3) {
+        add = 0.35;
+        a = a * smoothstep(1.0, 0.35, r);
+    } else if (kind == 6) {
+        // Out of focus: a disc a little brighter at its rim.
+        a = a * smoothstep(1.0, 0.93, r) * mix(0.55, 1.0, smoothstep(0.55, 0.95, r));
+    } else {
+        a = a * exp(-r * r * 4.0) * smoothstep(1.0, 0.6, r);
+    }
+    return vec4<f32>(in.color.rgb * a, a * (1.0 - add));
+}

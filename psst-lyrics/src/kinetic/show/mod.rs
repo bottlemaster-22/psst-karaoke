@@ -1,0 +1,1199 @@
+//! Plays a film in three dimensions. The song's parts are acts, each in a world of its own;
+//! each line stands somewhere in that world as solid type; and one camera goes from line to
+//! line as they are sung. Everything follows from the song time, so it can be entered
+//! anywhere and paused anywhere.
+
+mod camera;
+mod cast;
+mod kit;
+mod letters;
+mod motion;
+mod play;
+mod staging;
+mod station;
+mod walk;
+mod world;
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use glam::Vec3;
+
+use self::{
+    camera::Pose,
+    cast::{cast, Act, Cast, World},
+    kit::Kit,
+    letters::Letters,
+    motion::{either, into, out, sat, smooth},
+    play::Now,
+    staging::{Stager, Staging},
+    station::{between, flown, Station, Travel},
+    world::{luma, mix, mul, Builder, Rig, Tones},
+};
+use super::{
+    art,
+    director::Rng,
+    film::*,
+    music::{Music, Source},
+    palette,
+};
+use crate::{
+    space::{Baked, Camera, Engine, Frame, Globals, List, MeshId, Post},
+    text::TextEngine,
+    GpuTimer,
+};
+
+/// How the reader likes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// How much things move, 0.25 to 1.5.
+    pub intensity: f32,
+    /// Fades instead of flying, no camera moves.
+    pub reduce_motion: bool,
+    /// No white flashes or flicker.
+    pub no_flashes: bool,
+    /// Film grain over everything.
+    pub grain: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            intensity: 1.0,
+            reduce_motion: false,
+            no_flashes: false,
+            grain: true,
+        }
+    }
+}
+
+/// How soon the picture next changes, for the frame pacing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// Song time until which things move fast: every frame counts.
+    pub fast_until: f32,
+    /// Song time when something next starts moving fast.
+    pub next: f32,
+    /// Frames a second that show what drifts slowly in between; none when nothing does.
+    pub drift: f32,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            fast_until: f32::MAX,
+            next: 0.0,
+            drift: 30.0,
+        }
+    }
+}
+
+/// The shot playing at `t`: the last one that has started.
+pub fn current_shot(shots: &[Shot], t: f32) -> usize {
+    shots.partition_point(|s| s.start <= t).saturating_sub(1)
+}
+
+/// sRGB to linear light.
+pub fn linear(c: [f32; 3]) -> [f32; 3] {
+    c.map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) })
+}
+
+fn encoded(c: [f32; 3]) -> [f32; 3] {
+    c.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    })
+}
+
+/// How long the picture the smear is measured against lies back.
+const SHUTTER: f32 = 1.0 / 50.0;
+/// How long a line stays after the camera has left it.
+const LINGER: f32 = 1.5;
+/// How far ahead letters are cut and worlds are built.
+const AHEAD: f32 = 5.0;
+/// Time a frame may spend on that.
+const BUDGET: Duration = Duration::from_micros(1500);
+const WIPE: f32 = 0.66;
+
+/// An act built: its lines in their places, and the world round them.
+struct Built {
+    act: usize,
+    stations: Vec<Station>,
+    tones: Tones,
+    rig: Rig,
+    set: Baked,
+}
+
+/// A frame ready to draw.
+struct Still {
+    camera: Camera,
+    before: Camera,
+    globals: Globals,
+    post: Post,
+    dust: u32,
+    floor: bool,
+    act: usize,
+}
+
+pub struct Show {
+    kit: Kit,
+    /// The first mesh that belongs to a song rather than to the kit.
+    songs: MeshId,
+    letters: Letters,
+    cast: Cast,
+    built: Vec<Built>,
+    /// The shape of the window the lines are laid out for, and whether calmly.
+    aspect: f32,
+    calm: bool,
+    list: List,
+    still: Option<Still>,
+    /// Play everything in one world or one staging, to look at it.
+    only: (Option<World>, Option<Staging>),
+    pub pace: Pace,
+    /// The beat heard as the song plays, for a film made without it.
+    pub live: Option<Arc<Music>>,
+    /// How far the music runs ahead of the words.
+    pub music_shift: f32,
+}
+
+impl Show {
+    pub fn new(engine: &mut Engine) -> Self {
+        let kit = Kit::new(engine);
+        Self {
+            kit,
+            songs: engine.next_mesh(),
+            letters: Letters::default(),
+            cast: Cast::default(),
+            built: Vec::new(),
+            aspect: 0.0,
+            calm: false,
+            list: List::default(),
+            still: None,
+            only: (None, None),
+            pace: Pace::default(),
+            live: None,
+            music_shift: 0.0,
+        }
+    }
+
+    /// Gets ready for another film.
+    pub fn set_film(&mut self, film: Option<&Film>, engine: &mut Engine) {
+        self.built.clear();
+        self.still = None;
+        self.letters = Letters::default();
+        engine.forget_from(self.songs);
+        self.recast(film);
+    }
+
+    fn recast(&mut self, film: Option<&Film>) {
+        self.built.clear();
+        self.cast = film.map(cast).unwrap_or_default();
+        if self.calm {
+            calmed(&mut self.cast);
+        }
+        let (world, staging) = self.only;
+        if let Some(world) = world {
+            self.cast.acts.iter_mut().for_each(|a| a.world = world);
+        }
+        if let Some(staging) = staging {
+            self.cast.parts.iter_mut().filter(|p| !p.staging.fixed()).for_each(|p| p.staging = staging);
+        }
+    }
+
+    /// Plays everything in one world or in one staging, by name, to look at it.
+    pub fn rehearse(&mut self, world: &str, staging: &str) {
+        self.only = (
+            World::ALL.into_iter().find(|w| format!("{w:?}") == world),
+            Staging::ALL.into_iter().find(|s| format!("{s:?}") == staging),
+        );
+    }
+
+    /// What plays at `t`, for whoever is looking at frames.
+    pub fn describe(&self, film: &Film, t: f32) -> String {
+        let i = current_shot(&film.shots, t);
+        let act = self.act_at(t);
+        match (self.cast.acts.get(act), self.cast.parts.get(i)) {
+            (Some(a), Some(p)) => format!("{:?} {:?}{}", a.world, p.staging, if p.cut { " cut" } else { "" }),
+            _ => String::new(),
+        }
+    }
+
+    /// The beat changed under the film: what is not on yet is built again.
+    pub fn set_live(&mut self, live: Option<Arc<Music>>) {
+        self.live = live;
+        let on = self.still.as_ref().map(|s| s.act);
+        self.built.retain(|b| Some(b.act) == on);
+    }
+
+    /// Bodies the last frame drew, beside its set.
+    pub fn bodies(&self) -> usize {
+        self.list.len()
+    }
+
+    fn act_at(&self, t: f32) -> usize {
+        self.cast.acts.partition_point(|a| a.start <= t).saturating_sub(1)
+    }
+
+    fn act(&self, index: usize) -> Option<&Built> {
+        self.built.iter().find(|b| b.act == index)
+    }
+
+    /// Builds act `index` if it is not there, and lets go of those far from it.
+    fn ensure(&mut self, film: &Film, index: usize, on: usize, engine: &mut Engine, text: &mut TextEngine) {
+        if self.act(index).is_some() || index >= self.cast.acts.len() {
+            return;
+        }
+        self.built.retain(|b| b.act + 1 >= on && b.act <= on + 1);
+        let act = self.cast.acts[index].clone();
+        let built = self.build(film, index, &act, engine, text);
+        self.built.push(built);
+    }
+
+    fn build(&mut self, film: &Film, index: usize, act: &Act, engine: &mut Engine, text: &mut TextEngine) -> Built {
+        let live = self.live.clone().filter(|_| film.music.source != Source::Audio);
+        let tones = tones(act.world, film, &film.shots[act.shots.start], None);
+        let parts = &self.cast.parts[act.shots.clone()];
+        let mut stations = Vec::with_capacity(act.shots.len());
+        let mut was = tones;
+        for (k, i) in act.shots.clone().enumerate() {
+            let part = parts[k];
+            let shot = match &live {
+                Some(live) if live.source == Source::Audio => retimed(&film.shots[i], live, self.music_shift),
+                _ => film.shots[i].clone(),
+            };
+            let heavy = part.staging == Staging::Heavy;
+            // A plain cove changes its colour from line to line; other worlds keep theirs.
+            let own = if heavy {
+                heavy_tones(film, &shot)
+            } else if act.world == World::Studio {
+                self::tones(act.world, film, &shot, Some(was))
+            } else {
+                tones
+            };
+            if !heavy {
+                was = own;
+            }
+            let style = world::style(act.world, film, &own, part.seed, shot.energy);
+            let mut stager = Stager {
+                film,
+                shot: &shot,
+                text,
+                letters: &mut self.letters,
+                kit: &self.kit,
+                style,
+                aspect: self.aspect,
+                seed: part.seed,
+                key: part.key,
+            };
+            let mut st = stager.build(part.staging);
+            st.shot = i;
+            st.tones = own;
+            st.dark = if heavy { 1.0 } else { 0.0 };
+            stations.push(st);
+        }
+        // Each line stays until the next one starts, whatever the shot said.
+        for k in 1..stations.len() {
+            let next = stations[k].start;
+            stations[k - 1].end = next;
+        }
+        let mut rng = Rng::new(act.seed as u64 ^ (index as u64) << 40);
+        let clear = walk::walk(act.world, &mut stations, parts, self.aspect, act.energy, &mut rng);
+        let mut b = Builder {
+            kit: &self.kit,
+            list: List::default(),
+            rng: Rng::new(act.seed as u64),
+            tones,
+            film,
+            stations: &stations,
+            letters: &mut self.letters,
+            text,
+            engine,
+            clear,
+            energy: act.energy,
+            aspect: self.aspect,
+        };
+        let rig = world::dress(act.world, &mut b);
+        let mut list = b.list;
+        let set = engine.bake(&mut list);
+        Built {
+            act: index,
+            stations,
+            tones,
+            rig,
+            set,
+        }
+    }
+
+    /// Lays out everything a frame at song time `t` shows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose(&mut self, film: &Film, text: &mut TextEngine, engine: &mut Engine, t: f32, size: [f32; 2], options: &Options) {
+        let start = Instant::now();
+        let aspect = size[0].max(1.0) / size[1].max(1.0);
+        if self.aspect <= 0.0 || (self.aspect / aspect).ln().abs() > 0.07 || self.calm != options.reduce_motion {
+            self.aspect = aspect;
+            self.built.clear();
+            if self.calm != options.reduce_motion {
+                self.calm = options.reduce_motion;
+                self.recast(Some(film));
+            }
+        }
+        self.list.clear();
+        self.still = None;
+        if self.cast.acts.is_empty() {
+            return;
+        }
+        let on = self.act_at(t);
+        self.ensure(film, on, on, engine, text);
+        let motion = if options.reduce_motion {
+            0.0
+        } else {
+            (options.intensity.clamp(0.25, 1.5) * (0.35 + 0.65 * film.look.motion())).min(1.5)
+        };
+        let live = self.live.clone().filter(|_| film.music.source != Source::Audio);
+        let music: &Music = live.as_deref().unwrap_or(&film.music);
+        let heard = music.source == Source::Audio;
+        let mt = if heard { t + self.music_shift } else { t };
+        let pulse = if heard { music.pulse(mt) } else { 0.0 };
+        let bar = if heard { music.bar_pulse(mt) } else { 0.0 };
+        let loud = music.energy_at(mt);
+        let beats = if heard { music.beat_phase(mt) } else { t * 0.6 };
+        let hit = if live.is_some() { music.hit(mt).max(film.music.hit(t)) } else { music.hit(mt) };
+
+        // Take the act out while its frame is made, so letters can be cut meanwhile.
+        let Some(at) = self.built.iter().position(|b| b.act == on) else { return };
+        let built = self.built.swap_remove(at);
+        let acts = &self.cast.acts;
+        let act = &acts[on];
+        let eye = Eye {
+            stations: &built.stations,
+            aspect,
+            motion,
+            seed: act.seed,
+        };
+        let (index, pose, flying) = eye.at(t);
+        let knocks = built.stations.iter().rev().take(built.stations.len() - index.saturating_sub(1));
+        let knock = knocks.map(|s| play::knocked(&s.knocks, t)).fold(0.0, f32::max) * motion.min(1.2);
+        let kick = Kick {
+            pulse: pulse * (0.35 + loud) * motion,
+            bar: bar * (0.35 + loud) * motion,
+            hit: hit * motion,
+            knock,
+        };
+        let turn = |t: f32| turned(acts, on, t, motion);
+        let mut pose_now = pose;
+        turn(t).apply(&mut pose_now);
+        let camera = eye.held(pose_now, t, &kick);
+        // The shutter opened a moment ago, unless there was a cut since.
+        let t0 = t - SHUTTER;
+        let (was_index, mut was, _) = eye.at(t0);
+        let cut = was_index != index && built.stations[index].travel == Travel::Cut || t0 < act.start;
+        let before = if cut || motion <= 0.0 {
+            camera
+        } else {
+            turn(t0).apply(&mut was);
+            eye.held(was, t0, &kick)
+        };
+
+        // The words.
+        let st = &built.stations[index];
+        let mut busy = f32::MIN;
+        let mut soon = f32::MAX;
+        for (j, s) in built.stations.iter().enumerate().skip(index.saturating_sub(3)) {
+            let leave = match built.stations.get(j + 1) {
+                Some(n) if n.travel == Travel::Cut && t >= n.start => 1.0,
+                Some(n) => {
+                    let gone = match n.travel {
+                        Travel::Fly { dur, .. } => n.start + dur * 0.38 + 0.15,
+                        Travel::Cut => n.start,
+                    };
+                    sat((t - gone) / LINGER)
+                }
+                None => 0.0,
+            };
+            if leave >= 1.0 {
+                continue;
+            }
+            if leave > 0.0 {
+                busy = busy.max(t + 0.05);
+            }
+            let ground = if built.rig.flat.is_some() { self::station_ground(&built, index) } else { mul(s.tones.ground, 0.7) };
+            let now = Now {
+                t,
+                beat: pulse,
+                bar,
+                count: beats.max(0.0) as u32,
+                motion: motion.min(1.25),
+                steady: options.no_flashes,
+                eye: camera.eye,
+                ground,
+                leave,
+            };
+            for p in &s.props {
+                if t >= p.on {
+                    play::prop(p, &now, &mut self.list);
+                    if t < p.on + 0.7 || (t >= p.off && t < p.off + 1.2) {
+                        busy = busy.max(p.on.max(p.off.min(t)) + 0.7);
+                    }
+                } else {
+                    soon = soon.min(p.on);
+                }
+            }
+            for p in &s.pieces {
+                if t >= p.on {
+                    if seen(p, &camera, aspect) {
+                        play::piece(p, &now, &self.kit, &mut self.letters, engine, &mut self.list);
+                    }
+                    let until = play::busy_until(p);
+                    if t < until {
+                        busy = busy.max(until);
+                    }
+                    if t >= p.off && t < p.off + 1.2 {
+                        busy = busy.max(p.off + 1.2);
+                    }
+                } else {
+                    soon = soon.min(p.on);
+                }
+            }
+            if s.start > t + AHEAD {
+                break;
+            }
+        }
+        self.list.seal();
+
+        // Light, air and film.
+        let rig = &built.rig;
+        let mut g = rig.globals;
+        let mut post = rig.post;
+        let dark = darkness(&built.stations, index, t);
+        if let Some(k) = rig.flat {
+            let ground = station_ground_at(&built, index, t);
+            world::repaint(&mut g, ground, st.tones.deco, k);
+        }
+        if dark > 0.0 {
+            let down = 1.0 - 0.93 * dark;
+            for c in [&mut g.key, &mut g.high, &mut g.low, &mut g.sky_high, &mut g.sky_low, &mut g.dust_col] {
+                for v in &mut c[..3] {
+                    *v *= down;
+                }
+            }
+            for v in &mut g.sun_col[..3] {
+                *v *= 1.0 - 0.6 * dark;
+            }
+            // What stands in the dark is caught from behind by the word's own colour.
+            let own = built.stations[index].tones.pop;
+            let rim = mix([g.rim[0], g.rim[1], g.rim[2]], mul(own, 1.2), dark);
+            g.rim = [rim[0], rim[1], rim[2], g.rim[3] + (0.9 - g.rim[3]) * dark];
+            if rig.flat.is_some() {
+                let floor = mix([g.ground_a[0], g.ground_a[1], g.ground_a[2]], mul(built.stations[index].tones.ground, 1.5), dark);
+                g.ground_a = [floor[0], floor[1], floor[2], g.ground_a[3]];
+                g.ground_b = [floor[0], floor[1], floor[2], g.ground_b[3]];
+                g.ground[1] = g.ground[1].max(0.5 * dark);
+            }
+        }
+        // A light on the floor where the camera looks.
+        let focus = pose.focus;
+        if g.pool[3] > 0.0 || dark > 0.0 {
+            g.pool = [focus.x, focus.z, g.pool[2].max(9.0), g.pool[3]];
+        }
+        g.beat = [t, beats, pulse, bar];
+        g.song = [loud, hit, motion.min(1.2) * if heard { 1.0 } else { 0.55 }, (act.seed % 97) as f32];
+        let mut waves = 0;
+        for s in built.stations[..=index].iter().rev().take(3) {
+            for k in s.knocks.iter().filter(|k| t >= k.at && t < k.at + 3.5) {
+                if waves < 4 {
+                    g.waves[waves] = [k.place.x, k.place.z, k.at, k.force * motion.min(1.0)];
+                    waves += 1;
+                }
+            }
+        }
+        light(&mut g, &pose_now, aspect, rig.reach);
+
+        post.misc[0] = t;
+        post.lens[0] = pose_now.dist;
+        post.lens[1] = if self.calm { 0.0 } else { st.soft * 9.0 };
+        if st.soft <= 0.0 {
+            post.lens[1] = 0.0;
+        }
+        post.lens[3] *= motion.min(1.0);
+        post.bloom[3] = (hit * 0.05 + knock * 0.09) * motion.min(1.0);
+        post.grade[0] *= 1.0 + 0.05 * pulse * loud * motion;
+        if !options.grain {
+            post.shade[3] = 0.0;
+        }
+        if !options.no_flashes {
+            let line = &film.shots[st.shot];
+            let since = t - st.start;
+            let bright = if heard { music.pulse(st.start + 0.05) } else { 0.5 };
+            if line.page.flash && (0.0..0.16).contains(&since) && motion > 0.0 {
+                let c = encoded(mix(st.tones.ink, [1.0; 3], 0.4));
+                post.flash = [c[0], c[1], c[2], 0.55 * (1.0 - since / 0.16) * (0.5 + 0.5 * bright)];
+            }
+            // The blow of a heavy word.
+            if knock > 0.45 && st.dark > 0.0 {
+                let c = encoded(st.tones.pop);
+                post.flash = [c[0], c[1], c[2], 0.35 * sat((knock - 0.45) / 0.5)];
+            }
+        }
+        if motion > 0.0 {
+            let torn = st
+                .pieces
+                .iter()
+                .filter(|p| p.fx == Fx::Glitch && t >= p.on && t < p.on + 0.5)
+                .map(|p| 1.0 - (t - p.on) / 0.5)
+                .fold(0.0, f32::max);
+            post.broken[0] += torn * 0.03 + hit * 0.012;
+            post.broken[1] = torn * 0.6;
+        }
+        wipe(&mut post, acts, film, on, t, motion);
+        if film.look == Look::Film || (act.role == Role::Intro && on == 0) {
+            post.broken[2] = 0.055;
+        }
+
+        // How soon the next frame has to be there.
+        let flights = built.stations[index..].iter().take(2).map(|s| match s.travel {
+            Travel::Fly { dur, .. } => (s.start - 0.62 * dur, s.start + 0.38 * dur),
+            Travel::Cut => (s.start, s.start + 0.05),
+        });
+        for (from, to) in flights {
+            if t >= from && t < to {
+                busy = busy.max(to);
+            } else if from > t {
+                soon = soon.min(from);
+            }
+        }
+        for l in &st.looks {
+            if t >= l.at && t < l.at + l.dur {
+                busy = busy.max(l.at + l.dur);
+            } else if l.at > t {
+                soon = soon.min(l.at);
+            }
+        }
+        if knock > 0.02 || flying {
+            busy = busy.max(t + 0.1);
+        }
+        if heard && motion > 0.0 {
+            // The kick of a beat, and the next one.
+            if let Some((i, since)) = music.beat_at(mt) {
+                if since < 0.22 {
+                    busy = busy.max(t - since + 0.22);
+                }
+                if let Some(next) = music.beats.get(i + 1) {
+                    soon = soon.min(next - self.music_shift);
+                }
+            }
+        }
+        if let Some(next) = acts.get(on + 1) {
+            let from = next.start - WIPE * 0.5;
+            if t >= from {
+                busy = busy.max(next.start);
+            } else {
+                soon = soon.min(from);
+            }
+        }
+        if t < act.start + WIPE * 0.5 && on > 0 {
+            busy = busy.max(act.start + WIPE * 0.5);
+        }
+        self.pace = Pace {
+            fast_until: busy,
+            next: soon,
+            drift: if motion > 0.0 { 30.0 } else { 0.0 },
+        };
+        self.still = Some(Still {
+            camera,
+            before,
+            globals: g,
+            post,
+            dust: (rig.dust as f32 * motion.clamp(0.0, 1.0)) as u32,
+            floor: rig.floor,
+            act: on,
+        });
+        self.built.push(built);
+        self.prepare(film, t, on, engine, text, start);
+    }
+
+    /// Cuts letters and builds the next act before they are needed, a little each frame.
+    fn prepare(&mut self, film: &Film, t: f32, on: usize, engine: &mut Engine, text: &mut TextEngine, start: Instant) {
+        let next = on + 1;
+        if self.cast.acts.get(next).is_some_and(|a| a.start - t < AHEAD) && self.act(next).is_none() {
+            self.ensure(film, next, on, engine, text);
+            return;
+        }
+        for b in self.built.iter().filter(|b| b.act == on || b.act == next) {
+            for p in b.stations.iter().filter(|s| s.end > t && s.start < t + AHEAD * 1.5).flat_map(|s| &s.pieces) {
+                for l in &p.word.letters {
+                    if self.letters.uncut(l.glyph, p.finish.make) {
+                        if start.elapsed() > BUDGET {
+                            return;
+                        }
+                        self.letters.mesh(engine, l.glyph, p.finish.make);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws the frame laid out last. Returns whether there was one.
+    pub fn draw(&self, engine: &mut Engine, target: &wgpu::TextureView, screen: (u32, u32), timer: Option<&GpuTimer>) -> bool {
+        let Some(still) = &self.still else { return false };
+        let frame = Frame {
+            camera: still.camera,
+            before: still.before,
+            globals: still.globals,
+            post: still.post,
+            dust: still.dust,
+            floor: still.floor,
+            set: self.act(still.act).map(|b| &b.set),
+            list: &self.list,
+        };
+        engine.render(target, screen, &frame, timer);
+        true
+    }
+}
+
+/// Whether any of a piece can be in the picture.
+fn seen(p: &station::Piece, camera: &Camera, aspect: f32) -> bool {
+    // What flies in or away, and what trails, reaches beyond its place.
+    let r = p.radius() * 1.3 + 3.0 + p.trail.0 as f32 * p.trail.1.length();
+    let d = p.middle() - camera.eye;
+    let [right, up, fwd] = camera.axes();
+    let z = d.dot(fwd);
+    if z < -r {
+        return false;
+    }
+    let side = |x: f32, tan: f32| x.abs() - r * (1.0 + tan * tan).sqrt() < z.max(0.0) * tan;
+    side(d.dot(right), camera.spread * aspect) && side(d.dot(up), camera.spread)
+}
+
+/// The camera of an act.
+struct Eye<'a> {
+    stations: &'a [Station],
+    aspect: f32,
+    motion: f32,
+    seed: u32,
+}
+
+struct Kick {
+    pulse: f32,
+    bar: f32,
+    hit: f32,
+    knock: f32,
+}
+
+impl Eye<'_> {
+    /// The line the camera is on or on its way to at `t`, where it is, and whether it is
+    /// under way.
+    fn at(&self, t: f32) -> (usize, Pose, bool) {
+        let from = |s: &Station| match s.travel {
+            Travel::Cut => s.start,
+            Travel::Fly { dur, .. } => s.start - 0.62 * dur,
+        };
+        let i = (0..self.stations.len()).rev().find(|&i| i == 0 || t >= from(&self.stations[i])).unwrap_or(0);
+        let (pose, flying) = self.pose(i, t);
+        (i, pose, flying)
+    }
+
+    fn pose(&self, i: usize, t: f32) -> (Pose, bool) {
+        let s = &self.stations[i];
+        let own = s.pose(t, self.aspect);
+        let Travel::Fly { dur, hump } = s.travel else { return (own, false) };
+        let k = flown(t, s.start, dur);
+        if i == 0 || k >= 1.0 {
+            return (own, false);
+        }
+        let (from, _) = self.pose(i - 1, t);
+        (between(&from, &own, k, hump), true)
+    }
+
+    /// The camera at `pose` as somebody holds it: never quite still, leaning into the beat,
+    /// shaken by what lands.
+    fn held(&self, mut pose: Pose, t: f32, kick: &Kick) -> Camera {
+        let m = self.motion;
+        if m > 0.0 {
+            let own = self.seed as f32 * 0.37 % 10.0;
+            pose.angle.yaw += ((t * 0.71 + own).sin() * 0.010 + (t * 1.63 + own).sin() * 0.004) * m;
+            pose.angle.pitch += ((t * 0.83 + own * 2.0).sin() * 0.007 + (t * 1.91).sin() * 0.003) * m;
+            pose.angle.roll += (t * 0.53 + own).sin() * 0.006 * m;
+            pose.dist *= 1.0 - 0.02 * kick.pulse - 0.022 * kick.bar - 0.05 * kick.hit;
+            let shake = kick.knock + kick.hit * 0.25;
+            if shake > 0.0 {
+                pose.angle.yaw += (t * 71.0).sin() * 0.018 * shake;
+                pose.angle.pitch += (t * 83.0 + 1.0).sin() * 0.018 * shake;
+                pose.angle.roll += (t * 59.0 + 2.0).sin() * 0.022 * shake;
+            }
+        }
+        pose.camera()
+    }
+}
+
+/// What a change of world does to the camera on either side of it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Turned {
+    yaw: f32,
+    roll: f32,
+    spread: f32,
+}
+
+impl Turned {
+    fn apply(&self, pose: &mut Pose) {
+        // It turns where it stands.
+        if self.yaw != 0.0 {
+            let eye = pose.camera().eye;
+            pose.angle.yaw += self.yaw;
+            let cam = Camera {
+                eye,
+                yaw: pose.angle.yaw,
+                pitch: pose.angle.pitch,
+                roll: pose.angle.roll,
+                spread: pose.angle.spread,
+            };
+            pose.focus = eye + cam.axes()[2] * pose.dist;
+        }
+        pose.angle.roll += self.roll;
+        pose.angle.spread *= 1.0 + self.spread;
+    }
+}
+
+fn turned(acts: &[Act], on: usize, t: f32, motion: f32) -> Turned {
+    let mut out_ = Turned::default();
+    if motion <= 0.0 {
+        return out_;
+    }
+    if let Some(next) = acts.get(on + 1) {
+        let s = either(next.seed, 9).signum();
+        match next.enter {
+            Trans::Whip => {
+                let k = into(sat((t - (next.start - 0.24)) / 0.24));
+                out_.yaw += s * 1.1 * k;
+                out_.roll += s * 0.1 * k;
+            }
+            Trans::Zoom => out_.spread -= 0.72 * into(sat((t - (next.start - 0.34)) / 0.34)),
+            _ => {}
+        }
+    }
+    if on > 0 {
+        let act = &acts[on];
+        let s = either(act.seed, 9).signum();
+        let u = t - act.start;
+        match act.enter {
+            Trans::Whip => {
+                let k = 1.0 - out(sat(u / 0.5));
+                out_.yaw -= s * 1.1 * k;
+                out_.roll -= s * 0.1 * k;
+            }
+            Trans::Zoom => out_.spread += 1.3 * (1.0 - out(sat(u / 0.55))),
+            _ => {}
+        }
+    }
+    out_
+}
+
+/// Colour crossing the picture as one world gives way to another.
+fn wipe(post: &mut Post, acts: &[Act], film: &Film, on: usize, t: f32, motion: f32) {
+    let next = acts.get(on + 1).filter(|a| t >= a.start - WIPE * 0.5);
+    let act = match next {
+        Some(a) => a,
+        None if on > 0 && t < acts[on].start + WIPE * 0.5 => &acts[on],
+        None => return,
+    };
+    let k = sat((t - act.start) / WIPE + 0.5);
+    let kind = match act.enter {
+        Trans::Wipe => 1.0,
+        Trans::Blinds => 2.0,
+        Trans::Iris => 3.0,
+        Trans::Whip | Trans::Zoom => {
+            // The smear and a push outward carry these.
+            let near = 1.0 - (k * 2.0 - 1.0).abs();
+            post.bloom[3] = f32::max(post.bloom[3], if act.enter == Trans::Zoom { 0.35 * near * near } else { 0.0 });
+            return;
+        }
+        Trans::Cut => return,
+    };
+    if motion <= 0.0 {
+        return;
+    }
+    let tones = tones(act.world, film, &film.shots[act.shots.start], None);
+    let a = encoded(tones.pop);
+    // Nobody wants a white sheet in the eyes in the middle of a dark song.
+    let b = encoded(if act.world.flat() || film.mood.dark() { mix(tones.ground, tones.air, 0.12) } else { tones.ink });
+    // Blocks now and then instead of slats.
+    let kind = if kind == 2.0 && act.seed % 2 == 0 { 4.0 } else { kind };
+    let angle = [0.0, 0.5, -0.5, std::f32::consts::FRAC_PI_2, 2.6][(act.seed / 7 % 5) as usize];
+    post.wipe = [kind, k, angle, (act.seed % 31) as f32];
+    post.wipe_a = [a[0], a[1], a[2], 1.0];
+    post.wipe_b = [b[0], b[1], b[2], 1.0];
+}
+
+/// How far the lights are down for a line that hits hard.
+fn darkness(stations: &[Station], index: usize, t: f32) -> f32 {
+    let mut k = 0.0f32;
+    for s in &stations[index.saturating_sub(1)..(index + 2).min(stations.len())] {
+        if s.dark > 0.0 {
+            let up = sat((t - (s.start - 0.22)) / 0.2);
+            let down = 1.0 - sat((t - (s.end - 0.06)) / 0.35);
+            k = k.max(s.dark * up.min(down));
+        }
+    }
+    k
+}
+
+/// The ground a line stands on, for worlds that change theirs.
+fn station_ground(built: &Built, index: usize) -> [f32; 3] {
+    let s = &built.stations[index];
+    if s.dark > 0.0 {
+        built.stations[..index].iter().rev().find(|s| s.dark == 0.0).map_or(built.tones.ground, |s| s.tones.ground)
+    } else {
+        s.tones.ground
+    }
+}
+
+/// The same as the camera moves over from the line before.
+fn station_ground_at(built: &Built, index: usize, t: f32) -> [f32; 3] {
+    let to = station_ground(built, index);
+    let s = &built.stations[index];
+    match s.travel {
+        Travel::Fly { dur, .. } if index > 0 => {
+            let from = station_ground(built, index - 1);
+            mix(from, to, smooth(sat((flown(t, s.start, dur) - 0.35) / 0.3)))
+        }
+        _ => to,
+    }
+}
+
+/// Points the shadow map at what the camera is on, in steps of whole texels so that edges
+/// stand still while it moves.
+fn light(g: &mut Globals, pose: &Pose, aspect: f32, reach: f32) {
+    let toward = Vec3::new(g.light[0], g.light[1], g.light[2]).normalize_or(Vec3::Y);
+    let right = Vec3::Y.cross(toward).normalize_or(Vec3::X);
+    let up = toward.cross(right);
+    let want = (pose.dist * pose.angle.spread * aspect.max(1.0) * 1.5 * reach).clamp(7.0, 42.0);
+    // The reach goes in steps too.
+    let radius = 7.0 * 1.25f32.powf(((want / 7.0).ln() / 1.25f32.ln()).ceil());
+    let range = 60.0;
+    let texel = radius * 2.0 / 2048.0;
+    let snap = |v: f32| (v / texel).round() * texel;
+    let (cx, cy, cz) = (snap(pose.focus.dot(right)), snap(pose.focus.dot(up)), pose.focus.dot(toward));
+    let (a, z) = (1.0 / radius, -0.5 / range);
+    g.light_vp = [
+        [right.x * a, up.x * a, toward.x * z, 0.0],
+        [right.y * a, up.y * a, toward.y * z, 0.0],
+        [right.z * a, up.z * a, toward.z * z, 0.0],
+        [-cx * a, -cy * a, 0.5 - cz * z, 1.0],
+    ];
+    g.key[3] *= 14.0 / radius;
+}
+
+/// The staging of a film for somebody who wants things to stay put.
+fn calmed(cast: &mut Cast) {
+    for p in &mut cast.parts {
+        p.cut = true;
+        if !matches!(p.staging, Staging::Title | Staging::Break | Staging::Outro | Staging::Spell | Staging::Portrait) {
+            p.staging = Staging::Quiet;
+        }
+    }
+    for a in &mut cast.acts {
+        a.enter = Trans::Cut;
+    }
+}
+
+/// `shot` with its words pulled onto `live`, the beat heard as the song plays.
+fn retimed(shot: &Shot, live: &Music, shift: f32) -> Shot {
+    let mut shot = shot.clone();
+    for range in shot.lines() {
+        let words = &mut shot.words[range];
+        let Some(last) = words.last() else { continue };
+        let end = last.at + last.hold;
+        let mut times: Vec<f32> = words.iter().map(|w| w.at).collect();
+        let fast = words.len() as f32 / (end - times[0]).max(0.1) > 3.4;
+        live.snap_words(&mut times, fast, shift);
+        for (k, word) in words.iter_mut().enumerate() {
+            word.at = times[k];
+            word.hold = (times.get(k + 1).copied().unwrap_or(end) - word.at).clamp(0.05, 4.0);
+        }
+    }
+    shot
+}
+
+fn colourful(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+/// `c` made lighter until it stands out from `ground`, keeping its hue and its strength: a
+/// red stays red rather than going pink.
+fn lifted(c: [f32; 3], ground: [f32; 3], least: f32) -> [f32; 3] {
+    let lab = palette::oklab(c);
+    let chroma = lab[1].hypot(lab[2]);
+    let hue = lab[2].atan2(lab[1]).to_degrees();
+    let mut out = c;
+    let mut l = lab[0];
+    while art::contrast(out, ground) < least && l < 0.95 {
+        l += 0.02;
+        out = palette::lch(l, chroma, hue);
+    }
+    out
+}
+
+/// The colours a shot has in a world.
+fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones {
+    let scheme = film.scheme_at(shot.start + 0.01);
+    if world.flat() {
+        let readable = |s: Swatch| Swatch::ALL.iter().any(|&o| o != s && art::contrast(scheme.get(o), scheme.get(s)) >= 4.5);
+        let mut ground = if readable(shot.page.ground) { shot.page.ground } else { Swatch::Bg };
+        // Lines one after the other rarely share a ground when there is a choice.
+        if let Some(was) = before {
+            if linear(scheme.get(ground)) == was.ground && rand_of(shot) < 0.5 {
+                let others: Vec<Swatch> = Swatch::ALL
+                    .into_iter()
+                    .filter(|&s| s != ground && readable(s) && !(film.mood.dark() && luma(linear(scheme.get(s))) > 0.35))
+                    .collect();
+                if !others.is_empty() {
+                    ground = others[(rand_of(shot) * 2.0 * others.len() as f32) as usize % others.len()];
+                }
+            }
+        }
+        let i = art::inks(scheme, ground);
+        return Tones {
+            ground: linear(i.ground),
+            ink: linear(i.ink),
+            pop: linear(i.pop),
+            pop2: linear(i.pop2),
+            deco: linear(i.deco),
+            air: night_air(linear(i.pop), film.mood),
+        };
+    }
+    dark_tones(scheme, film.mood)
+}
+
+fn rand_of(shot: &Shot) -> f32 {
+    motion::rand(shot.seed, 31)
+}
+
+/// A scheme for places that are dark whatever its own stage is: its darkest colour nearly
+/// black, its lightest for words, its two most colourful for light.
+fn dark_tones(scheme: &Scheme, mood: Mood) -> Tones {
+    let mut colours = Swatch::ALL.map(|s| scheme.get(s));
+    colours.sort_by(|a, b| luma(linear(*a)).total_cmp(&luma(linear(*b))));
+    let mut ground = colours[0];
+    let l = luma(linear(ground));
+    if l > 0.018 {
+        // Down to near black, with a breath of its colour left.
+        let k = (0.018 / l).powf(0.45);
+        ground = ground.map(|v| v * k);
+    }
+    let ink = if luma(linear(colours[3])) > 0.45 { colours[3] } else { [0.95, 0.93, 0.9] };
+    let mut rest: Vec<[f32; 3]> = colours.iter().copied().filter(|c| *c != ink).collect();
+    rest.sort_by(|a, b| colourful(*b).total_cmp(&colourful(*a)));
+    let first = rest.first().copied().filter(|c| colourful(*c) > 0.12).unwrap_or(ink);
+    let second = rest
+        .iter()
+        .copied()
+        .skip(1)
+        .find(|c| colourful(*c) > 0.2 && (0..3).map(|i| (c[i] - first[i]).abs()).sum::<f32>() > 0.35)
+        .unwrap_or(first);
+    let pop = lifted(first, ground, 4.2);
+    let air = night_air(linear(pop), mood);
+    // One colour alone has the colour of its own shadows beside it, made bright.
+    let pop2 = if second == first {
+        let lab = palette::oklab(encoded(air));
+        palette::lch(0.72, lab[1].hypot(lab[2]) * 1.45, lab[2].atan2(lab[1]).to_degrees())
+    } else {
+        lifted(second, ground, 3.2)
+    };
+    Tones {
+        ground: linear(ground),
+        ink: linear(ink),
+        pop: linear(pop),
+        pop2: linear(pop2),
+        deco: linear(pop2),
+        air,
+    }
+}
+
+/// The colour of the dark round a loud colour: what a photographer would put in the shadows,
+/// off to the cold side of it, so a night is never one hue all over. Quiet for quiet moods.
+fn night_air(pop: [f32; 3], mood: Mood) -> [f32; 3] {
+    let lab = palette::oklab(encoded(pop));
+    let (chroma, hue) = (lab[1].hypot(lab[2]), lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0));
+    let hue = match hue {
+        _ if chroma < 0.035 => 258.0,
+        h if h < 42.0 => 298.0,
+        h if h < 118.0 => 258.0,
+        h if h < 172.0 => 222.0,
+        h if h < 225.0 => 285.0,
+        h if h < 285.0 => 318.0,
+        h if h < 335.0 => 262.0,
+        _ => 292.0,
+    };
+    let much = match mood {
+        Mood::Bleak => 0.035,
+        Mood::Grim => 0.055,
+        Mood::Neutral => 0.095,
+        Mood::Hype => 0.115,
+        Mood::Sensual => 0.12,
+    };
+    linear(palette::lch(0.56, much, hue))
+}
+
+/// A line that hits hard: black, bone, and the scheme's strongest colour.
+fn heavy_tones(film: &Film, shot: &Shot) -> Tones {
+    let mut t = dark_tones(film.scheme_at(shot.start + 0.01), film.mood);
+    t.ground = mul(t.ground, 0.35);
+    t.ink = linear([0.94, 0.92, 0.88]);
+    t
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::{
+        ipc::{LyricLine, LyricsPayload, LyricsStatus},
+        kinetic::{
+            director::{direct, FilmInput},
+            FONT_FILES,
+        },
+    };
+
+    /// A film of an invented song, with a beat.
+    pub fn film() -> Film {
+        let lines = [
+            "Paper lanterns over the canal tonight",
+            "I kept your number in a coat I never wear",
+            "Seven seconds till the traffic light",
+            "Every window burning like a flare",
+            "Louder louder till the ceiling breaks",
+            "Hold me under neon rain",
+            "Louder louder till the morning shakes",
+            "Hold me under neon rain",
+            "Silver engines humming in the dark",
+            "We drew a map on the back of a receipt",
+            "You said the river always finds the park",
+            "I said the river never misses a beat",
+            "Louder louder till the ceiling breaks",
+            "Hold me under neon rain",
+            "Louder louder till the morning shakes",
+            "Hold me under neon rain",
+        ];
+        let lyrics = LyricsPayload {
+            track_id: "show".into(),
+            status: LyricsStatus::Synced,
+            lines: lines
+                .iter()
+                .enumerate()
+                .map(|(i, text)| LyricLine {
+                    start_ms: 6000 + i as u64 * 3100 + if i >= 8 { 9000 } else { 0 },
+                    end_ms: 0,
+                    text: text.to_string(),
+                    words: Vec::new(),
+                })
+                .collect(),
+        };
+        let mut film = direct(&FilmInput {
+            track_id: "show",
+            title: "Neon Rain",
+            artist: "Nobody Yet",
+            album: "Tests",
+            duration: 72.0,
+            lyrics: &lyrics,
+            cover: None,
+            analysis: None,
+            hearing: None,
+            genres: &[],
+            pictures: &[],
+            look: None,
+        });
+        let (beats, downbeats) = crate::kinetic::music::grid(0.5, 0.0, 72.0);
+        film.music.source = Source::Audio;
+        film.music.tempo = 120.0;
+        film.music.beats = beats;
+        film.music.downbeats = downbeats;
+        film
+    }
+
+    /// The words of `film` that are out of the picture as they are sung, with every line set the
+    /// same way when `staging` says so.
+    fn out_of_picture(film: &Film, world: World, staging: Option<Staging>, aspect: f32, text: &mut TextEngine) -> Vec<String> {
+        let mut letters = Letters::default();
+        let kit = kit::tests::kit();
+        let mut out = Vec::new();
+        let mut cast = cast(film);
+        for part in cast.parts.iter_mut().filter(|p| !p.staging.fixed()) {
+            part.staging = staging.unwrap_or(part.staging);
+        }
+        for act in &cast.acts {
+            let parts = &cast.parts[act.shots.clone()];
+            let tones = tones(world, film, &film.shots[act.shots.start], None);
+            let mut stations: Vec<Station> = act
+                .shots
+                .clone()
+                .zip(parts)
+                .map(|(i, part)| {
+                    let mut st = Stager {
+                        film,
+                        shot: &film.shots[i],
+                        text,
+                        letters: &mut letters,
+                        kit: &kit,
+                        style: world::style(world, film, &tones, part.seed, 0.5),
+                        aspect,
+                        seed: part.seed,
+                        key: part.key,
+                    }
+                    .build(part.staging);
+                    st.shot = i;
+                    st
+                })
+                .collect();
+            for k in 1..stations.len() {
+                stations[k - 1].end = stations[k].start;
+            }
+            walk::walk(world, &mut stations, parts, aspect, 0.6, &mut Rng::new(7));
+            let eye = Eye {
+                stations: &stations,
+                aspect,
+                motion: 0.0,
+                seed: 1,
+            };
+            for (k, st) in stations.iter().enumerate() {
+                for p in st.pieces.iter().filter(|p| p.life.is_none() && p.off > st.end) {
+                    let t = (p.on + p.come.lead() + 0.12).min(st.end - 0.02);
+                    let (on, pose, _) = eye.at(t);
+                    if on != k {
+                        continue;
+                    }
+                    let (x, y, z) = pose.camera().project(p.middle(), aspect);
+                    if x.abs() > 1.0 || y.abs() > 1.0 || z <= 0.0 {
+                        let since = t - st.start;
+                        out.push(format!(
+                            "{world:?} at {aspect}: a word of a {:?} is at {x:.2} {y:.2} {z:.2}, {since:.2} s into it after a {:?}",
+                            parts[k].staging, st.travel
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every word is in the picture as it is sung, in every world, staging and window.
+    #[test]
+    fn sung_words_are_in_the_picture() {
+        let film = film();
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let mut out = Vec::new();
+        for aspect in [0.6, 1.78] {
+            for world in World::ALL {
+                out.extend(out_of_picture(&film, world, None, aspect, &mut text));
+            }
+            for staging in Staging::ALL.into_iter().filter(|s| !s.fixed()) {
+                out.extend(out_of_picture(&film, World::Studio, Some(staging), aspect, &mut text));
+                out.extend(out_of_picture(&film, World::City, Some(staging), aspect, &mut text));
+            }
+        }
+        assert!(out.is_empty(), "{} out of the picture:\n{}", out.len(), out.join("\n"));
+    }
+}

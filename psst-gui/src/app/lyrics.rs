@@ -13,7 +13,7 @@ use egui::{
     Shape, Stroke, StrokeKind, Ui, ViewportCommand,
 };
 use psst_lyrics::{
-    kinetic::{self, Film, Kinetic},
+    kinetic::{self, Backstage, Film, Kinetic},
     Cover, LyricsPayload, Photo, Stage, StageAction, TextEngine, TrackInfo,
 };
 
@@ -42,12 +42,13 @@ enum FilmState {
 }
 
 pub struct Lyrics {
+    gpu: Gpu,
     /// The view the listener chose; `None` while the lyrics are closed.
     pub view: Option<LyricsView>,
     stage: Option<Stage>,
     kinetic: Option<Kinetic>,
     simple_text: Option<TextEngine>,
-    kinetic_text: Option<TextEngine>,
+    backstage: Option<Backstage>,
     warming_simple: bool,
     warming_kinetic: bool,
     track: Option<Arc<Track>>,
@@ -78,13 +79,14 @@ impl Lyrics {
         }
     }
 
-    pub fn new(config: &Config) -> Self {
+    pub fn new(config: &Config, gpu: Gpu) -> Self {
         let mut lyrics = Self {
+            gpu,
             view: None,
             stage: None,
             kinetic: None,
             simple_text: None,
-            kinetic_text: None,
+            backstage: None,
             warming_simple: false,
             warming_kinetic: false,
             track: None,
@@ -123,16 +125,18 @@ impl Lyrics {
         });
     }
 
+    /// Compiles the shaders and loads the faces of Dynamic Lyrics off the interface thread.
     fn warm_up_kinetic(&mut self, jobs: &Jobs) {
-        if self.kinetic_text.is_some() || self.kinetic.is_some() || self.warming_kinetic {
+        if self.backstage.is_some() || self.kinetic.is_some() || self.warming_kinetic {
             return;
         }
         self.warming_kinetic = true;
-        jobs.spawn(|| {
-            let text = Kinetic::text_engine();
+        let (device, queue, format) = (self.gpu.device.clone(), self.gpu.queue.clone(), self.gpu.format);
+        jobs.spawn(move || {
+            let backstage = Backstage::new(device, queue, format);
             Box::new(move |app: &mut App| {
                 app.lyrics.warming_kinetic = false;
-                app.lyrics.kinetic_text = Some(text);
+                app.lyrics.backstage = Some(backstage);
             })
         });
     }
@@ -358,7 +362,7 @@ impl Lyrics {
         self.view = None;
         // The film's atlas and textures are large: give them back until next time.
         if let Some(kinetic) = self.kinetic.take() {
-            self.kinetic_text = Some(kinetic.into_text());
+            self.backstage = Some(kinetic.into_backstage());
         }
         if let Some(stage) = &mut self.stage {
             stage.pointer_left();
@@ -401,6 +405,13 @@ impl Lyrics {
         }
     }
 
+    /// GPU milliseconds of whole frames, measured by the shell while it shows what frames cost.
+    pub fn timed(&mut self, frames: &[f32]) {
+        if let Some(kinetic) = &mut self.kinetic {
+            kinetic.timed(frames);
+        }
+    }
+
     /// When the lyrics need their next frame; `None` when nothing moves.
     pub fn next_frame(&self, refresh_hz: f64, cap_hz: f64) -> Option<Instant> {
         match self.effective()? {
@@ -410,7 +421,7 @@ impl Lyrics {
             },
             LyricsView::Dynamic => match &self.kinetic {
                 Some(kinetic) => kinetic.next_frame(refresh_hz, cap_hz),
-                None => self.kinetic_text.as_ref().map(|_| Instant::now()),
+                None => self.backstage.as_ref().map(|_| Instant::now()),
             },
         }
     }
@@ -468,17 +479,11 @@ impl Lyrics {
                 };
                 let (film, photos) = (film.clone(), photos.clone());
                 if self.kinetic.is_none() {
-                    let Some(text) = self.kinetic_text.take() else {
+                    let Some(backstage) = self.backstage.take() else {
                         return false;
                     };
-                    let mut kinetic = Kinetic::new(
-                        gpu.device.clone(),
-                        gpu.queue.clone(),
-                        gpu.format,
-                        w,
-                        h,
-                        text,
-                    );
+                    let mut kinetic = Kinetic::new(backstage, w, h);
+                    kinetic.guard(None);
                     kinetic.set_options(self.options);
                     kinetic.set_offsets_ms(self.offset_ms, self.song_offset_ms);
                     self.kinetic = Some(kinetic);

@@ -935,22 +935,6 @@ pub fn life(icon: char) -> Life {
     }
 }
 
-/// A smaller thing a pictogram throws off as it lives, if any: bills for money, drops for
-/// tears. `None` where the movement says enough.
-pub fn shed(icon: char) -> Option<char> {
-    match icon {
-        '💰' | '💵' | '💸' | '🤑' => Some('💸'),
-        '💧' | '😢' | '😭' | '🌧' | '☔' => Some('💧'),
-        '💔' | '♥' | '❤' | '💘' | '💖' => Some('♥'),
-        '⭐' | '🌟' | '✨' | '💎' | '👑' | '🏆' => Some('✨'),
-        '🎵' | '🎶' | '🎤' | '🎧' | '📻' => Some('🎵'),
-        '🌸' | '🌹' | '🥀' | '🌷' => Some('🌸'),
-        '🍾' | '🥂' => Some('🫧'),
-        _ => None,
-    }
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;

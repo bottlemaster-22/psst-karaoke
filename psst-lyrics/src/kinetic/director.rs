@@ -588,7 +588,7 @@ fn attach_adlibs(film: &mut Film, calls: &[Line]) {
         if film.shots.is_empty() {
             return;
         }
-        let i = super::compose::current_shot(&film.shots, line.start);
+        let i = super::show::current_shot(&film.shots, line.start);
         let shot = &mut film.shots[i];
         let weights: Vec<f32> = line.words.iter().map(|w| syllables(w) + 0.45).collect();
         let total: f32 = weights.iter().sum::<f32>().max(0.001);

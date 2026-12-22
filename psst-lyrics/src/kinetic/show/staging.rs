@@ -1,0 +1,1766 @@
+//! How a line is built: the words of a shot set as solid type in one of many ways, each with
+//! camera work of its own. Everything is laid out in the line's own frame, standing on y = 0
+//! and facing +z; the show then puts it where it belongs in the world.
+//!
+//! Lengths are in world units. A poster is about ten wide.
+
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec2, Vec3};
+
+use super::{
+    camera::Angle,
+    kit::Kit,
+    letters::{Letters, Word as Cut},
+    motion::{either, rand},
+    station::{Come, Finish, Go, Knock, Look, Piece, Prop, Station, Travel},
+};
+use crate::{
+    kinetic::{
+        film::{Face, Film, Fx, Shot, Word},
+        lexicon,
+    },
+    space::{Body, How, Stuff},
+    text::TextEngine,
+};
+
+/// The ways a line can be set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Staging {
+    /// Rows of words, each as wide as the block.
+    Poster,
+    /// Scattered in depth; from the one right spot they line up into a poster.
+    Align,
+    /// Each phrase a step higher and farther back.
+    Stairs,
+    /// One phrase behind the other, the camera flying through them.
+    Queue,
+    /// Round a ring, the camera circling it.
+    Ring,
+    /// One long line along a wall, seen from the side, the camera running along it.
+    Track,
+    /// Lying on the ground, seen from above.
+    Floor,
+    /// Phrases stacked into a tower, each turned a little from the last.
+    Tower,
+    /// Phrases on the sides of a big block, the camera going round it.
+    Cube,
+    /// On the walls to both sides, the camera going down the middle.
+    Corridor,
+    /// The strongest word with copies of itself going off behind it.
+    Echo,
+    /// Small, in the middle, and still.
+    Quiet,
+    /// A line that hits hard: small words, then the one that carries it, huge.
+    Heavy,
+    /// Letters on blocks, for a word spelled out.
+    Spell,
+    /// With a photograph.
+    Portrait,
+    /// The song's name.
+    Title,
+    /// No words: the set itself.
+    Break,
+    /// After the last line.
+    Outro,
+}
+
+impl Staging {
+    pub const ALL: [Staging; 18] = [
+        Staging::Poster,
+        Staging::Align,
+        Staging::Stairs,
+        Staging::Queue,
+        Staging::Ring,
+        Staging::Track,
+        Staging::Floor,
+        Staging::Tower,
+        Staging::Cube,
+        Staging::Corridor,
+        Staging::Echo,
+        Staging::Quiet,
+        Staging::Heavy,
+        Staging::Spell,
+        Staging::Portrait,
+        Staging::Title,
+        Staging::Break,
+        Staging::Outro,
+    ];
+
+    /// Whether it follows from what the line is rather than from taste.
+    pub fn fixed(self) -> bool {
+        matches!(self, Staging::Spell | Staging::Title | Staging::Break | Staging::Outro)
+    }
+}
+
+/// The letters of a world: their faces and what they are made of.
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    pub big: Face,
+    pub small: Face,
+    /// Words, the words that matter, and small words.
+    pub word: Finish,
+    pub key: Finish,
+    pub minor: Finish,
+    /// Blocks and steps.
+    pub block: Finish,
+    /// What goes on blocks.
+    pub on_block: Finish,
+    /// Steps, and the light along their edge.
+    pub step: Finish,
+    pub edge: Finish,
+    /// How deep letters are, in heights of a capital.
+    pub deep: f32,
+    /// Whether words show faintly before they are sung.
+    pub ghost: f32,
+    pub come: Come,
+    pub key_come: Come,
+}
+
+/// A word's place on a flat block, from the middle of its foot.
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub i: usize,
+    pub word: Arc<Cut>,
+    pub at: Vec2,
+    pub size: f32,
+    pub row: usize,
+    pub small: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Block {
+    pub spots: Vec<Spot>,
+    pub w: f32,
+    pub h: f32,
+    pub rows: usize,
+}
+
+pub struct Stager<'a> {
+    pub film: &'a Film,
+    pub shot: &'a Shot,
+    pub text: &'a mut TextEngine,
+    pub letters: &'a mut Letters,
+    pub kit: &'a Kit,
+    pub style: Style,
+    pub aspect: f32,
+    pub seed: u32,
+    /// The word the line is built on.
+    pub key: usize,
+}
+
+const DEG: f32 = std::f32::consts::PI / 180.0;
+
+/// An angle in degrees: turned left, tilted up, rolled, and how wide it sees.
+fn angle(yaw: f32, pitch: f32, roll: f32, spread: f32) -> Angle {
+    Angle {
+        yaw: yaw * DEG,
+        pitch: pitch * DEG,
+        roll: roll * DEG,
+        spread,
+    }
+}
+
+/// A word that goes small beside the words that matter.
+fn small_word(w: &Word) -> bool {
+    !w.emphasis
+        && w.spelled == 0
+        && lexicon::is_stopword(&w.text)
+        && w.text.chars().filter(|c| c.is_alphanumeric()).count() <= 5
+}
+
+impl Stager<'_> {
+    fn r(&self, k: u32) -> f32 {
+        rand(self.seed, k)
+    }
+
+    /// -1 or 1.
+    fn side(&self, k: u32) -> f32 {
+        if self.r(k) < 0.5 {
+            -1.0
+        } else {
+            1.0
+        }
+    }
+
+    fn tall(&self) -> bool {
+        self.aspect < 0.9
+    }
+
+    /// The words sung by the lead, in order; ad-libs are set apart.
+    fn order(&self) -> Vec<usize> {
+        let words = &self.shot.words;
+        let lead: Vec<usize> = (0..words.len()).filter(|&i| !words[i].aside).collect();
+        if lead.is_empty() {
+            (0..words.len()).collect()
+        } else {
+            lead
+        }
+    }
+
+    fn blank(&self) -> Station {
+        Station {
+            shot: 0,
+            start: self.shot.start,
+            end: self.shot.end,
+            pieces: Vec::new(),
+            props: Vec::new(),
+            base: Vec3::ZERO,
+            yaw: 0.0,
+            points: Vec::new(),
+            looks: Vec::new(),
+            angle: [angle(-8.0, 0.0, 0.0, 0.45), angle(8.0, 0.0, 0.0, 0.45)],
+            safe: [-0.84, -0.7, 0.84, 0.78],
+            travel: Travel::Cut,
+            knocks: Vec::new(),
+            soft: 0.0,
+            push: 0.06,
+            ground: 0.0,
+            tones: Default::default(),
+            dark: 0.0,
+        }
+    }
+
+    fn big(&mut self, i: usize) -> Option<Arc<Cut>> {
+        let face = self.style.big;
+        self.letters.word(self.text, face, &self.shot.words[i].text)
+    }
+
+    /// The piece for word `i`, its middle at `place`.
+    fn piece(&self, i: usize, word: Arc<Cut>, size: f32, place: Mat4, small: bool) -> Piece {
+        let w = &self.shot.words[i];
+        let strong = i == self.key && !small;
+        let mut finish = if small {
+            self.style.minor
+        } else if strong || w.emphasis {
+            self.style.key
+        } else {
+            self.style.word
+        };
+        if let Some(tint) = w.tint {
+            finish.face = super::linear(tint);
+        }
+        let cap = 0.72;
+        Piece {
+            word,
+            of: i,
+            place,
+            size,
+            deep: size * cap * self.style.deep * if small { 0.7 } else { 1.0 },
+            finish,
+            on: w.at - 0.05,
+            hold: w.hold,
+            off: f32::MAX,
+            come: if strong || w.emphasis { self.style.key_come } else { self.style.come },
+            go: Go::Stay,
+            fx: w.fx,
+            life: None,
+            strong,
+            ghost: self.style.ghost,
+            bend: 0.0,
+            trail: (0, Vec3::ZERO),
+            away: Vec3::ZERO,
+            seed: self.seed ^ (i as u32).wrapping_mul(0x9E37_79B9),
+        }
+    }
+
+    /// Sets words in rows, each row as wide as the block: the words that matter big, small
+    /// ones stacked beside them. The block is `width` wide and as near `aspect` as it can be.
+    pub fn block(&mut self, order: &[usize], width: f32, aspect: f32, max_rows: usize) -> Block {
+        /// Words by their number, how big each is, and where its middle goes.
+        type Placed = Vec<(usize, Arc<Cut>, f32, Vec2)>;
+        struct Cell {
+            words: Placed,
+            /// The same side by side and how wide that is, for small words with a row to
+            /// themselves.
+            flat: (Placed, f32),
+            width: f32,
+            weight: f32,
+            small: bool,
+            line: usize,
+        }
+        let big = self.style.big;
+        let cap = self.letters.sizes(self.text, big).cap;
+        let gap = 0.24;
+        let words = &self.shot.words;
+        // Which sung line a word belongs to, so rows break where the singer does.
+        let line_of = |i: usize| self.shot.breaks.iter().filter(|&&b| b as usize <= i).count();
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut pending: Vec<usize> = Vec::new();
+        let lone = order.len() <= 2;
+        let flush = |pending: &mut Vec<usize>, cells: &mut Vec<Cell>, text: &mut TextEngine, letters: &mut Letters| {
+            let set: Vec<(usize, Arc<Cut>)> = pending
+                .drain(..)
+                .filter_map(|i| Some((i, letters.word(text, big, &words[i].text)?)))
+                .collect();
+            if set.is_empty() {
+                return;
+            }
+            let n = set.len();
+            let line = line_of(set[0].0);
+            let mut x = 0.0;
+            let side_by_side: Vec<_> = set
+                .iter()
+                .map(|(i, word)| {
+                    let w = word.width() / cap;
+                    let at = Vec2::new(x + w * 0.5, word.mid().y / cap);
+                    x += w + gap;
+                    (*i, word.clone(), 1.0 / cap, at)
+                })
+                .collect();
+            let flat = (side_by_side, x - gap);
+            if n == 1 {
+                // One small word alone: under its neighbours' tops.
+                let (i, word) = set.into_iter().next().expect("one");
+                let size = 0.52 / cap;
+                let w = word.width() * size;
+                let y = 1.0 - 0.52 + word.mid().y * size;
+                cells.push(Cell {
+                    words: vec![(i, word, size, Vec2::new(w * 0.5, y))],
+                    flat,
+                    width: w,
+                    weight: 0.8,
+                    small: true,
+                    line,
+                });
+                return;
+            }
+            // Several: a stack as high as the row, every word as wide as the stack.
+            let lead = 0.13;
+            let room = 1.0 - lead * (n - 1) as f32;
+            let most = room / n as f32 * 1.5;
+            let mut u = room / set.iter().map(|(_, w)| cap / w.width().max(0.05)).sum::<f32>();
+            let height = |w: &Cut, u: f32| (u / w.width().max(0.05) * cap).min(most);
+            for _ in 0..8 {
+                let total: f32 = set.iter().map(|(_, w)| height(w, u)).sum();
+                u *= (room / total.max(0.01)).clamp(0.7, 1.4);
+            }
+            let mut y = 1.0;
+            let placed: Vec<_> = set
+                .into_iter()
+                .map(|(i, word)| {
+                    let h = height(&word, u);
+                    let size = h / cap;
+                    y -= h;
+                    let at = Vec2::new(word.width() * size * 0.5, y + word.mid().y * size);
+                    y -= lead;
+                    (i, word, size, at)
+                })
+                .collect();
+            let width = placed.iter().map(|(_, w, s, _)| w.width() * s).fold(0.0, f32::max);
+            cells.push(Cell {
+                words: placed,
+                flat,
+                width,
+                weight: 0.8,
+                small: true,
+                line,
+            });
+        };
+        for &i in order {
+            let w = &words[i];
+            if small_word(w) && i != self.key && !lone {
+                if pending.last().is_some_and(|&p| line_of(p) != line_of(i)) || pending.len() == 3 {
+                    flush(&mut pending, &mut cells, self.text, self.letters);
+                }
+                pending.push(i);
+                continue;
+            }
+            flush(&mut pending, &mut cells, self.text, self.letters);
+            let Some(word) = self.letters.word(self.text, big, &w.text) else { continue };
+            let size = 1.0 / cap;
+            let width = word.width() * size;
+            let at = Vec2::new(width * 0.5, word.mid().y * size);
+            cells.push(Cell {
+                words: vec![(i, word, size, at)],
+                flat: (Vec::new(), 0.0),
+                width,
+                weight: if i == self.key {
+                    1.7
+                } else if w.emphasis {
+                    1.3
+                } else {
+                    1.0
+                },
+                small: false,
+                line: line_of(i),
+            });
+        }
+        flush(&mut pending, &mut cells, self.text, self.letters);
+        let n = cells.len();
+        if n == 0 {
+            return Block::default();
+        }
+        // Rows of about the same weight, breaking where sung lines do when it costs little.
+        let weigh = |a: usize, b: usize| -> f32 { cells[a..b].iter().map(|c| c.width * c.weight + gap).sum() };
+        let alone = |a: usize, b: usize| b - a == 1 && cells[a].small;
+        let natural = |a: usize, b: usize| -> f32 {
+            if alone(a, b) {
+                return cells[a].flat.1;
+            }
+            cells[a..b].iter().map(|c| c.width).sum::<f32>() + gap * (b - a - 1) as f32
+        };
+        let high = |a: usize, b: usize| (width / natural(a, b)).min(width * if alone(a, b) { 0.16 } else { 0.46 });
+        let row_gap = 0.2;
+        let mut best: Option<(f32, Vec<(usize, usize)>)> = None;
+        for k in 1..=max_rows.clamp(1, n) {
+            let mean = weigh(0, n) / k as f32;
+            // cost[j][i]: the first i cells in j rows.
+            let mut cost = vec![vec![f32::MAX; n + 1]; k + 1];
+            let mut from = vec![vec![0usize; n + 1]; k + 1];
+            cost[0][0] = 0.0;
+            for j in 1..=k {
+                for i in j..=n {
+                    for a in j - 1..i {
+                        if cost[j - 1][a] == f32::MAX {
+                            continue;
+                        }
+                        let off = (weigh(a, i) - mean) / mean.max(0.1);
+                        let split = if a > 0 && cells[a].line != cells[a - 1].line { -0.25 } else { 0.0 };
+                        let c = cost[j - 1][a] + off * off + split;
+                        if c < cost[j][i] {
+                            cost[j][i] = c;
+                            from[j][i] = a;
+                        }
+                    }
+                }
+            }
+            let mut rows = Vec::with_capacity(k);
+            let mut i = n;
+            for j in (1..=k).rev() {
+                let a = from[j][i];
+                rows.push((a, i));
+                i = a;
+            }
+            rows.reverse();
+            let heights: Vec<f32> = rows.iter().map(|&(a, b)| high(a, b)).collect();
+            let total: f32 = heights.iter().sum::<f32>() * (1.0 + row_gap) - heights[k - 1] * row_gap;
+            let shape = (width / total.max(0.01) / aspect).ln().abs();
+            let small = heights.iter().copied().fold(f32::MAX, f32::min);
+            let score = shape + cost[k][n] / k as f32 * 0.35 + if small < width * 0.05 { 0.5 } else { 0.0 };
+            if best.as_ref().is_none_or(|(s, _)| score < *s) {
+                best = Some((score, rows));
+            }
+        }
+        let rows = best.map(|(_, r)| r).unwrap_or_default();
+        let mut block = Block {
+            rows: rows.len(),
+            ..Block::default()
+        };
+        let heights: Vec<f32> = rows.iter().map(|&(a, b)| high(a, b)).collect();
+        let total: f32 = heights.iter().enumerate().map(|(r, h)| if r + 1 < rows.len() { h * (1.0 + row_gap) } else { *h }).sum();
+        let mut y = total;
+        for (r, &(a, b)) in rows.iter().enumerate() {
+            let h = heights[r];
+            y -= h;
+            let wide = natural(a, b) * h;
+            block.w = block.w.max(wide);
+            let mut x = -wide * 0.5;
+            for cell in &cells[a..b] {
+                for (i, word, size, at) in if alone(a, b) { &cell.flat.0 } else { &cell.words } {
+                    block.spots.push(Spot {
+                        i: *i,
+                        word: word.clone(),
+                        at: Vec2::new(x + at.x * h, y + at.y * h),
+                        size: size * h,
+                        row: r,
+                        small: cell.small,
+                    });
+                }
+                x += (cell.width + gap) * h;
+            }
+            if r + 1 < rows.len() {
+                y -= heights[r] * row_gap;
+            }
+        }
+        block.h = total;
+        block
+    }
+
+    /// Splits the words into at most `most` phrases of about the same length, small words
+    /// going with what follows them.
+    fn phrases(&self, order: &[usize], most: usize) -> Vec<Vec<usize>> {
+        let words = &self.shot.words;
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        for &i in order {
+            let new = match out.last() {
+                None => true,
+                Some(p) => {
+                    let last = p[p.len() - 1];
+                    !small_word(&words[last]) || self.shot.breaks.iter().any(|&b| b as usize == i)
+                }
+            };
+            if new {
+                out.push(vec![i]);
+            } else if let Some(p) = out.last_mut() {
+                p.push(i);
+            }
+        }
+        // A small word left at the end goes with the one before.
+        if out.len() > 1 && out.last().is_some_and(|p| p.len() == 1 && small_word(&words[p[0]])) {
+            let tail = out.pop().unwrap_or_default();
+            if let Some(p) = out.last_mut() {
+                p.extend(tail);
+            }
+        }
+        let len = |p: &Vec<usize>| -> usize { p.iter().map(|&i| words[i].text.chars().count() + 1).sum() };
+        while out.len() > most.max(1) {
+            let j = (0..out.len() - 1).min_by_key(|&j| len(&out[j]) + len(&out[j + 1])).unwrap_or(0);
+            let b = out.remove(j + 1);
+            out[j].extend(b);
+        }
+        out
+    }
+
+    /// Phrases with at least `least` seconds from one to the next: what follows sooner goes
+    /// with the one before, and the last has as long before the line ends.
+    fn spaced(&self, phrases: Vec<Vec<usize>>, least: f32) -> Vec<Vec<usize>> {
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        for p in phrases {
+            match out.last_mut() {
+                Some(l) if self.when(&p) - self.when(l) < least => l.extend(p),
+                _ => out.push(p),
+            }
+        }
+        while out.len() > 1 && self.shot.end - out.last().map_or(0.0, |p| self.when(p)) < least {
+            let tail = out.pop().unwrap_or_default();
+            if let Some(l) = out.last_mut() {
+                l.extend(tail);
+            }
+        }
+        out
+    }
+
+    /// When the first of `words` is sung.
+    fn when(&self, words: &[usize]) -> f32 {
+        words.iter().map(|&i| self.shot.words[i].at).fold(f32::MAX, f32::min)
+    }
+
+    /// A look at `points` as the phrase that starts at `at` comes on.
+    fn look(&self, st: &mut Station, at: f32, points: std::ops::Range<usize>, zoom: f32, turn: [f32; 2]) {
+        // No sooner than the look before has had time to arrive.
+        let quick = 0.42;
+        st.looks.push(Look {
+            at: at - 0.3,
+            dur: quick,
+            points,
+            zoom,
+            turn,
+        });
+    }
+
+    /// Puts the words of a block on the plane through `m`, and returns their corners' range
+    /// in the station's points, row by row.
+    fn lay(&mut self, st: &mut Station, block: &Block, m: Mat4, each: impl Fn(&Spot) -> Mat4) -> Vec<std::ops::Range<usize>> {
+        let mut rows = vec![0..0; block.rows.max(1)];
+        let k = m.x_axis.length();
+        for spot in &block.spots {
+            let at = m.transform_point3(Vec3::new(spot.at.x, spot.at.y, 0.0));
+            let turn = Quat::from_mat4(&(m * Mat4::from_scale(Vec3::new(1.0 / k, 1.0 / k, 1.0))));
+            let place = Mat4::from_rotation_translation(turn, at) * each(spot);
+            let piece = self.piece(spot.i, spot.word.clone(), spot.size * k, place, spot.small);
+            let a = st.points.len();
+            st.points.extend(piece.corners());
+            let r = &mut rows[spot.row];
+            if r.start == r.end {
+                r.start = a;
+            }
+            r.end = st.points.len();
+            st.pieces.push(piece);
+        }
+        rows
+    }
+
+    /// Looks that take in each row as it is sung, on top of those before it.
+    fn follow_rows(&self, st: &mut Station, block: &Block, rows: &[std::ops::Range<usize>], close: f32) {
+        let mut last = f32::MIN;
+        for (r, range) in rows.iter().enumerate() {
+            let words: Vec<usize> = block.spots.iter().filter(|s| s.row == r).map(|s| s.i).collect();
+            let at = self.when(&words);
+            if r > 0 && at - last < 0.55 {
+                // Too soon after the last move: that look takes this row in as well.
+                if let Some(l) = st.looks.last_mut() {
+                    l.points.end = l.points.end.max(range.end);
+                }
+                continue;
+            }
+            last = at;
+            let from = if r >= 2 && close > 0.5 { rows[r - 1].start } else { rows[0].start };
+            self.look(st, at, from..range.end, 1.0, [0.0; 2]);
+        }
+        // All of it, once the last row has begun, if some of it was left out.
+        let all = 0..st.points.len();
+        if st.looks.last().is_some_and(|l| l.points != all) {
+            let at = (last + 0.75).min(st.end - 0.5).max(last + 0.4);
+            self.look(st, at + 0.3, all, 1.0, [0.0; 2]);
+        }
+    }
+
+    pub fn build(&mut self, staging: Staging) -> Station {
+        let order = self.order();
+        let mut st = match staging {
+            Staging::Title => self.title(),
+            Staging::Break => self.pause(),
+            Staging::Outro => self.outro(),
+            _ if order.is_empty() => self.pause(),
+            Staging::Poster => self.poster(&order),
+            Staging::Align => self.align(&order),
+            Staging::Stairs => self.stairs(&order),
+            Staging::Queue => self.queue(&order),
+            Staging::Ring => self.ring(&order),
+            Staging::Track => self.track(&order),
+            Staging::Floor => self.floor(&order),
+            Staging::Tower => self.tower(&order),
+            Staging::Cube => self.cube(&order),
+            Staging::Corridor => self.corridor(&order),
+            Staging::Echo => self.echo(&order),
+            Staging::Quiet => self.quiet(&order),
+            Staging::Heavy => self.heavy(&order),
+            Staging::Spell => self.spell(&order),
+            Staging::Portrait => self.portrait(&order),
+        };
+        if !matches!(staging, Staging::Title | Staging::Break | Staging::Outro) {
+            // Every word sets off early enough to be there when it is sung.
+            for p in &mut st.pieces {
+                if let Some(w) = self.shot.words.get(p.of) {
+                    p.on = w.at - p.come.lead();
+                }
+            }
+            self.icon(&mut st);
+            self.number(&mut st);
+            self.asides(&mut st);
+        }
+        if st.points.is_empty() {
+            st.points = vec![Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)];
+        }
+        if st.looks.is_empty() {
+            let all = 0..st.points.len();
+            self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
+        }
+        st
+    }
+
+    /// How wide a block should be for its height, in this window.
+    fn shape(&self) -> f32 {
+        (self.aspect * 1.05).clamp(0.62, 2.3)
+    }
+
+    fn poster(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let shape = self.shape();
+        let block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        // How the rows stand to each other: flush, stepped back, or fanned.
+        let kind = (self.r(1) * 4.0) as u32;
+        let side = self.side(2);
+        let lean = if self.r(3) < 0.3 { -10.0 * DEG } else { 0.0 };
+        let n = block.rows.max(1) as f32;
+        let rows = self.lay(&mut st, &block, Mat4::from_rotation_x(lean), |s| {
+            let r = s.row as f32;
+            match kind {
+                1 => Mat4::from_translation(Vec3::new(0.0, 0.0, (n - 1.0 - r) * -0.7)),
+                2 => Mat4::from_translation(Vec3::new(side * (r - n * 0.5) * 0.35, 0.0, r * 0.45)),
+                _ => Mat4::IDENTITY,
+            }
+        });
+        st.angle = match (self.r(4) * 5.0) as u32 {
+            // Round it from one side toward the other.
+            0 => [angle(side * -34.0, 4.0, 0.0, 0.42), angle(side * 6.0, 1.0, 0.0, 0.42)],
+            // From low down, looking up at it.
+            1 => [angle(side * -16.0, 20.0, side * 3.0, 0.62), angle(side * -2.0, 9.0, 0.0, 0.55)],
+            // Down from above.
+            2 => [angle(side * 12.0, -42.0, 0.0, 0.45), angle(side * -4.0, -5.0, 0.0, 0.45)],
+            // Close under a wide lens, one side much nearer than the other.
+            3 => [angle(side * 44.0, 2.0, side * -2.0, 0.6), angle(side * 26.0, 3.0, 0.0, 0.56)],
+            // Straight on, turning slowly past.
+            _ => [angle(side * -14.0, 6.0, side * 2.0, 0.4), angle(side * 14.0, 0.0, -side, 0.4)],
+        };
+        self.follow_rows(&mut st, &block, &rows, 0.0);
+        st
+    }
+
+    fn align(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let shape = self.shape();
+        let block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        let side = self.side(2);
+        let end = angle(0.0, 2.0, 0.0, 0.46);
+        // The one spot everything lines up from.
+        let corners: Vec<Vec3> = [[-0.5, 0.0], [0.5, 0.0], [0.5, 1.0], [-0.5, 1.0]]
+            .iter()
+            .map(|[x, y]| Vec3::new(x * block.w, y * block.h, 0.0))
+            .collect();
+        let pose = super::camera::frame(&corners, end, self.aspect, st.safe);
+        let eye = pose.camera().eye;
+        let mut corners_of = Vec::new();
+        for (k, spot) in block.spots.iter().enumerate() {
+            // The farther to the side the camera starts on, the farther back: from there the
+            // row is drawn out instead of closing up.
+            let z = -side * spot.at.x / (block.w * 0.5).max(0.1) * 2.2 + either(self.seed, 40 + k as u32) * 0.5;
+            let s = (eye.z - z) / eye.z.max(0.1);
+            let at = eye + (Vec3::new(spot.at.x, spot.at.y, 0.0) - eye) * s;
+            let piece = self.piece(spot.i, spot.word.clone(), spot.size * s, Mat4::from_translation(at), spot.small);
+            corners_of.push((piece.on, piece.corners()));
+            st.pieces.push(piece);
+        }
+        corners_of.sort_by(|a, b| a.0.total_cmp(&b.0));
+        st.points = corners;
+        for (_, c) in &corners_of {
+            st.points.extend(c);
+        }
+        st.angle = [end, end];
+        // From the side at first, close on the words as they come; home by the last of them,
+        // and there it stays lined up.
+        let swing = 38.0;
+        let first = corners_of.first().map_or(self.shot.start, |c| c.0);
+        let home = corners_of.last().map_or(first, |c| c.0).max(first + 0.6);
+        let n = corners_of.len();
+        let steps = ((home - first) / 0.4).ceil().clamp(1.0, 7.0) as usize;
+        let step = (home - first) / steps as f32;
+        for k in 0..=steps {
+            let p = k as f32 / steps as f32;
+            let at = first + (home - first) * p;
+            let left = 1.0 - super::motion::smooth(p);
+            let shown = corners_of.iter().filter(|c| c.0 <= at + 0.4).count().clamp(1, n);
+            st.looks.push(Look {
+                at: at - 0.25,
+                dur: (step * 2.0).max(0.5),
+                points: if k == steps { 0..4 } else { 4..4 + shown * 4 },
+                zoom: 1.0,
+                turn: [left * swing * DEG * side, left * 10.0 * DEG],
+            });
+        }
+        st.push = 0.0;
+        st
+    }
+
+    fn stairs(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let side = self.side(2);
+        let phrases = self.phrases(order, 6);
+        let phrases = self.spaced(phrases, 0.5);
+        let (mut x, mut y, mut z) = (0.0f32, 0.0f32, 0.0f32);
+        let mut last = (0.0, 0.0);
+        for (k, phrase) in phrases.iter().enumerate() {
+            let b = self.block(phrase, 5.0, 3.0, if phrase.len() > 4 { 2 } else { 1 });
+            if k > 0 {
+                // Over the top of the one before, so nothing hides anything.
+                x += side * (last.0 + b.w) * 0.3;
+                y += last.1 + 0.45;
+                z -= 1.5;
+            }
+            last = (b.w, b.h);
+            let m = Mat4::from_translation(Vec3::new(x, y, z));
+            let a = st.points.len();
+            self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+            // The step it stands on, reaching down to the ground.
+            let step = 2.0;
+            let tall = y + 0.5;
+            let mut body = self.style.step.body(Mat4::IDENTITY);
+            body.fx[3] = k as f32;
+            st.props.push(Prop {
+                mesh: self.kit.cube,
+                how: How::SOLID,
+                body,
+                place: Mat4::from_scale_rotation_translation(
+                    Vec3::new(b.w + 0.9, tall, step),
+                    Quat::IDENTITY,
+                    Vec3::new(x, y - tall * 0.5, z - 0.5),
+                ),
+                on: self.when(phrase) - 0.3,
+                off: f32::MAX,
+                come: Come::Rise,
+                go: Go::Stay,
+                seed: k as u32,
+            });
+            st.props.push(Prop {
+                mesh: self.kit.cube,
+                how: How::SET,
+                body: self.style.edge.body(Mat4::IDENTITY),
+                place: Mat4::from_translation(Vec3::new(x, y - 0.06, z - 0.5 + step * 0.5 + 0.03)) * Mat4::from_scale(Vec3::new(b.w + 0.9, 0.07, 0.07)),
+                on: self.when(phrase),
+                off: f32::MAX,
+                come: Come::Pop,
+                go: Go::Stay,
+                seed: k as u32,
+            });
+            let from = if k >= 2 { a.saturating_sub(4 * phrases[k - 1].len()) } else { 0 };
+            let at = self.when(phrase);
+            let all = st.points.len();
+            self.look(&mut st, at, from..all, 1.0, [0.0; 2]);
+        }
+        let all = 0..st.points.len();
+        if phrases.len() > 2 {
+            self.look(&mut st, self.shot.end - 0.45, all, 1.0, [0.0; 2]);
+        }
+        st.angle = [angle(side * -34.0, -3.0, side * 2.0, 0.52), angle(side * -12.0, 5.0, -side, 0.5)];
+        st
+    }
+
+    fn queue(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let phrases = self.phrases(order, 8);
+        let phrases = self.spaced(phrases, 0.5);
+        let gap = 9.0;
+        for (k, phrase) in phrases.iter().enumerate() {
+            let shape = self.shape() * 1.5;
+            let b = self.block(phrase, 8.0, shape, if phrase.len() > 5 { 3 } else { 2 });
+            let j = k as u32;
+            let m = Mat4::from_translation(Vec3::new(
+                either(self.seed, 60 + j) * 1.6,
+                1.2 + either(self.seed, 70 + j) * 0.7,
+                -gap * k as f32,
+            )) * Mat4::from_rotation_z(either(self.seed, 80 + j) * 9.0 * DEG)
+                * Mat4::from_rotation_y(either(self.seed, 90 + j) * 16.0 * DEG);
+            let a = st.points.len();
+            self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+            let at = self.when(phrase);
+            let z = st.points.len();
+            self.look(&mut st, at + 0.08, a..z, 1.05, [0.0; 2]);
+        }
+        for l in &mut st.looks {
+            l.dur = 0.34;
+        }
+        // Each phrase opens for the camera on its way to the next.
+        for (k, phrase) in phrases.iter().enumerate() {
+            let Some(next) = phrases.get(k + 1) else { break };
+            let off = self.when(next) - 0.36;
+            let own: Vec<usize> = (0..st.pieces.len()).filter(|&j| phrase.contains(&st.pieces[j].of)).collect();
+            let middle = own.iter().map(|&j| st.pieces[j].middle()).sum::<Vec3>() / own.len().max(1) as f32;
+            for j in own {
+                let p = &mut st.pieces[j];
+                p.off = off.max(p.on + 0.3);
+                p.go = Go::Part;
+                p.away = p.middle() - middle;
+            }
+        }
+        let side = self.side(2);
+        st.angle = [angle(0.0, 2.0, side * -7.0, 0.62), angle(0.0, 2.0, side * 7.0, 0.62)];
+        st.push = 0.1;
+        st
+    }
+
+    fn ring(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let size = 2.1;
+        let cap = {
+            let big = self.style.big;
+            self.letters.sizes(self.text, big).cap
+        };
+        let words: Vec<(usize, Arc<Cut>)> = order.iter().filter_map(|&i| Some((i, self.big(i)?))).collect();
+        if words.is_empty() {
+            return self.poster(order);
+        }
+        let em = size / cap;
+        let gap = 0.9;
+        let total: f32 = words.iter().map(|(_, w)| w.width() * em + gap).sum();
+        let radius = (total / (std::f32::consts::TAU * 0.86)).max(4.2);
+        let dir = 1.0;
+        let mut along = 0.0;
+        let ups = 1.0;
+        for (i, w) in &words {
+            let half = w.width() * em * 0.5;
+            along += half;
+            let theta = along / radius * dir;
+            let y = ups + w.mid().y * em;
+            let m = Mat4::from_rotation_y(theta) * Mat4::from_translation(Vec3::new(0.0, y, radius));
+            let mut p = self.piece(*i, w.clone(), em, m, false);
+            p.finish = Finish {
+                face: if p.strong { self.style.on_block.side } else { self.style.on_block.face },
+                ..self.style.on_block
+            };
+            p.deep = p.deep.min(0.5);
+            p.bend = 1.0 / radius;
+            let a = st.points.len();
+            // Its corners, bent round with it.
+            for (x, y) in [(-half, 0.0), (half, 0.0), (half, size), (-half, size)] {
+                let q = Mat4::from_rotation_y(theta + x / radius).transform_point3(Vec3::new(0.0, ups + y, radius));
+                st.points.push(q);
+            }
+            st.pieces.push(p);
+            let z = st.points.len();
+            let at = self.shot.words[*i].at;
+            // Wide enough to see where it comes from and where it goes.
+            if st.looks.last().is_none_or(|l| at - 0.3 - l.at > 0.5) {
+                self.look(&mut st, at, a..z, 0.72, [theta, 0.0]);
+            } else if let Some(l) = st.looks.last_mut() {
+                l.points.end = z;
+                l.turn[0] = (l.turn[0] + theta) * 0.5;
+            }
+            along += half + gap;
+        }
+        // Two hoops of light, over and under the words.
+        let mut light = self.style.key.body(Mat4::IDENTITY);
+        light.mat = [Stuff::Glow as u32 as f32, 0.0, 0.25, 1.6];
+        light.fx[1] = 0.5;
+        for y in [ups - 0.42, ups + size + 0.42] {
+            st.props.push(Prop {
+                mesh: self.kit.hoop,
+                how: How::SET,
+                body: light,
+                place: Mat4::from_scale_rotation_translation(
+                    Vec3::new(radius * 2.02, radius * 2.02, 5.0),
+                    Quat::from_rotation_x(90.0 * DEG),
+                    Vec3::new(0.0, y, 0.0),
+                ),
+                on: self.shot.start - 0.3,
+                off: f32::MAX,
+                come: Come::Pop,
+                go: Go::Stay,
+                seed: 7,
+            });
+        }
+        // A drum behind the words, so the far side does not show through.
+        st.props.push(Prop {
+            mesh: self.kit.drum,
+            how: How::SOLID,
+            body: self.style.block.all_round(),
+            place: Mat4::from_scale_rotation_translation(
+                Vec3::new((radius - 0.35) * 2.0, size + 1.5, (radius - 0.35) * 2.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, (size + 1.5) * 0.5 + 0.25, 0.0),
+            ),
+            on: self.shot.start - 0.5,
+            off: f32::MAX,
+            come: Come::Rise,
+            go: Go::Stay,
+            seed: 0,
+        });
+        let side = self.side(2);
+        st.angle = [angle(-9.0, side * 7.0 - 4.0, side * 5.0, 0.5), angle(9.0, side * -7.0 - 4.0, side * -5.0, 0.5)];
+        st
+    }
+
+    fn track(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let phrases = self.phrases(order, 12);
+        // A narrow picture has farther to go from one to the next.
+        let phrases = self.spaced(phrases, if self.tall() { 0.7 } else { 0.4 });
+        let mut x = 0.0;
+        let side = self.side(2);
+        for phrase in &phrases {
+            let b = self.block(phrase, 30.0, 30.0, 1);
+            // All at one height, whatever the words' lengths.
+            let k = 2.3 / b.h.max(0.1);
+            let w = b.w * k;
+            let m = Mat4::from_translation(Vec3::new(x + w * 0.5, 0.35, 0.0)) * Mat4::from_scale(Vec3::splat(k));
+            let a = st.points.len();
+            for spot in &b.spots {
+                let at = m.transform_point3(Vec3::new(spot.at.x, spot.at.y, 0.0));
+                let mut p = self.piece(spot.i, spot.word.clone(), spot.size * k, Mat4::from_translation(at), spot.small);
+                p.finish = Finish {
+                    face: if p.strong { self.style.on_block.side } else { self.style.on_block.face },
+                    ..self.style.on_block
+                };
+                st.points.extend(p.corners());
+                st.pieces.push(p);
+            }
+            let z = st.points.len();
+            let at = self.when(phrase);
+            if st.looks.last().is_none_or(|l| at - 0.3 - l.at > 0.35) {
+                self.look(&mut st, at, a..z, 0.95, [0.0; 2]);
+            } else if let Some(l) = st.looks.last_mut() {
+                l.points.end = z;
+            }
+            x += w + 1.1;
+        }
+        for l in &mut st.looks {
+            l.dur = 0.55;
+        }
+        // The wall it stands against.
+        st.props.push(Prop {
+            mesh: self.kit.cube,
+            how: How::SOLID,
+            body: self.style.block.body(Mat4::IDENTITY),
+            place: Mat4::from_scale_rotation_translation(
+                Vec3::new(x + 16.0, 3.3, 0.6),
+                Quat::IDENTITY,
+                Vec3::new(x * 0.5, 1.65, -1.05),
+            ),
+            on: self.shot.start - 0.5,
+            off: f32::MAX,
+            come: Come::Rise,
+            go: Go::Stay,
+            seed: 0,
+        });
+        st.angle = [angle(side * 38.0, 4.0, side * -4.0, 0.58), angle(side * 24.0, 9.0, side * 3.0, 0.56)];
+        st.safe = [-0.92, -0.62, 0.9, 0.66];
+        st
+    }
+
+    fn floor(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let shape = self.shape();
+        let block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        // Flat on the ground, faces up, the first row farthest away.
+        let m = Mat4::from_translation(Vec3::new(0.0, 0.0, block.h * 0.5)) * Mat4::from_rotation_x(-90.0 * DEG);
+        let deep = 0.55;
+        let rows = self.lay(&mut st, &block, m, |_| Mat4::from_translation(Vec3::new(0.0, 0.0, deep)));
+        for p in &mut st.pieces {
+            p.deep = deep;
+            p.come = Come::Grow;
+        }
+        let side = self.side(2);
+        st.angle = match (self.r(4) * 3.0) as u32 {
+            0 => [angle(side * 34.0, -36.0, side * 4.0, 0.56), angle(side * 8.0, -50.0, 0.0, 0.5)],
+            1 => [angle(side * -24.0, -58.0, side * -14.0, 0.5), angle(side * 10.0, -42.0, side * 3.0, 0.54)],
+            _ => [angle(side * 14.0, -34.0, 0.0, 0.6), angle(side * -12.0, -46.0, 0.0, 0.54)],
+        };
+        self.follow_rows(&mut st, &block, &rows, 1.0);
+        st
+    }
+
+    fn tower(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let phrases = self.phrases(order, 6);
+        let phrases = self.spaced(phrases, 0.4);
+        let n = phrases.len();
+        let side = self.side(2);
+        let twist = 13.0 * DEG * side;
+        let blocks: Vec<Block> = phrases.iter().map(|p| self.block(p, 6.4, 4.0, if p.len() > 4 { 2 } else { 1 })).collect();
+        let total: f32 = blocks.iter().map(|b| b.h + 0.28).sum();
+        // Built from the ground up when it is sung upward, or hung from the top down.
+        let up = self.r(5) < 0.4;
+        let mut y = if up { 0.0 } else { total };
+        for (k, (phrase, b)) in phrases.iter().zip(&blocks).enumerate() {
+            if !up {
+                y -= b.h + 0.28;
+            }
+            let turn = twist * (k as f32 - (n - 1) as f32 * 0.5);
+            let m = Mat4::from_rotation_y(turn) * Mat4::from_translation(Vec3::new(0.0, y, 0.6));
+            let a = st.points.len();
+            self.lay(&mut st, b, m, |_| Mat4::IDENTITY);
+            if up {
+                y += b.h + 0.28;
+            }
+            let z = st.points.len();
+            let at = self.when(phrase);
+            let from = if k > 0 { a.saturating_sub(phrases[k - 1].len() * 4) } else { a };
+            if st.looks.last().is_none_or(|l| at - 0.3 - l.at > 0.4) {
+                self.look(&mut st, at, from..z, 0.95, [turn, 0.0]);
+            } else if let Some(l) = st.looks.last_mut() {
+                l.points.end = z;
+            }
+        }
+        // A core the rows turn about.
+        let mut body = self.style.block.body(Mat4::IDENTITY);
+        body.mat[1] = 0.3;
+        st.props.push(Prop {
+            mesh: self.kit.drum,
+            how: How::SOLID,
+            body,
+            place: Mat4::from_scale_rotation_translation(Vec3::new(0.9, total + 1.0, 0.9), Quat::IDENTITY, Vec3::new(0.0, total * 0.5, -0.3)),
+            on: self.shot.start - 0.5,
+            off: f32::MAX,
+            come: Come::Rise,
+            go: Go::Stay,
+            seed: 0,
+        });
+        let all = 0..st.points.len();
+        self.look(&mut st, self.shot.end - 0.4, all, 1.0, [0.0; 2]);
+        let tilt = if up { 14.0 } else { -12.0 };
+        st.angle = [angle(side * -18.0, tilt, side * 4.0, 0.5), angle(side * 16.0, -tilt * 0.4, side * -3.0, 0.5)];
+        st
+    }
+
+    fn cube(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let phrases = self.phrases(order, 4);
+        let phrases = self.spaced(phrases, 0.8);
+        let (w, h) = if self.tall() { (5.2, 6.4) } else { (8.0, 4.6) };
+        let side = self.side(2);
+        // Now and then its sides carry the song's photographs, dark enough to read on.
+        let photos = self.film.pictures.len();
+        let papered = photos > 0 && self.r(7) < 0.55;
+        for (k, phrase) in phrases.iter().enumerate() {
+            let b = self.block(phrase, w * 0.84, w / h * 1.05, 3);
+            let k2 = ((h * 0.8) / b.h.max(0.1)).min(1.0);
+            let turn = side * k as f32 * 90.0 * DEG;
+            let m = Mat4::from_rotation_y(turn)
+                * Mat4::from_translation(Vec3::new(0.0, 0.5 + (h - b.h * k2) * 0.5, w * 0.5 + 0.18))
+                * Mat4::from_scale(Vec3::new(k2, k2, 1.0));
+            let a = st.points.len();
+            for spot in &b.spots {
+                let at = m * Mat4::from_translation(Vec3::new(spot.at.x, spot.at.y, 0.0));
+                let place = Mat4::from_rotation_translation(Quat::from_rotation_y(turn), at.w_axis.truncate());
+                let mut p = self.piece(spot.i, spot.word.clone(), spot.size * k2, place, false);
+                p.finish = Finish {
+                    face: if papered {
+                        [0.96, 0.95, 0.92]
+                    } else if p.strong {
+                        self.style.on_block.side
+                    } else {
+                        self.style.on_block.face
+                    },
+                    ..self.style.on_block
+                };
+                p.deep = 0.22;
+                p.come = Come::Grow;
+                st.points.extend(p.corners());
+                st.pieces.push(p);
+            }
+            let z = st.points.len();
+            let at = self.when(phrase);
+            self.look(&mut st, at + 0.05, a..z, 0.86, [turn, 0.0]);
+        }
+        for l in &mut st.looks {
+            l.dur = 0.5;
+        }
+        if papered {
+            let tone = self.style.key.face;
+            for k in 0..phrases.len().max(2) {
+                let layer = 1 + (k + (self.r(8) * photos as f32) as usize) % photos;
+                let mut body = Body::new(Mat4::IDENTITY);
+                body.color = [tone[0] * 0.34, tone[1] * 0.34, tone[2] * 0.34, 1.0];
+                body.side = [tone[0] * 0.02, tone[1] * 0.02, tone[2] * 0.02, 0.0];
+                body.mat = [Stuff::Print as u32 as f32, 0.3, 1.0, 0.25];
+                body.fx = [0.0, 0.0, layer as f32, 0.0];
+                body.act = crop(self.film, layer, w / h);
+                st.props.push(Prop {
+                    mesh: self.kit.quad,
+                    how: How::SET,
+                    body,
+                    place: Mat4::from_rotation_y(side * k as f32 * 90.0 * DEG)
+                        * Mat4::from_translation(Vec3::new(0.0, 0.5 + h * 0.5, w * 0.5 + 0.03))
+                        * Mat4::from_scale(Vec3::new(w * 0.94, h * 0.9, 1.0)),
+                    on: self.shot.start + 0.02,
+                    off: f32::MAX,
+                    come: Come::Fade,
+                    go: Go::Stay,
+                    seed: k as u32,
+                });
+            }
+        }
+        st.props.push(Prop {
+            mesh: self.kit.block,
+            how: How::SOLID,
+            body: self.style.block.all_round(),
+            place: Mat4::from_scale_rotation_translation(Vec3::new(w, h, w), Quat::IDENTITY, Vec3::new(0.0, 0.5 + h * 0.5, 0.0)),
+            on: self.shot.start - 0.4,
+            off: f32::MAX,
+            come: Come::Drop,
+            go: Go::Stay,
+            seed: 1,
+        });
+        st.angle = [angle(side * 16.0, 7.0, side * 3.0, 0.52), angle(side * -8.0, -5.0, side * -2.0, 0.5)];
+        st
+    }
+
+    fn corridor(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let phrases = self.phrases(order, 7);
+        let phrases = self.spaced(phrases, 0.6);
+        let side = self.side(2);
+        let step = 5.6;
+        for (k, phrase) in phrases.iter().enumerate() {
+            let b = self.block(phrase, 6.4, 2.4, 2);
+            let s = if k % 2 == 0 { side } else { -side };
+            // On the left wall it faces right, on the right wall left.
+            let m = Mat4::from_translation(Vec3::new(s * 3.4, 0.3, -step * k as f32)) * Mat4::from_rotation_y(-s * 56.0 * DEG);
+            let a = st.points.len();
+            self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+            let z = st.points.len();
+            let at = self.when(phrase);
+            self.look(&mut st, at + 0.05, a..z, 0.9, [-s * 24.0 * DEG, 0.0]);
+        }
+        for l in &mut st.looks {
+            l.dur = 0.5;
+        }
+        st.angle = [angle(0.0, 5.0, side * 4.0, 0.62), angle(0.0, 3.0, side * -4.0, 0.62)];
+        st
+    }
+
+    fn echo(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let Some(word) = self.big(self.key) else { return self.poster(order) };
+        let side = self.side(2);
+        let width = if self.tall() { 7.0 } else { 9.0 };
+        let size = (width / word.width()).min(4.2 / word.height().max(0.1));
+        let rest_up: Vec<usize> = order.iter().copied().filter(|&i| i < self.key).collect();
+        let rest_down: Vec<usize> = order.iter().copied().filter(|&i| i > self.key).collect();
+        let mut y = 0.2;
+        let mut looks: Vec<(f32, usize)> = Vec::new();
+        if !rest_down.is_empty() {
+            let b = self.block(&rest_down, (width * 0.8).min(1.6 * rest_down.len() as f32 + 2.0), 7.0, 2);
+            let m = Mat4::from_translation(Vec3::new(0.0, y, 0.6));
+            self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+            y += b.h + 0.4;
+            looks.push((self.when(&rest_down), st.points.len()));
+        }
+        let half = word.height() * size * 0.5;
+        let step = Vec3::new(0.0, 0.22, -0.85) + Vec3::X * side * 0.12;
+        let at = Vec3::new(0.0, y + half, 0.0);
+        let mut p = self.piece(self.key, word, size, Mat4::from_translation(at), false);
+        p.trail = (7, step);
+        p.deep = p.deep.min(0.5);
+        st.points.extend(p.corners());
+        y += half * 2.0 + 0.4;
+        st.pieces.push(p);
+        let hit = self.shot.words[self.key].at;
+        if !rest_up.is_empty() {
+            let b = self.block(&rest_up, (width * 0.8).min(1.6 * rest_up.len() as f32 + 2.0), 7.0, 2);
+            let m = Mat4::from_translation(Vec3::new(0.0, y, 0.6));
+            let a = st.points.len();
+            self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+            let first = self.when(&rest_up);
+            if hit - first > 0.3 {
+                // On the small words until the big one comes.
+                let z = st.points.len();
+                self.look(&mut st, first, a..z, 0.74, [side * 10.0 * DEG, 5.0 * DEG]);
+            }
+        }
+        let all = 0..st.points.len();
+        self.look(&mut st, hit + 0.1, all, 1.0, [0.0; 2]);
+        st.angle = [angle(side * -44.0, 8.0, 0.0, 0.46), angle(side * 20.0, 5.0, 0.0, 0.44)];
+        st
+    }
+
+    fn quiet(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let block = self.block(order, 10.0, if self.tall() { 1.6 } else { 5.5 }, 3);
+        let lift = 1.4;
+        self.lay(&mut st, &block, Mat4::from_translation(Vec3::new(0.0, lift, 0.0)), |s| {
+            Mat4::from_translation(Vec3::new(0.0, 0.0, s.row as f32 * -0.5))
+        });
+        for p in &mut st.pieces {
+            p.come = if self.shot.energy > 0.45 { Come::Rise } else { Come::Fade };
+        }
+        let all = 0..st.points.len();
+        self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
+        let side = self.side(2);
+        st.safe = [-0.56, -0.5, 0.56, 0.5];
+        if self.tall() {
+            st.safe = [-0.8, -0.5, 0.8, 0.5];
+        }
+        st.angle = [angle(side * -13.0, 3.0, 0.0, 0.34), angle(side * 11.0, 0.0, 0.0, 0.34)];
+        st.soft = 0.8;
+        st.push = 0.12;
+        st
+    }
+
+    fn heavy(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let Some(word) = self.big(self.key) else { return self.poster(order) };
+        let side = self.side(2);
+        let width = if self.tall() { 8.0 } else { 13.0 };
+        let size = (width / word.width()).min(6.4 / word.height().max(0.1));
+        let (w, h) = (word.width() * size, word.height() * size);
+        let rest: Vec<usize> = order.iter().copied().filter(|&i| i != self.key).collect();
+        let hit = self.shot.words[self.key].at;
+        let mut p = self.piece(self.key, word, size, Mat4::from_translation(Vec3::new(0.0, h * 0.5, 0.0)), false);
+        p.come = Come::Slam;
+        p.deep = (h * 0.42).clamp(0.6, 2.2);
+        p.ghost = 0.0;
+        let key_points = p.corners();
+        st.pieces.push(p);
+        if !rest.is_empty() {
+            // Small, in front of where it will stand.
+            let b = self.block(&rest, (w * 0.62).clamp(4.0, 8.0), if self.tall() { 3.0 } else { 6.5 }, 2);
+            let m = Mat4::from_translation(Vec3::new(0.0, h + 0.55, 0.4));
+            self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+            let n = st.points.len();
+            let first = self.when(&rest);
+            if first < hit - 0.25 {
+                self.look(&mut st, first, 0..n, 0.66, [0.0, -6.0 * DEG]);
+            }
+        }
+        st.points.extend(key_points);
+        let all = 0..st.points.len();
+        // Back in one jump as it lands.
+        st.looks.push(Look {
+            at: hit - 0.16,
+            dur: 0.2,
+            points: all,
+            zoom: 1.0,
+            turn: [0.0; 2],
+        });
+        st.knocks.push(Knock {
+            at: hit + 0.06,
+            place: Vec3::ZERO,
+            force: 1.0,
+        });
+        st.angle = [angle(side * -26.0, 13.0, side * 2.0, 0.6), angle(side * -6.0, 10.0, side * -1.5, 0.56)];
+        st.push = 0.14;
+        st
+    }
+
+    fn spell(&mut self, order: &[usize]) -> Station {
+        let words = &self.shot.words;
+        let mut groups: Vec<u8> = order.iter().map(|&i| words[i].spelled).filter(|&g| g > 0).collect();
+        groups.dedup();
+        if groups.is_empty() {
+            return self.poster(order);
+        }
+        let mut st = self.blank();
+        let starts: Vec<f32> = groups
+            .iter()
+            .map(|&g| self.when(&order.iter().copied().filter(|&i| words[i].spelled == g).collect::<Vec<_>>()))
+            .collect();
+        let big = self.style.big;
+        let cap = self.letters.sizes(self.text, big).cap;
+        for (k, &g) in groups.iter().enumerate() {
+            let set: Vec<usize> = order.iter().copied().filter(|&i| self.shot.words[i].spelled == g).collect();
+            let n = set.len();
+            let spelled: String = set.iter().map(|&i| self.shot.words[i].text.to_uppercase()).collect();
+            let own = lexicon::tint(&spelled).map(super::linear);
+            let cell = 2.1;
+            let gap = 0.28;
+            let total = (cell + gap) * n as f32 - gap;
+            let until = starts.get(k + 1).copied().unwrap_or(f32::MAX);
+            for (j, &i) in set.iter().enumerate() {
+                let Some(word) = self.letters.word(self.text, big, &self.shot.words[i].text.to_uppercase()) else { continue };
+                let x = -total * 0.5 + cell * 0.5 + (cell + gap) * j as f32;
+                let seed = self.seed ^ (j as u32 * 31 + k as u32 * 977);
+                let turn = Quat::from_rotation_y(either(seed, 1) * 13.0 * DEG) * Quat::from_rotation_z(either(seed, 2) * 5.0 * DEG);
+                let base = Mat4::from_rotation_translation(turn, Vec3::new(x, cell * 0.5, either(seed, 3) * 0.35));
+                let mut body = self.style.block.body(Mat4::IDENTITY);
+                if let Some(c) = own {
+                    body.color = [c[0], c[1], c[2], 1.0];
+                    body.side = [c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 0.0];
+                }
+                let on = self.shot.words[i].at - Come::Drop.lead();
+                st.props.push(Prop {
+                    mesh: self.kit.block,
+                    how: How::SOLID,
+                    body,
+                    place: base * Mat4::from_scale(Vec3::splat(cell)),
+                    on,
+                    off: until,
+                    come: Come::Drop,
+                    go: Go::Blast,
+                    seed,
+                });
+                let size = (cell * 0.62 / cap).min(cell * 0.74 / word.width().max(0.1));
+                let place = base * Mat4::from_translation(Vec3::new(0.0, 0.0, cell * 0.5 + 0.1));
+                let mut p = self.piece(i, word, size, place, false);
+                p.finish = self.style.on_block;
+                if own.is_some_and(|c| c[0] * 0.21 + c[1] * 0.72 + c[2] * 0.07 < 0.4) {
+                    p.finish.face = [0.95; 3];
+                } else if own.is_some() {
+                    p.finish.face = [0.012; 3];
+                }
+                p.deep = 0.16;
+                p.come = Come::Drop;
+                p.go = Go::Blast;
+                p.off = until;
+                p.seed = seed;
+                p.ghost = 0.0;
+                p.fx = Fx::None;
+                st.pieces.push(p);
+                st.knocks.push(Knock {
+                    at: on + 0.2,
+                    place: Vec3::new(x, 0.0, 0.0),
+                    force: 0.3,
+                });
+                if k == 0 {
+                    let h = cell * 0.5;
+                    st.points.extend([Vec3::new(x - h, 0.0, h), Vec3::new(x + h, cell, h)]);
+                }
+            }
+            if matches!(spelled.as_str(), "GREY" | "GRAY") {
+                if let Some(&last) = set.last() {
+                    let at = Mat4::from_translation(Vec3::new(total * 0.5 - 0.1, cell + 0.35, cell * 0.55)) * Mat4::from_rotation_z(-9.0 * DEG);
+                    self.tag(&mut st, "59", at, 1.0, self.shot.words[last].at + 0.14, until);
+                }
+            }
+        }
+        // The rest of the line stands over the blocks.
+        let caption: Vec<usize> = order.iter().copied().filter(|&i| self.shot.words[i].spelled == 0).collect();
+        if !caption.is_empty() {
+            let b = self.block(&caption, 7.0, 7.0, 2);
+            let m = Mat4::from_translation(Vec3::new(0.0, 3.0, -0.6));
+            self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+        }
+        let side = self.side(2);
+        st.angle = [angle(side * -30.0, 3.0, side * 2.0, 0.55), angle(side * 16.0, 1.0, side * -2.0, 0.5)];
+        st
+    }
+
+    /// A number on a label, stuck on something.
+    fn tag(&mut self, st: &mut Station, label: &str, at: Mat4, high: f32, on: f32, off: f32) {
+        let face = self.style.small;
+        let Some(word) = self.letters.word(self.text, face, label) else { return };
+        let size = high * 0.62 / word.height().max(0.1);
+        let wide = word.width() * size + high * 0.5;
+        let key = self.style.key;
+        let mut body = key.body(Mat4::IDENTITY);
+        body.side = [key.face[0] * 0.5, key.face[1] * 0.5, key.face[2] * 0.5, 0.0];
+        st.props.push(Prop {
+            mesh: self.kit.block,
+            how: How::SOLID,
+            body,
+            place: at * Mat4::from_scale(Vec3::new(wide, high, 0.16)),
+            on,
+            off,
+            come: Come::Slam,
+            go: Go::Blast,
+            seed: 59,
+        });
+        let light = key.face[0] * 0.21 + key.face[1] * 0.72 + key.face[2] * 0.07 > 0.25;
+        let mut finish = self.style.on_block;
+        finish.face = if light { [0.012; 3] } else { [0.95; 3] };
+        st.pieces.push(Piece {
+            word,
+            of: usize::MAX,
+            place: at * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.14)),
+            size,
+            deep: 0.06,
+            finish,
+            on: on + 0.02,
+            hold: 1.0,
+            off,
+            come: Come::Slam,
+            go: Go::Blast,
+            fx: Fx::None,
+            life: None,
+            strong: false,
+            ghost: 0.0,
+            bend: 0.0,
+            trail: (0, Vec3::ZERO),
+            away: Vec3::ZERO,
+            seed: 59,
+        });
+    }
+
+    /// A $uicideboy$ line that says grey gets its 59 too, stuck on the word's corner.
+    fn number(&mut self, st: &mut Station) {
+        if !self.film.artist.to_lowercase().contains("uicideboy") || self.shot.words.iter().any(|w| w.spelled > 0) {
+            return;
+        }
+        let grey = |t: &str| {
+            let core: String = t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+            core == "grey" || core == "gray"
+        };
+        let Some(i) = self.shot.words.iter().position(|w| grey(&w.text)) else { return };
+        let Some(host) = st.pieces.iter().find(|p| p.of == i).cloned() else { return };
+        let (w, h) = (host.word.width() * host.size, host.word.height() * host.size);
+        let high = (h * 0.42).clamp(0.5, 1.5);
+        let at = host.place * Mat4::from_translation(Vec3::new(w * 0.5, h * 0.5 + high * 0.1, 0.25)) * Mat4::from_rotation_z(-8.0 * DEG);
+        self.tag(st, "59", at, high, host.on + 0.18, host.off);
+    }
+
+    fn portrait(&mut self, order: &[usize]) -> Station {
+        let mut st = self.blank();
+        let side = self.side(2);
+        let layer = if (self.shot.page.picture as usize) <= self.film.pictures.len() { self.shot.page.picture } else { 0 };
+        let aspect = match layer {
+            0 => 1.0,
+            k => self.film.pictures.get(k as usize - 1).map_or(1.0, |p| p.aspect.clamp(0.4, 2.4)),
+        };
+        let duo = if self.film.mood.dark() || self.r(6) < 0.35 { 0.85 } else { 0.0 };
+        let mut body = Body::new(Mat4::IDENTITY);
+        let (dark, light) = (self.style.block.side, self.style.word.face);
+        body.color = [light[0], light[1], light[2], duo];
+        body.side = [dark[0] * 0.5, dark[1] * 0.5, dark[2] * 0.5, 0.0];
+        body.mat = [Stuff::Print as u32 as f32, 0.2, 1.0, 0.22];
+        body.fx = [0.0, 0.0, layer as f32, 0.0];
+        body.act = crop(self.film, layer as usize, aspect);
+        let tall = self.tall();
+        let high = if tall { 7.4 } else { 7.0f32.min(9.4 / aspect) };
+        let wide = high * aspect;
+        // The words beside it, or under it in a narrow window, over its edge and never over
+        // the face.
+        let b = self.block(order, if tall { 7.8 } else { 7.6 }, if tall { 2.2 } else { 1.5 }, 4);
+        let k = (high * 0.86 / b.h.max(0.1)).min(1.0);
+        let (at, m) = if tall {
+            (Vec3::new(0.0, high * 0.5 + b.h * 0.86, -1.2), Mat4::from_translation(Vec3::new(0.0, 0.15, 0.7)))
+        } else {
+            let across = b.w * k * 0.5 - 0.9;
+            (
+                Vec3::new(side * wide * 0.5, high * 0.5 + 0.2, -1.2),
+                Mat4::from_translation(Vec3::new(-side * across, 0.2 + (high - b.h * k) * 0.5, 0.5)) * Mat4::from_scale(Vec3::new(k, k, 1.0)),
+            )
+        };
+        let place = Mat4::from_translation(at) * Mat4::from_rotation_y(-side * 8.0 * DEG) * Mat4::from_rotation_z(side * 2.0 * DEG);
+        st.props.push(Prop {
+            mesh: self.kit.cube,
+            how: How::SOLID,
+            body,
+            place: place * Mat4::from_scale(Vec3::new(wide, high, 0.18)),
+            on: self.shot.start - 0.1,
+            off: f32::MAX,
+            come: Come::Flip,
+            go: Go::Stay,
+            seed: 3,
+        });
+        // A bare print edge behind it, a little askew, in the loud colour.
+        let mut back = self.style.key.body(Mat4::IDENTITY);
+        back.mat = [0.0, 0.0, 1.0, 0.0];
+        st.props.push(Prop {
+            mesh: self.kit.cube,
+            how: How::SOLID,
+            body: back,
+            place: place * Mat4::from_translation(Vec3::new(side * 0.25, -0.2, -0.35)) * Mat4::from_rotation_z(-side * 5.0 * DEG) * Mat4::from_scale(Vec3::new(wide, high, 0.12)),
+            on: self.shot.start + 0.05,
+            off: f32::MAX,
+            come: Come::Flip,
+            go: Go::Stay,
+            seed: 4,
+        });
+        self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
+        for [x, y] in [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] {
+            st.points.push(place.transform_point3(Vec3::new(x * wide, y * high, 0.0)));
+        }
+        let all = 0..st.points.len();
+        self.look(&mut st, self.shot.start, all, 1.04, [0.0; 2]);
+        st.angle = [angle(side * 24.0, 5.0, 0.0, 0.46), angle(side * -10.0, 1.0, 0.0, 0.44)];
+        st
+    }
+
+    /// A pictogram by the word that brings it, as an object of its own.
+    fn icon(&mut self, st: &mut Station) {
+        let Some(icon) = self.shot.icon else { return };
+        let Some(i) = self.shot.words.iter().position(|w| w.icon) else { return };
+        let Some(word) = self.letters.icon(self.text, icon) else { return };
+        let Some(host) = st.pieces.iter().find(|p| p.of == i).cloned() else { return };
+        let (w, h) = (host.word.width() * host.size, host.word.height() * host.size);
+        let high = (h * 1.15).clamp(1.3, 3.0);
+        let size = high / word.height().max(0.1);
+        let wide = word.width() * size;
+        // Off the end of its word that is nearer the edge of the page, in front of it.
+        let local = |x: f32, y: f32, z: f32| host.place * Mat4::from_translation(Vec3::new(x, y, z));
+        let middle = st.points.iter().copied().sum::<Vec3>() / st.points.len().max(1) as f32;
+        let right = local(w * 0.5, 0.0, 0.0).w_axis.truncate().distance(middle) >= local(-w * 0.5, 0.0, 0.0).w_axis.truncate().distance(middle);
+        let s = if right { 1.0 } else { -1.0 };
+        let place = local(s * (w * 0.5 + wide * 0.32), h * 0.5 + high * 0.18, 0.55) * Mat4::from_rotation_z(-s * 8.0 * DEG);
+        let mut finish = self.style.key;
+        if let Some(c) = lexicon_colour(icon) {
+            finish.face = super::linear(c);
+            finish.side = finish.face.map(|v| v * 0.4);
+        }
+        let piece = Piece {
+            word,
+            of: usize::MAX,
+            place,
+            size,
+            deep: high * 0.24,
+            finish,
+            on: host.on + 0.08,
+            hold: 1.0,
+            off: host.off,
+            come: Come::Pop,
+            go: host.go,
+            fx: Fx::None,
+            life: Some(lexicon::life(icon)),
+            strong: false,
+            ghost: 0.0,
+            bend: 0.0,
+            trail: (0, Vec3::ZERO),
+            away: Vec3::ZERO,
+            seed: self.seed ^ 0x1C0,
+        };
+        st.pieces.push(piece);
+    }
+
+    /// Ad-libs and backing vocals: small words of their own round the line, nearer the lens.
+    fn asides(&mut self, st: &mut Station) {
+        let mut all: Vec<Word> = self.shot.words.iter().filter(|w| w.aside).chain(self.shot.adlibs.iter()).cloned().collect();
+        if all.is_empty() || st.pieces.iter().filter(|p| p.life.is_none()).count() == 0 || self.order().iter().any(|&i| self.shot.words[i].aside) {
+            return;
+        }
+        all.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut phrases: Vec<Vec<Word>> = Vec::new();
+        for word in all {
+            match phrases.last_mut() {
+                Some(p) if p.last().is_some_and(|l| word.at - l.at < 0.7) && p.len() < 4 => p.push(word),
+                _ => phrases.push(vec![word]),
+            }
+        }
+        let face = self.style.small;
+        let sizes = self.letters.sizes(self.text, face);
+        for (k, phrase) in phrases.iter().take(4).enumerate() {
+            let at = phrase[0].at;
+            // By what the camera is on when it is heard.
+            let look = st.looks.iter().rev().find(|l| l.at <= at + 0.3).or(st.looks.first());
+            let range = look.map_or(0..st.points.len(), |l| l.points.clone());
+            let turn = look.map_or(0.0, |l| l.turn[0]);
+            let q = Quat::from_rotation_y(turn);
+            let back = q.inverse();
+            let (mut a, mut b) = (Vec3::MAX, Vec3::MIN);
+            for p in &st.points[range] {
+                let p = back * *p;
+                a = a.min(p);
+                b = b.max(p);
+            }
+            if a.x > b.x {
+                continue;
+            }
+            let wide = b.x - a.x;
+            let cap = (wide * 0.055).clamp(0.34, 0.62);
+            let em = cap / sizes.cap;
+            let set: Vec<Arc<Cut>> = phrase.iter().filter_map(|w| self.letters.word(self.text, face, &w.text.to_uppercase())).collect();
+            if set.len() != phrase.len() {
+                continue;
+            }
+            let total: f32 = set.iter().map(|w| w.width() * em).sum::<f32>() + sizes.space * em * (set.len() - 1) as f32;
+            let s = if (k + usize::from(self.r(200) < 0.5)).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let above = k % 2 == 0;
+            let y = if above { b.y + cap * 1.25 } else { (a.y - cap * 1.2).max(cap * 0.7 + st.ground) };
+            let lie = b.y - a.y < 1.2 && b.z - a.z > 2.0;
+            let z = if lie { b.z + cap * 2.0 } else { b.z + 0.9 };
+            let mut x = if s > 0.0 { b.x - total } else { a.x };
+            for (w, cut) in phrase.iter().zip(&set) {
+                let half = cut.width() * em * 0.5;
+                let local = Vec3::new(x + half, y + (cut.mid().y - sizes.cap * 0.5) * em, z);
+                let place = Mat4::from_rotation_translation(q, q * local) * Mat4::from_rotation_z(s * 2.0 * DEG);
+                st.pieces.push(Piece {
+                    word: cut.clone(),
+                    of: usize::MAX,
+                    place,
+                    size: em,
+                    deep: cap * 0.22,
+                    finish: self.style.minor,
+                    on: w.at - 0.05,
+                    hold: w.hold,
+                    off: f32::MAX,
+                    come: Come::Pop,
+                    go: Go::Stay,
+                    fx: Fx::None,
+                    life: None,
+                    strong: false,
+                    ghost: 0.0,
+                    bend: 0.0,
+                    trail: (0, Vec3::ZERO),
+                    away: Vec3::ZERO,
+                    seed: self.seed ^ (900 + k as u32),
+                });
+                x += half * 2.0 + sizes.space * em;
+            }
+        }
+    }
+
+    /// Words that are not sung, such as the song's name: a block of them, on from `on`.
+    #[allow(clippy::too_many_arguments)]
+    fn plaque(&mut self, st: &mut Station, words: &[&str], m: Mat4, width: f32, aspect: f32, on: f32, stagger: f32, key: bool) -> f32 {
+        let shot = Shot {
+            words: words
+                .iter()
+                .enumerate()
+                .map(|(i, w)| Word {
+                    text: w.to_string(),
+                    at: on + stagger * i as f32,
+                    hold: 1.0,
+                    emphasis: false,
+                    fx: Fx::None,
+                    tint: None,
+                    aside: false,
+                    rhyme: 0,
+                    icon: false,
+                    spelled: 0,
+                })
+                .collect(),
+            breaks: Vec::new(),
+            ..self.shot.clone()
+        };
+        let mut inner = Stager {
+            film: self.film,
+            shot: &shot,
+            text: self.text,
+            letters: self.letters,
+            kit: self.kit,
+            style: self.style,
+            aspect: self.aspect,
+            seed: self.seed,
+            key: if key { words.iter().enumerate().max_by_key(|(_, w)| w.chars().count()).map_or(0, |(i, _)| i) } else { usize::MAX },
+        };
+        let order: Vec<usize> = (0..words.len()).collect();
+        let b = inner.block(&order, width, aspect, 4);
+        inner.lay(st, &b, m, |_| Mat4::IDENTITY);
+        b.h
+    }
+
+    fn title(&mut self) -> Station {
+        let mut st = self.blank();
+        let name = title_words(&self.film.title);
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let on = self.shot.start + 0.35;
+        let film = self.film;
+        let artist: Vec<&str> = film.artist.split_whitespace().take(6).collect();
+        let by = self.plaque(&mut st, &artist, Mat4::from_translation(Vec3::new(0.0, 0.15, 1.1)), 5.0, 9.0, on + 0.7, 0.08, false);
+        for p in &mut st.pieces {
+            p.finish = self.style.minor;
+            p.come = Come::Fade;
+        }
+        let shape = self.shape() * 1.15;
+        self.plaque(&mut st, &words, Mat4::from_translation(Vec3::new(0.0, by + 0.65, 0.0)), 10.0, shape, on, 0.16, true);
+        let side = self.side(2);
+        let all = 0..st.points.len();
+        self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
+        st.angle = [angle(side * -30.0, 12.0, 0.0, 0.5), angle(side * 10.0, 4.0, 0.0, 0.46)];
+        st.safe = [-0.7, -0.62, 0.7, 0.66];
+        st.push = 0.16;
+        st
+    }
+
+    fn pause(&mut self) -> Station {
+        let mut st = self.blank();
+        let name = title_words(&self.film.title);
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let len = self.shot.end - self.shot.start;
+        if len > 1.6 && !words.is_empty() {
+            let shape = self.shape() * 1.2;
+            self.plaque(&mut st, &words, Mat4::from_translation(Vec3::ZERO), 10.0, shape, self.shot.start + 0.1, 0.12, true);
+        }
+        if st.points.is_empty() {
+            st.points = vec![Vec3::new(-5.0, 0.0, 0.0), Vec3::new(5.0, 3.6, 0.0)];
+        }
+        let side = self.side(2);
+        let turn = (len * 14.0).clamp(24.0, 84.0);
+        st.angle = [angle(side * -turn * 0.5, 14.0, side * 5.0, 0.62), angle(side * turn * 0.5, -8.0, side * -4.0, 0.5)];
+        let all = 0..st.points.len();
+        self.look(&mut st, self.shot.start, all, 0.72, [0.0; 2]);
+        st
+    }
+
+    fn outro(&mut self) -> Station {
+        let mut st = self.title();
+        for p in &mut st.pieces {
+            p.on += 0.2;
+        }
+        let side = self.side(3);
+        st.angle = [angle(side * 14.0, 4.0, 0.0, 0.46), angle(side * -16.0, -14.0, 0.0, 0.46)];
+        st.push = -0.35;
+        st
+    }
+}
+
+/// The part of picture `layer` that fills a frame of shape `frame` without being stretched,
+/// as a body's `act`. What is cut off comes from the bottom rather than from a face.
+pub fn crop(film: &Film, layer: usize, frame: f32) -> [f32; 4] {
+    let own = layer.checked_sub(1).and_then(|k| film.pictures.get(k)).map_or(1.0, |p| p.aspect.clamp(0.4, 2.5));
+    let (w, h) = if frame > own { (1.0, own / frame) } else { (frame / own, 1.0) };
+    [-w, 0.5, (h * 0.5).max(0.4).min(1.0 - h * 0.5), h]
+}
+
+/// The song's name without what is in brackets, up to about thirty letters.
+pub fn title_words(title: &str) -> String {
+    let bare = title.split(['(', '[']).next().unwrap_or(title);
+    let bare = bare.split(" - ").next().unwrap_or(bare).trim();
+    let bare = if bare.is_empty() { title.trim() } else { bare };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut letters = 0;
+    for word in bare.split_whitespace() {
+        let n = word.chars().count();
+        if !kept.is_empty() && letters + 1 + n > 32 {
+            while kept.len() > 1 && kept.last().is_some_and(|w| lexicon::is_stopword(w)) {
+                kept.pop();
+            }
+            break;
+        }
+        letters += n + usize::from(!kept.is_empty());
+        kept.push(word);
+    }
+    kept.join(" ")
+}
+
+/// Things that have a colour of their own.
+fn lexicon_colour(icon: char) -> Option<[f32; 3]> {
+    Some(match icon {
+        '🔥' | '🌋' | '🧨' | '🕯' => [1.0, 0.42, 0.08],
+        '♥' | '❤' | '💔' | '💘' | '💖' | '💗' | '💓' | '🫀' | '💋' | '🌹' | '🥀' | '🩸' => [0.86, 0.07, 0.13],
+        '💰' | '👑' | '⭐' | '🌟' | '✨' | '🏆' | '🥇' | '💍' | '🪙' | '🔑' | '🗝' | '☀' => [1.0, 0.74, 0.16],
+        '💵' | '💸' => [0.25, 0.62, 0.3],
+        '💎' | '💧' | '🌊' | '🌧' | '☔' | '❄' | '🧊' => [0.36, 0.74, 1.0],
+        '💀' | '☠' | '👻' | '🌙' | '🌕' | '☁' | '🕊' | '🦴' => [0.93, 0.91, 0.86],
+        _ => return None,
+    })
+}

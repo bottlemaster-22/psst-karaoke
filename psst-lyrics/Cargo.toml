@@ -18,6 +18,8 @@ wgpu = { version = "30", default-features = false, features = ["dx12", "metal", 
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 env_logger = { version = "0.11" }
 realfft = "3"
+lyon_tessellation = "1.0.23"
+glam = { version = "0.34.4", features = ["bytemuck"] }
 
 [features]
 # Lets `--bench` measure against wgpu's no-op backend (WGPU_BACKEND=noop WGPU_NOOP_BACKEND=1),

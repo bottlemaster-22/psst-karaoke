@@ -144,7 +144,7 @@ impl App {
         let mut app = Self {
             ctx,
             player: playback::Player::new(&config),
-            lyrics: lyrics::Lyrics::new(&config),
+            lyrics: lyrics::Lyrics::new(&config, gpu.clone()),
             config,
             save_at: None,
             jobs,

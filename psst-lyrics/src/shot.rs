@@ -740,14 +740,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         );
     }
     let (texture, view) = target(&device, shot.width, shot.height);
-    let mut player = Kinetic::new(
-        device.clone(),
-        queue.clone(),
-        FORMAT,
-        shot.width,
-        shot.height,
-        Kinetic::text_engine(),
-    );
+    let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue.clone(), FORMAT), shot.width, shot.height);
     let label = |s: &kinetic::Shot, t: f32| {
         let words: Vec<&str> = s.words.iter().map(|w| w.text.as_str()).collect();
         let back = s
@@ -762,7 +755,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
             line = format!("{} words", words.len());
         }
         if film.version >= 7 {
-            format!("{:?} on {:?}{} “{line}”", s.page.page, s.page.ground, if s.page.flash { " flash" } else { "" })
+            format!("({:?} on {:?}{}) “{line}”", s.page.page, s.page.ground, if s.page.flash { " flash" } else { "" })
         } else {
             format!("{:?}/{:?}/{:?} “{line}”", s.layout, back, s.face)
         }
@@ -791,6 +784,8 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
             })
             .collect()
     };
+    let only = |name: &str| std::env::var(name).unwrap_or_default();
+    player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
     if let Some((from, to, fps)) = shot.clip {
         std::fs::create_dir_all(out).map_err(|err| format!("cannot make {}: {err}", out.display()))?;
@@ -831,7 +826,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
             ((i as u32 % cols) * tw) as i64,
             ((i as u32 / cols) * th) as i64,
         );
-        eprintln!("{i}: {t:.2}s {label}");
+        eprintln!("{i}: {t:.2}s {} {label}", player.describe(*t as f32));
     }
     sheet
         .save(out)
@@ -846,14 +841,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
         None => demo_film(shot)?,
     };
     let (_texture, view) = target(&device, shot.width, shot.height);
-    let mut player = Kinetic::new(
-        device.clone(),
-        queue,
-        FORMAT,
-        shot.width,
-        shot.height,
-        Kinetic::text_engine(),
-    );
+    let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue, FORMAT), shot.width, shot.height);
     let start = film.shots.get(1).map_or(0.0, |s| s.start as f64);
     let end = film.duration as f64;
     player.set_film(Some(Arc::new(film)), &photos);
@@ -872,24 +860,16 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let mut t = start;
     let mut samples = Vec::with_capacity(frames);
     let mut built = Vec::with_capacity(frames);
-    let mut quads = 0usize;
-    let (mut cover, mut cover_max) = (0.0f64, 0.0f32);
-    let mut by_paint = [0.0f64; 20];
+    let mut bodies = 0usize;
     for frame in 0..frames {
         player.sync(t, false);
         let started = Instant::now();
-        let next = player.build_frame();
+        player.build_frame();
         let laid = Instant::now();
-        player.draw_frame(&view, next, None);
+        player.draw_frame(&view, None);
         samples.push(started.elapsed().as_secs_f64() * 1e6);
         built.push(laid.duration_since(started).as_secs_f64() * 1e6);
-        quads = quads.max(player.quads());
-        let covered = player.coverage();
-        cover += covered as f64;
-        cover_max = cover_max.max(covered);
-        for (total, v) in by_paint.iter_mut().zip(player.coverage_by_paint()) {
-            *total += v as f64;
-        }
+        bodies = bodies.max(player.bodies());
         if frame % 4 == 3 {
             device
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -907,8 +887,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let end32 = end as f32;
     while t < end32 {
         player.sync(t as f64, false);
-        let built = player.build_frame();
-        let _ = built;
+        player.build_frame();
         drawn += 1;
         let pace = player.pace();
         if t < pace.fast_until {
@@ -934,32 +913,12 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
             samples[samples.len() - 1]
         )
     };
-    const PAINTS: [&str; 17] = [
-        "rect", "glyph", "image", "star", "ring", "grain", "gradient", "rays", "blob", "aura",
-        "stripes", "grid", "noise", "tunnel", "scan", "iris", "dots",
-    ];
-    let mut paints: Vec<(usize, f64)> = by_paint
-        .iter()
-        .enumerate()
-        .map(|(i, v)| (i, v / frames as f64))
-        .filter(|(_, v)| *v >= 0.01)
-        .collect();
-    paints.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let paints: Vec<String> = paints
-        .iter()
-        .map(|(i, v)| format!("{} {v:.2}", PAINTS.get(*i).unwrap_or(&"?")))
-        .collect();
     Ok(format!(
-        "{frames} frames, at most {quads} quads (warm-up of the whole song {:.0} ms)\n  \
-         pixels shaded: {:.1}× the screen on average, {:.1}× at most\n  \
-         by paint: {}\n  \
-         building the frame (layout, effects, quads): {}\n  \
+        "{frames} frames, at most {bodies} bodies beside the set (warm-up of the whole song {:.0} ms)\n  \
+         building the frame (camera, words, light): {}\n  \
          whole frame with upload and submit: {}\n  \
          {paced}",
         warm.as_secs_f64() * 1e3,
-        cover / frames as f64,
-        cover_max,
-        paints.join(", "),
         summary(&mut built),
         summary(&mut samples),
     ))

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use cosmic_text::{
-    fontdb, Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache,
+    fontdb, Attrs, Buffer, CacheKey, Command, Family, FontSystem, Metrics, Shaping, SwashCache,
     SwashContent, Weight, Wrap,
 };
 
@@ -61,6 +61,18 @@ pub struct TextBlock {
     pub lines: Vec<VisualLine>,
     pub width: f32,
     pub height: f32,
+}
+
+/// The size outlines are cut at, in pixels to the em: large enough that hinting changes nothing.
+pub const OUTLINE_SIZE: f32 = 1000.0;
+
+/// One letter of a shaped word, measured in ems from the word's start on its baseline, y up.
+#[derive(Debug, Clone, Copy)]
+pub struct Letter {
+    /// What to ask [`TextEngine::outline`] for.
+    pub key: CacheKey,
+    pub x: f32,
+    pub y: f32,
 }
 
 pub struct Upload {
@@ -238,6 +250,46 @@ impl TextEngine {
             }
         }
         block
+    }
+
+    /// Shapes `text` as one line: its letters, and how far it advances, in ems.
+    pub fn shape(&mut self, text: &str, family: &str, italic: bool, weight: Weight) -> (Vec<Letter>, f32) {
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(OUTLINE_SIZE, OUTLINE_SIZE));
+        buffer.set_size(None, None);
+        buffer.set_wrap(Wrap::None);
+        let mut attrs = Attrs::new().family(Family::Name(family)).weight(weight);
+        if italic {
+            attrs = attrs.style(cosmic_text::Style::Italic);
+        }
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let mut letters = Vec::with_capacity(text.len());
+        let mut advance = 0.0f32;
+        for run in buffer.layout_runs().take(1) {
+            advance = run.line_w / OUTLINE_SIZE;
+            for g in run.glyphs {
+                let (key, _, _) = CacheKey::new(
+                    g.font_id,
+                    g.glyph_id,
+                    g.font_size,
+                    (0.0, 0.0),
+                    g.font_weight,
+                    g.cache_key_flags,
+                );
+                letters.push(Letter {
+                    key,
+                    x: (g.x + g.font_size * g.x_offset) / OUTLINE_SIZE,
+                    y: (g.font_size * g.y_offset - g.y) / OUTLINE_SIZE,
+                });
+            }
+        }
+        (letters, advance)
+    }
+
+    /// The outline of a letter from [`Self::shape`], at [`OUTLINE_SIZE`], y up. `None` for
+    /// spaces and for letters that only exist as pictures.
+    pub fn outline(&mut self, key: CacheKey) -> Option<Box<[Command]>> {
+        self.swash.get_outline_commands_uncached(&mut self.fonts, key)
     }
 
     fn tile(&mut self, key: CacheKey, pad: u32, spread: f32, glow_sigma: f32) -> Option<Tile> {
