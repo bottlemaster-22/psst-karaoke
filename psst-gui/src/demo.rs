@@ -4,7 +4,8 @@
 //! invented: the artists, the songs, the lyrics and the cover art, which is drawn from a seed.
 //! `PSST_DEMO_ROUTE` picks the first page, `PSST_DEMO_AT` the song position in seconds, and
 //! `PSST_DEMO_PAUSED` freezes playback there. `PSST_DEMO_SONG` picks the song by its place in the
-//! queue: the first has lyrics with times, the second plain ones, the others none.
+//! queue: the first has lyrics with times, the second plain ones, the others none, and
+//! `PSST_DEMO_TITLE` calls it something else.
 
 use std::{
     collections::HashSet,
@@ -507,13 +508,16 @@ pub fn fill(app: &mut App) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(41.0);
     let paused = std::env::var_os("PSST_DEMO_PAUSED").is_some();
-    let queue: Vec<Arc<Track>> = w.tracks.iter().take(8).cloned().collect();
+    let mut queue: Vec<Arc<Track>> = w.tracks.iter().take(8).cloned().collect();
     let song = std::env::var("PSST_DEMO_SONG")
         .ok()
         .and_then(|s| s.parse().ok())
         .map_or(0, |n: usize| n.min(queue.len() - 1));
+    if let Ok(title) = std::env::var("PSST_DEMO_TITLE") {
+        Arc::make_mut(&mut queue[song]).name = title.into();
+    }
     app.player
-        .demo(queue, song, Duration::from_secs_f64(at), !paused);
+        .demo(queue.clone(), song, Duration::from_secs_f64(at), !paused);
     app.player.added = vec![w.tracks[17].clone(), w.tracks[33].clone()];
 
     let route = std::env::var("PSST_DEMO_ROUTE").unwrap_or_default();
@@ -625,7 +629,7 @@ pub fn fill(app: &mut App) {
     };
     // Every demo song gets Dynamic Lyrics made the real way, from the demo lyrics and art.
     if route.starts_with("settings") || lyrics == Some(LyricsMode::Dynamic) {
-        let batch: Vec<Arc<Track>> = w.tracks.iter().take(4).cloned().collect();
+        let batch: Vec<Arc<Track>> = queue.iter().take(4).cloned().collect();
         app.dynamic.enqueue_forced(batch, &app.jobs, &app.config);
     }
     if target != Route::Home {

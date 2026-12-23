@@ -803,8 +803,8 @@ pub fn corridor(b: &mut Builder) -> Rig {
             b.solid(kit.cube, How::SET, Vec3::new(mid, top - 0.06, z - 1.0 + y), Quat::IDENTITY, Vec3::new(2.6, 0.1, 0.3), [0.03; 3], [0.03; 3], Stuff::Gloss, 0.3);
             let tube = b.lamp(kit.cube, Vec3::new(mid, top - 0.14, z - 1.0 + y), Quat::IDENTITY, Vec3::new(2.4, 0.09, 0.09), cold, [2.8, 2.6, 0.08][kind as usize], 0.0);
             if kind == 1 {
-                // Below −1 it goes off and on by itself.
-                tube.fx[1] = -2.0 - rand(seed, k as u32);
+                // An old one: it gives way a little on every beat.
+                tube.fx[1] = -0.7;
             }
         }
         if kind != 2 {
@@ -916,7 +916,7 @@ pub fn office(b: &mut Builder) -> Rig {
             cam += 1;
             if k.is_multiple_of(4) {
                 // One of the band, right before the lens.
-                feed(b, &h, blue, at, turn, w, high, Who::ALL[k as usize / 4 % 4], &paint, k);
+                feed(b, blue, at, turn, w, high, Who::ALL[k as usize / 4 % 4], &paint, k);
             } else {
                 b.television(at, turn, w, high);
             }
@@ -986,7 +986,7 @@ fn fan(b: &mut Builder, h: &House, foot: Vec3) {
 
 /// A monitor that shows one of the band, close to the camera it is on.
 #[allow(clippy::too_many_arguments)]
-fn feed(b: &mut Builder, h: &House, tint: [f32; 3], at: Vec3, turn: Quat, w: f32, high: f32, who: Who, paint: &super::crew::Paint, k: u32) {
+fn feed(b: &mut Builder, tint: [f32; 3], at: Vec3, turn: Quat, w: f32, high: f32, who: Who, paint: &super::crew::Paint, k: u32) {
     let kit = *b.kit;
     let shell = [0.03, 0.03, 0.034];
     let deep = 1.1;
@@ -1011,5 +1011,4 @@ fn feed(b: &mut Builder, h: &House, tint: [f32; 3], at: Vec3, turn: Quat, w: f32
     let glass = b.air(Air::Sheet, kit.quad, How::CLEAR, at + turn * Vec3::Z * 0.86, turn, Vec3::new(w - rim * 2.0, high - rim * 2.0, 1.0), mul(tint, 0.07), 0.3, 0.0);
     glass.mat[3] = 0.0;
     b.air(Air::Glow, kit.quad, How::LIGHT, at + turn * Vec3::Z * 0.95, turn, Vec3::new(w * 1.5, high * 1.5, 1.0), tint, 0.16, 1.0);
-    let _ = h;
 }
