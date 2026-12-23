@@ -1,22 +1,18 @@
 //! The window's own frame: the title bar with navigation, search and the window buttons, and
 //! the edges that resize it.
 
-use std::time::{Duration, Instant};
-
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, LayerId, Order, PointerButton, Rect,
+    pos2, vec2, Color32, CornerRadius, CursorIcon, Id, LayerId, Order, PointerButton, Rect,
     Sense, Stroke, StrokeKind, Ui, ViewportCommand,
 };
 
-use super::{widgets, App, LibraryTab, Route, SettingsTab};
+use super::{search_bar, widgets, App, LibraryTab, Route, SettingsTab};
 use crate::{
-    data::SpotifyUrl,
     icons::{self, Icon},
     theme,
 };
 
 const CONTROL_W: f32 = 46.0;
-const SEARCH_DELAY: Duration = Duration::from_millis(380);
 
 /// The title bar, over the page: call it after the page is drawn.
 pub fn title_bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
@@ -192,7 +188,7 @@ fn bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
         (moon.left() - 16.0 - width * 0.5).max(tabs_end + 20.0 + width * 0.5),
     );
     let search = Rect::from_center_size(pos2(centre, rect.center().y), vec2(width, 36.0));
-    search_box(app, ui, search);
+    search_bar::field(app, ui, search);
 }
 
 pub(super) fn window_button(ui: &mut Ui, rect: Rect, icon: Icon, id: &str, close: bool) -> bool {
@@ -220,119 +216,6 @@ pub(super) fn window_button(ui: &mut Ui, rect: Rect, icon: Icon, id: &str, close
         color,
     );
     response.clicked()
-}
-
-fn search_box(app: &mut App, ui: &mut Ui, rect: Rect) {
-    let id = Id::unique("search-field");
-    let focused = ui.memory(|m| m.has_focus(id));
-    let hovered = ui.rect_contains_pointer(rect);
-    let fill = if focused {
-        theme::SURFACE_HI
-    } else if hovered {
-        theme::mix(theme::SURFACE, theme::SURFACE_HI, 0.5)
-    } else {
-        theme::SURFACE
-    };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(18),
-        fill,
-        Stroke::new(
-            1.0,
-            if focused {
-                theme::BORDER
-            } else {
-                theme::HAIRLINE
-            },
-        ),
-        StrokeKind::Inside,
-    );
-    let icon = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(15.0, 15.0));
-    icons::paint(ui.painter(), icon, Icon::Search, theme::TEXT_FAINT);
-
-    // In a narrow window the field needs its room for the words.
-    let keys = app.search_input.is_empty() && !focused && rect.width() > 230.0;
-    let end = if keys || !app.search_input.is_empty() { 44.0 } else { 14.0 };
-    let inner = Rect::from_min_max(
-        pos2(rect.left() + 36.0, rect.top()),
-        pos2(rect.right() - end, rect.bottom()),
-    );
-    let before = app.search_input.clone();
-    let hint = if rect.width() > 230.0 { "Search songs, artists, albums" } else { "Search" };
-    let response = widgets::typed(ui, inner, id, &mut app.search_input, hint, false);
-    if app.focus_search {
-        app.focus_search = false;
-        response.request_focus();
-    }
-
-    // Shortcut hint, or a clear button.
-    let end = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(20.0, 20.0));
-    if app.search_input.is_empty() {
-        if keys {
-            ui.painter().text(
-                pos2(rect.right() - 14.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                if cfg!(target_os = "macos") {
-                    "⌘K"
-                } else {
-                    "Ctrl K"
-                },
-                theme::body(10.5),
-                theme::TEXT_FAINT,
-            );
-        }
-    } else {
-        let clear = ui.interact(end, Id::unique("search-clear"), Sense::click());
-        widgets::paint_icon_button(ui, end, &clear, Icon::Close, None, true);
-        if clear.clicked() {
-            app.search_input.clear();
-            ui.memory_mut(|m| m.request_focus(id));
-        }
-    }
-
-    // Search once typing pauses, or right away on Enter.
-    let due_id = Id::unique("search-due");
-    if app.search_input != before {
-        ui.data_mut(|d| d.insert_temp(due_id, Instant::now() + SEARCH_DELAY));
-        ui.ctx().request_repaint_after(SEARCH_DELAY);
-    }
-    let entered = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let due: Option<Instant> = ui.data(|d| d.get_temp(due_id));
-    let fire = entered || due.is_some_and(|at| Instant::now() >= at);
-    if let Some(at) = due {
-        if !fire {
-            ui.ctx()
-                .request_repaint_after(at.saturating_duration_since(Instant::now()));
-        }
-    }
-    if fire {
-        ui.data_mut(|d| d.remove::<Instant>(due_id));
-        let query = app.search_input.trim().to_string();
-        if let Some(link) = SpotifyUrl::parse(&query) {
-            // A pasted link opens what it points at.
-            app.search_input.clear();
-            app.open_link(link);
-        } else if query.is_empty() {
-            if matches!(app.route, Route::Search(_)) {
-                app.go_back();
-            }
-        } else if let Route::Search(current) = &mut app.route {
-            // Refine in place rather than stacking history for every pause.
-            if *current != query {
-                *current = query.clone();
-                app.lib.search(&query, &app.jobs);
-                app.scroll_to_top = true;
-            }
-        } else {
-            app.navigate(Route::Search(query));
-        }
-        if entered {
-            response.request_focus();
-        }
-    }
-    if focused && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        ui.memory_mut(|m| m.surrender_focus(id));
-    }
 }
 
 /// Resizing from the window's edges, since the system frame is gone.

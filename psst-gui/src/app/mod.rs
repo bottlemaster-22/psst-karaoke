@@ -13,6 +13,7 @@ mod pages;
 pub mod playback;
 mod player_bar;
 mod room;
+mod search_bar;
 mod tracks;
 pub mod widgets;
 
@@ -92,6 +93,7 @@ pub struct App {
     forward: Vec<Route>,
     pub search_input: String,
     pub focus_search: bool,
+    recent: search_bar::Recent,
     pub lib: Library,
     /// Why Spotify turns this account away, while it does.
     pub barred: Option<Barred>,
@@ -191,6 +193,7 @@ impl App {
             forward: Vec::new(),
             search_input: String::new(),
             focus_search: false,
+            recent: search_bar::Recent::default(),
             lib: Library::default(),
             barred: None,
             checking: false,
@@ -304,6 +307,7 @@ impl App {
         self.player.shutdown();
         self.config.clear_credentials();
         self.config.clear_webapi_token();
+        self.config.recent_searches.clear();
         WebApi::global().set_webapi_credentials(None, None);
         self.session.shutdown();
         self.signed_in = false;

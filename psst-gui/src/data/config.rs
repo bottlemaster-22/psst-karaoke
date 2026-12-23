@@ -27,6 +27,9 @@ const PROXY_ENV_VAR: &str = "SOCKS_PROXY";
 /// The one-time changes made to settings from older builds; see [`Config::migrate`].
 const SETTINGS_REV: u32 = 2;
 
+/// How many recent searches are kept.
+const RECENT_SEARCHES: usize = 20;
+
 /// The most songs loaded for one playlist or for Liked Songs.
 pub const DEFAULT_LIST_CAP: usize = 10_000;
 
@@ -87,6 +90,8 @@ pub struct Config {
     pub animations: bool,
     pub pinned: Vec<Pin>,
     pub home_shelves: bool,
+    /// What was searched for, the newest first.
+    pub recent_searches: Vec<String>,
 
     // Performance
     pub fps_cap: FpsCap,
@@ -166,6 +171,7 @@ impl Default for Config {
             animations: true,
             pinned: Vec::new(),
             home_shelves: true,
+            recent_searches: Vec::new(),
             fps_cap: FpsCap::Fps60,
             unfocused_fps: Unfocused::Fps30,
             gpu_power: GpuPower::LowPower,
@@ -296,7 +302,7 @@ impl Config {
         hasher.finish()
     }
 
-    /// Every setting back to its default, keeping the login and pins.
+    /// Every setting back to its default, keeping the login, pins and recent searches.
     pub fn reset_keeping_login(&mut self) {
         let fresh = Config {
             credentials: self.credentials.take(),
@@ -308,6 +314,7 @@ impl Config {
             lastfm_api_key: self.lastfm_api_key.take(),
             lastfm_api_secret: self.lastfm_api_secret.take(),
             pinned: std::mem::take(&mut self.pinned),
+            recent_searches: std::mem::take(&mut self.recent_searches),
             window: self.window,
             maximized: self.maximized,
             last_track: self.last_track,
@@ -315,6 +322,23 @@ impl Config {
             ..Config::default()
         };
         *self = fresh;
+    }
+
+    /// Puts `query` on top of the recent searches. `half` is what was remembered while it was
+    /// still being typed, which it takes the place of.
+    pub fn remember_search(&mut self, query: &str, half: Option<&str>) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        let low = query.to_lowercase();
+        let half = half.map(str::to_lowercase).filter(|h| low.starts_with(h.as_str()));
+        self.recent_searches.retain(|q| {
+            let q = q.to_lowercase();
+            q != low && Some(&q) != half.as_ref()
+        });
+        self.recent_searches.insert(0, query.to_string());
+        self.recent_searches.truncate(RECENT_SEARCHES);
     }
 
     pub fn has_credentials(&self) -> bool {
@@ -626,6 +650,29 @@ pub enum PinKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_searches_keep_whole_words_once() {
+        let mut config = Config::default();
+        let mut half: Option<String> = None;
+        for typed in ["pap", "paper la", "paper lanterns"] {
+            config.remember_search(typed, half.as_deref());
+            half = Some(typed.into());
+        }
+        assert_eq!(config.recent_searches, ["paper lanterns"]);
+        // Another time, a longer name does not push out the shorter one.
+        config.remember_search("Paper", None);
+        config.remember_search("Paper Lanterns", None);
+        config.remember_search("  ", None);
+        assert_eq!(config.recent_searches, ["Paper Lanterns", "Paper"]);
+        for i in 0..40 {
+            config.remember_search(&format!("song {i}"), None);
+        }
+        assert_eq!((config.recent_searches.len(), config.recent_searches[0].as_str()), (RECENT_SEARCHES, "song 39"));
+        // Resetting the settings is not about them.
+        config.reset_keeping_login();
+        assert_eq!(config.recent_searches.len(), RECENT_SEARCHES);
+    }
 
     /// A config as the druid builds wrote it: signing in and the Soloist key must survive.
     #[test]

@@ -443,6 +443,19 @@ pub fn fill(app: &mut App) {
         })),
     );
 
+    app.config.recent_searches = [
+        query.as_str(),
+        "glass weather",
+        "rooftop static",
+        "songs for a very long night bus home through the rain with nobody else on it",
+        "tin radio",
+        "paper lanterns",
+        "violet hour",
+        "slow comet",
+        "harbour lights",
+    ]
+    .map(String::from)
+    .to_vec();
     app.config.pinned = vec![
         Pin {
             kind: PinKind::Playlist,
