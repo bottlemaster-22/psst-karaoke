@@ -15,6 +15,7 @@ use super::{
     lexicon::{self, Idea, Voice},
     hearing::Hearing,
     music::{self, Analysis, Feel, HeardSection, Music, Source},
+    theme::{Hints, Theme},
 };
 use crate::{
     cover::Cover,
@@ -434,12 +435,32 @@ pub fn direct(input: &FilmInput) -> Film {
         refs: who.refs,
         gear: who.gear,
         tongue,
+        theme: made_about(input, &lines),
     };
     tidy(&mut film);
     attach_adlibs(&mut film, &adlib_lines);
     super::art::dress(&mut film, input.cover, seed, vivid);
     thin_icons(&mut film.shots);
     film
+}
+
+/// What the song is made about, when that has a place of its own.
+fn made_about(input: &FilmInput, lines: &[Line]) -> Option<Theme> {
+    let mut words = String::new();
+    for w in lines.iter().flat_map(|l| &l.words) {
+        words.push_str(w);
+        words.push(' ');
+    }
+    let (theme, by) = Theme::of(&Hints {
+        track_id: input.track_id,
+        title: input.title,
+        artist: input.artist,
+        artists: &input.about.artists,
+        album: input.album,
+        words: &words,
+    })?;
+    log::info!("Dynamic Lyrics: {} plays in {theme:?}, by {by}", input.title);
+    Some(theme)
 }
 
 /// Who the song is by and what kind of music it is.

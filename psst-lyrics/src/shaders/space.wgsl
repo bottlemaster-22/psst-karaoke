@@ -145,6 +145,111 @@ struct Placed {
     normal: vec3<f32>,
 };
 
+fn about_x(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+
+fn about_y(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(v.x * c + v.z * s, v.y, v.z * c - v.x * s);
+}
+
+fn about_z(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+}
+
+// The robots' bones, and where they turn: the left shoulder (across, up), and the eyes (up,
+// forward). The neck and the jaw hang on the middle line.
+const LEFT: f32 = 1.0;
+const RIGHT: f32 = 2.0;
+const HEAD: f32 = 3.0;
+const JAW: f32 = 4.0;
+const LIDS: f32 = 5.0;
+const SHOULDER: vec2<f32> = vec2<f32>(0.58, 1.74);
+const EYES: vec2<f32> = vec2<f32>(2.6, 0.36);
+const NECK: f32 = 2.06;
+const HINGE: vec2<f32> = vec2<f32>(2.26, 0.05);
+
+// A joint on its way from where the last beat left it to where this one wants it, `f` of a beat
+// in: there at once, past it, and back.
+fn servo(n: f32, f: f32, seed: f32) -> f32 {
+    let from_ = hash1(n - 1.0 + seed) * 2.0 - 1.0;
+    let to = hash1(n + seed) * 2.0 - 1.0;
+    return mix(from_, to, 1.0 - exp(-f * 8.0) * cos(f * 17.0));
+}
+
+struct Posed {
+    p: vec3<f32>,
+    n: vec3<f32>,
+};
+
+// One of the robots that stand about the house. `uv.x` is the bone a corner hangs on; `act` its
+// own number, how much it moves, and how much longer its neck is. Its head is always on the eye.
+fn crew(in: VIn) -> Posed {
+    let bone = in.uv.x;
+    let seed = in.act.y * 61.0;
+    let much = in.act.z * g.song.z;
+    let up = in.act.w;
+    let n = floor(g.beat.y);
+    let f = fract(g.beat.y);
+    let loud = 0.35 + 0.65 * g.song.x;
+    var p = in.pos;
+    var q = in.nrm.xyz;
+    // Where the eye is as the body sees it. What looks up from under the floor for the floor's
+    // picture is not who they look at.
+    let eye = vec3<f32>(g.eye.x, abs(g.eye.y - g.ground.x) + g.ground.x, g.eye.z);
+    let neck = vec3<f32>(0.0, NECK + up, 0.0);
+    let from_ = eye - vec3<f32>(dot(in.m0.xyz, neck) + in.m0.w, dot(in.m1.xyz, neck) + in.m1.w, dot(in.m2.xyz, neck) + in.m2.w);
+    let e = in.m0.xyz * from_.x + in.m1.xyz * from_.y + in.m2.xyz * from_.z;
+    let gaze = clamp(atan2(e.x, e.z), -1.2, 1.2);
+    if (bone > 2.5) {
+        if (bone > 4.5) {
+            // A blink now and then: down and up again.
+            let b = fract(g.beat.x * 0.21 + seed);
+            let shut = smoothstep(0.94, 0.955, b) * (1.0 - smoothstep(0.97, 0.99, b)) * g.song.z;
+            let hinge = vec3<f32>(0.0, EYES.x + up, EYES.y);
+            p = about_x(p - hinge, shut * 1.35) + hinge;
+            q = about_x(q, shut * 1.35);
+        } else if (bone > 3.5) {
+            // The jaw drops on some beats and falls shut again.
+            let says = step(0.4, hash1(n * 1.7 + seed));
+            let open = much * (0.03 + 0.34 * loud * says * exp(-f * 4.2) * smoothstep(0.0, 0.06, f));
+            let hinge = vec3<f32>(0.0, HINGE.x + up, HINGE.y);
+            p = about_x(p - hinge, open) + hinge;
+            q = about_x(q, open);
+        }
+        // Once in a long while something in the neck jumps.
+        let tick = floor(g.beat.x * 7.0);
+        let jerk = step(0.985, hash1(tick * 0.37 + seed)) * (hash1(tick + seed) - 0.5) * 0.5 * much;
+        let tilt = much * 0.15 * servo(n, f, seed) + jerk;
+        let nod = much * 0.07 * loud * g.beat.z - clamp(atan2(e.y, max(length(e.xz), 0.01)), -0.55, 0.42);
+        let side = gaze + much * 0.07 * servo(n, f, seed + 5.0) + jerk * 0.7;
+        p = about_y(about_x(about_z(p - neck, tilt), nod), side * 0.78) + neck;
+        q = about_y(about_x(about_z(q, tilt), nod), side * 0.78);
+    } else if (bone > 0.5) {
+        // The arms swing a little, one forward as the other goes back.
+        let s = select(-1.0, 1.0, bone < 1.5);
+        let joint = vec3<f32>(SHOULDER.x * s, SHOULDER.y, 0.0);
+        let swing = -much * s * 0.13 * servo(n, f, seed + 11.0) - much * 0.05 * g.beat.z * loud;
+        let lift = much * s * 0.045 * g.beat.z * loud;
+        p = about_z(about_x(p - joint, swing), lift) + joint;
+        q = about_z(about_x(q, swing), lift);
+    }
+    // What is above the waist turns some of the way with the head; the knees give on the beat,
+    // and all of it rocks from foot to foot.
+    let turn = smoothstep(0.95, 1.95, p.y) * (gaze * 0.22 + much * 0.05 * servo(n, f, seed + 23.0));
+    p = about_y(p, turn);
+    q = about_y(q, turn);
+    p.y = p.y - much * 0.045 * loud * exp(-f * 6.0) * smoothstep(0.0, 0.05, f) * smoothstep(0.2, 0.95, p.y);
+    let rock = much * 0.022 * sin(3.14159 * g.beat.y + seed);
+    return Posed(about_z(p, rock), about_z(q, rock));
+}
+
 fn place(in: VIn) -> Placed {
     var p = in.pos;
     var n = in.nrm.xyz;
@@ -190,6 +295,15 @@ fn place(in: VIn) -> Placed {
             let s = sin(a);
             p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
             n = vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+        } else if (kind > 11.5) {
+            // The hand of a clock, as far round as the song says.
+            let a = -(in.act.y + g.beat.x * in.act.w);
+            p = about_z(p, a);
+            n = about_z(n, a);
+        } else if (kind > 10.5) {
+            let posed = crew(in);
+            p = posed.p;
+            n = posed.n;
         } else if (kind > 9.5) {
             // The beat runs through a row of them.
             p.z = p.z + much * exp(-fract(g.beat.y - in.act.y) * 3.2) * (0.5 + 0.5 * g.song.x);
@@ -243,6 +357,12 @@ fn vs_body(in: VIn) -> VOut {
     }
     out.color = in.color;
     out.side = in.side;
+    if (in.act.x > 10.5 && in.act.x < 11.5) {
+        // Painted in two colours and what lies between, and darker in its folds all over.
+        out.color = vec4<f32>(mix(in.color.rgb, in.side.rgb, in.nrm.w), in.color.a);
+        out.side = vec4<f32>(out.color.rgb, 0.0);
+        out.uv = vec3<f32>(0.0, in.uv.y, 1.0);
+    }
     out.mat = in.mat;
     out.mat.w = in.mat.w * (1.0 + in.fx.y * (g.beat.z - 0.35) * step(in.fx.y, 1.0));
     out.fx = in.fx;
@@ -433,6 +553,22 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         let pit = smoothstep(0.66, 0.9, noise3(q * 7.0));
         base = base * (1.0 - 0.3 * pit);
         n = normalize(n + (vec3<f32>(noise3(q * 9.0), noise3(q * 9.0 + 5.0), noise3(q * 9.0 + 11.0)) - 0.5) * 0.22);
+    } else if (kind == 14) {
+        // Felt and paint that have seen better days: stained, rubbed dull, a nap that takes the
+        // light where it turns away. It keeps to the body's own corners, for that moves.
+        // Each layer lies turned against the last, or the cells of the noise would show.
+        let q = in.local + in.fx.w * 9.0;
+        let q2 = vec3<f32>(q.x * 0.8 + q.y * 0.6, q.y * 0.8 - q.x * 0.6, q.z);
+        let q3 = vec3<f32>(q2.x, q2.y * 0.6 - q2.z * 0.8, q2.z * 0.6 + q2.y * 0.8);
+        let stain = noise3(q2 * 2.3) * 0.5 + noise3(q3 * 5.3) * 0.32 + noise3(q3.zxy * 11.9) * 0.18;
+        base = base * mix(0.5, 1.12, smoothstep(0.34, 0.6, stain));
+        let fine = 1.0 - smoothstep(0.002, 0.007, length(local_x) + length(local_y));
+        if (fine > 0.0) {
+            let nap = vec3<f32>(noise3(q2 * 118.0), noise3(q3 * 131.0), noise3(q2.yzx * 124.0)) - 0.5;
+            base = base * (1.0 + 0.55 * nap.x * fine);
+            n = normalize(n + nap * 0.45 * fine);
+        }
+        base = base * (1.0 + 1.4 * pow(1.0 - sat(dot(n, v)), 2.5));
     } else if (kind == 6) {
         // A building: floors and piers, rows of windows, some of them lit and some of those
         // blinking with the song.

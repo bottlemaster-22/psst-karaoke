@@ -588,7 +588,7 @@ fn plain(c: char) -> Option<&'static str> {
 
 /// A name with only what tells it from another: small letters and digits, no accents, no
 /// spaces or marks. Letters of other scripts stay as they are.
-fn fold(name: &str) -> String {
+pub(super) fn fold(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars().flat_map(char::to_lowercase) {
         match plain(c) {
@@ -606,7 +606,7 @@ fn fold(name: &str) -> String {
 
 /// A text as plain small words with single spaces: "Drum'n'Bass" and "drum & bass" both come out
 /// as "drum and bass", "Hip-Hop" as "hip hop".
-fn words_of(text: &str) -> Vec<String> {
+pub(super) fn words_of(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut word = String::new();
     let mut close = |word: &mut String| {

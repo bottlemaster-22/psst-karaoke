@@ -15,7 +15,7 @@ psst-lyrics --bench FRAMES     measure the CPU cost of a frame (takes the --rend
 psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH --track N
                                --frames N --into SECONDS --all-kinds --times T1,T2,..
                                --columns N, and for a song of your own --lrc FILE --title T
-                               --artist A --genres G1,G2 --cover IMAGE --photo IMAGE
+                               --artist A --track-id ID --genres G1,G2 --cover IMAGE --photo IMAGE
                                --sleeve IMAGE (another record's cover) --records A|B
                                --bio TEXT --related A|B
                                --analysis JSON --bpm N --look NAME, and with --bpm, as if
@@ -48,6 +48,7 @@ fn run() -> Result<(), String> {
     let mut film: Option<PathBuf> = None;
     let mut film_bench: Option<usize> = None;
     let mut film_load = false;
+    let mut crew: Option<PathBuf> = None;
     let mut film_cost: Option<usize> = None;
     let mut audit = false;
     let mut film_shot = FilmShot::default();
@@ -92,6 +93,7 @@ fn run() -> Result<(), String> {
             }
             "--film" => film = Some(PathBuf::from(value("--film")?)),
             "--film-load" => film_load = true,
+            "--crew" => crew = Some(PathBuf::from(value("--crew")?)),
             "--film-cost" => {
                 film_cost = Some(
                     value("--film-cost")?
@@ -143,6 +145,7 @@ fn run() -> Result<(), String> {
             "--lrc" => film_shot.lrc = Some(PathBuf::from(value("--lrc")?)),
             "--title" => film_shot.title = Some(value("--title")?),
             "--artist" => film_shot.artist = Some(value("--artist")?),
+            "--track-id" => film_shot.track_id = Some(value("--track-id")?),
             "--genres" => {
                 film_shot.genres = value("--genres")?
                     .split(',')
@@ -210,6 +213,9 @@ fn run() -> Result<(), String> {
     }
     if let Some(out) = film {
         return psst_lyrics::film_sheet(&film_shot, &out);
+    }
+    if let Some(out) = crew {
+        return psst_lyrics::crew_sheet(&film_shot, &out);
     }
     if let Some(frames) = film_cost {
         println!("{}", psst_lyrics::film_cost(&film_shot, frames)?);

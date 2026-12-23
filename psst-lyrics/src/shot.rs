@@ -448,6 +448,8 @@ pub struct FilmShot {
     pub lrc: Option<PathBuf>,
     pub title: Option<String>,
     pub artist: Option<String>,
+    /// Spotify's number of the song.
+    pub track_id: Option<String>,
     pub genres: Vec<String>,
     /// What else is known of the artist: a biography, similar artists, records.
     pub about: kinetic::About,
@@ -490,6 +492,7 @@ impl Default for FilmShot {
             lrc: None,
             title: None,
             artist: None,
+            track_id: None,
             genres: Vec::new(),
             about: kinetic::About::default(),
             cover: None,
@@ -695,7 +698,7 @@ fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), Stri
         _ => None,
     };
     let input = kinetic::FilmInput {
-        track_id: &id,
+        track_id: shot.track_id.as_ref().unwrap_or(&id),
         title: &title,
         artist: &artist,
         album: &album,
@@ -973,6 +976,37 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
 
 /// Which words of a song's film cannot be read as they are sung, one line each, without
 /// saying what they are.
+/// The robots of the house by themselves, to judge them. `PSST_CREW` says from where, one view
+/// after another: `who,yaw,pitch,distance,height,night,time` with −1 for all four.
+pub fn crew_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
+    use crate::space::{Camera, Engine, Frame};
+    let views = std::env::var("PSST_CREW").unwrap_or("-1,0,0,9,1.6,0,0".into());
+    let views: Vec<Vec<f32>> = views.split(';').map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect()).collect();
+    let (device, queue) = gpu()?;
+    let mut engine = Engine::new(device.clone(), queue.clone(), FORMAT);
+    let (texture, view) = target(&device, shot.width, shot.height);
+
+    let columns = shot.columns.clamp(1, views.len() as u32);
+    let mut sheet = image::RgbaImage::new(shot.width * columns, shot.height * (views.len() as u32).div_ceil(columns));
+    for (k, v) in views.iter().enumerate() {
+        let &[who, yaw, pitch, far, high, night, t] = v.as_slice() else { return Err("a view has seven numbers".into()) };
+        let (list, mut globals, post) = kinetic::lineup(&mut engine, (who >= 0.0).then_some(who as usize), night > 0.5);
+        let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+        let mut camera = Camera { eye: glam::Vec3::ZERO, yaw, pitch, roll: 0.0, spread: 0.3 };
+        camera.eye = glam::Vec3::new(0.0, high, 0.0) - camera.axes()[2] * far;
+        let beat = t * 1.6;
+        globals.beat = [t, beat, (-beat.fract() * 5.0).exp(), (-(beat * 0.25).fract() * 8.0).exp()];
+        globals.song = [0.8, 0.0, if t > 0.0 { 1.0 } else { 0.0 }, 0.0];
+        let frame = Frame { camera, before: camera, globals, post, dust: 0, floor: true, set: None, list: &list, over: None };
+        submit(&device, &queue, |encoder| engine.render(encoder, &view, (shot.width, shot.height), &frame, None));
+        let picture = read_back(&device, &queue, &texture, shot.width, shot.height)?;
+        let (x, y) = (k as u32 % columns * shot.width, k as u32 / columns * shot.height);
+        image::imageops::replace(&mut sheet, &picture, x as i64, y as i64);
+    }
+    sheet.save(out).map_err(|err| format!("cannot save {}: {err}", out.display()))
+}
+
+/// How well the words of a film can be read, moment by moment.
 pub fn film_audit(shot: &FilmShot) -> Result<String, String> {
     let (device, queue) = gpu()?;
     let (film, photos) = match &shot.song {

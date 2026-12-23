@@ -7,11 +7,14 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::music::Music;
-use super::genre::{Genre, Thing};
+use super::{
+    genre::{Genre, Thing},
+    theme::Theme,
+};
 use crate::tongue::Tongue;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 16;
+pub const FILM_VERSION: u32 = 17;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -61,6 +64,9 @@ pub struct Film {
     /// The language it is sung in.
     #[serde(default)]
     pub tongue: Tongue,
+    /// What the song is made about, when that has a place of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
 }
 
 /// The feeling of a song's words, which its colours keep to.

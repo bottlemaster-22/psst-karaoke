@@ -7,6 +7,8 @@ mod apart;
 mod asides;
 mod camera;
 mod cast;
+mod clay;
+pub mod crew;
 mod folk;
 mod gear;
 mod kit;

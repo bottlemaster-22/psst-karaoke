@@ -10,6 +10,7 @@ pub(crate) mod lexicon;
 pub mod music;
 pub mod palette;
 mod show;
+pub mod theme;
 
 use std::{
     sync::Arc,
@@ -19,6 +20,7 @@ use std::{
 pub use director::{direct, FilmInput, PictureInput};
 pub use film::*;
 pub use genre::About;
+pub(crate) use show::crew::lineup;
 pub use show::{current_shot, Options, Pace};
 
 use crate::{

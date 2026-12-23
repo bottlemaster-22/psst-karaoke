@@ -72,6 +72,8 @@ pub enum Stuff {
     Brick = 12,
     /// A record: grooves that catch the light in two fans.
     Vinyl = 13,
+    /// Felt and paint that have seen better days.
+    Worn = 14,
 }
 
 /// Things made of light or air rather than matter.
@@ -102,6 +104,10 @@ pub enum Act {
     Sweep = 9,
     /// Out toward its face with each beat, its phase in beats after it.
     Wave = 10,
+    /// One of the robots of the house: its head on the camera, its joints on the beat.
+    Crew = 11,
+    /// The hand of a clock: where it stands at the song's start, and how fast it goes.
+    Hand = 12,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -453,6 +459,11 @@ impl Span {
         }
         if body.act[0] <= 0.5 {
             return (self.middle_of(body), self.radius * scale);
+        }
+        if body.act[0] > 10.5 {
+            // Its feet stay where they are, or its middle does.
+            let own = if body.act[0] < 11.5 { self.radius * scale * 1.12 } else { (self.middle.length() + self.radius) * scale };
+            return (if body.act[0] < 11.5 { self.middle_of(body) } else { body.at() }, own);
         }
         // Turning goes about its own middle, the rest up and down or out by what `act` says.
         let much = body.act[2].abs() * 1.5;
