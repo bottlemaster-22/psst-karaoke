@@ -831,7 +831,7 @@ impl Show {
                 let there: Vec<(&Piece, [f32; 4], bool)> = st
                     .words()
                     .filter(|p| t >= p.sung + 0.1 && t < st.until(p))
-                    .filter_map(|p| Some((p, boxed(p)?, small_word(&shot.words[p.of]))))
+                    .filter_map(|p| Some((p, boxed(p)?, shot.words.get(p.of).is_some_and(small_word))))
                     .collect();
                 let area = |b: &[f32; 4]| ((b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0)) * 0.25;
                 let inside = |b: &[f32; 4]| [b[0].max(-1.0), b[1].max(-1.0), b[2].min(1.0), b[3].min(1.0)];
