@@ -2254,7 +2254,8 @@ impl Stager<'_> {
         let name = title_words(&self.film.title);
         let words: Vec<&str> = name.split_whitespace().collect();
         let on = self.shot.start + 0.1;
-        let turns = self.shot.start + watch::LAST;
+        // With nothing that turns it is six from the start.
+        let turns = if self.calm { on } else { self.shot.start + watch::LAST };
         let by = self.plaque(&mut st, &words, Mat4::from_translation(Vec3::new(0.0, 0.15, 1.1)), 6.5, 9.0, turns + 0.7, 0.08, false);
         for p in &mut st.pieces {
             p.finish = self.style.minor;

@@ -12,7 +12,7 @@ use super::{
     motion::smooth,
     staging::{small_word, Staging},
     station::{Piece, Station},
-    world::{mix, Tones},
+    world::{mix, mul, Tones},
     Show,
 };
 use crate::{
@@ -229,8 +229,10 @@ impl Way {
     pub fn all(stations: &[Station], aspect: f32) -> Vec<Self> {
         let mut out = Vec::new();
         for (station, st) in stations.iter().enumerate() {
+            // The cards at either end are read as well, though nobody sings them.
+            let card = matches!(st.staging, Staging::Title | Staging::Outro);
             for (piece, p) in st.pieces.iter().enumerate() {
-                if p.of == usize::MAX && p.life.is_none() && p.plate.is_none() {
+                if p.of == usize::MAX && p.life.is_none() && p.plate.is_none() && !card {
                     continue;
                 }
                 let last = (p.sung + 0.5).min(st.end - 0.02).max(p.sung + 0.05);
@@ -324,8 +326,84 @@ pub(super) fn stand_out(list: &mut List, stations: &[Station], ways: &[Way], who
     changed
 }
 
-/// The edges of a word, which nothing may lie over either.
-const EDGES: [[f32; 2]; 6] = [[-1.0, 0.0], [1.0, 0.0], [-0.98, -0.8], [-0.98, 0.8], [0.98, -0.8], [0.98, 0.8]];
+/// Whether the rim of something with a hole through it, in its own frame, is seen behind a
+/// word: not when the whole word is seen through the hole, `hole` wide either way.
+fn rimmed(back: &Mat4, w: &Way, p: &Piece, hole: f32) -> bool {
+    let a = back.transform_point3(w.eye);
+    let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+    for [x, y] in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
+        let d = back.transform_vector3(w.spin.transform_point3(point(p, x, y, 0.0)) - w.eye);
+        let t = -a.z / d.z;
+        // In front of the word, or behind the camera.
+        if t.is_nan() || t <= 1.0 {
+            return false;
+        }
+        lo = lo.min(a + d * t);
+        hi = hi.max(a + d * t);
+    }
+    let over = lo.x < 0.5 && lo.y < 0.5 && hi.x > -0.5 && hi.y > -0.5;
+    over && [lo.x, lo.y, hi.x, hi.y].iter().any(|v| v.abs() > hole)
+}
+
+/// Turns down lamps and lit screens that are seen right behind words, until the words stand
+/// out from them.
+pub(super) fn dim(list: &mut List, stations: &[Station], ways: &[Way], kit: &Kit) -> usize {
+    let mut turned = 0;
+    for (mesh, how, body) in list.bodies_mut() {
+        let screen = body.mat[0] as u32 == Stuff::Screen as u32;
+        if how.clear || !screen && body.mat[3] < 0.4 {
+            continue;
+        }
+        let own = [body.color[0], body.color[1], body.color[2]];
+        // Whatever is shown on a screen, some of it is bright.
+        let shown = |k: f32| if screen { mul(mix([0.8; 3], own, 0.5 * body.color[3]), k * (0.7 + body.mat[3])) } else { mul(own, k * body.mat[3]) }.map(|c| c.min(1.0));
+        let lump = Lump::new(matrix(body), Vec3::splat(-0.5), Vec3::splat(0.5));
+        let hole = match mesh {
+            m if m == kit.frame => Some(0.45),
+            m if [kit.hoop, kit.donut].contains(&m) || kit.rings.contains(&m) => Some(0.3),
+            _ => None,
+        };
+        let mut least = 1.0f32;
+        for w in ways.iter().filter(|w| w.ends_at(lump.middle, lump.radius)) {
+            let p = &stations[w.station].pieces[w.piece];
+            let behind = p.plate.is_none()
+                && match hole {
+                    Some(hole) => rimmed(&lump.back, w, p, hole),
+                    None => POINTS.iter().any(|[x, y]| lump.meets(w.eye, w.spin.transform_point3(point(p, *x, *y, 0.0)) - w.eye, [1.0, 1e3])),
+                };
+            if behind {
+                // Little by little. The thin rims that a whole place is made of keep more of
+                // their colour than a wall of light does.
+                let (apart, down): (f32, &[f32]) = if hole.is_some() { (0.26, &[1.0, 0.8, 0.65, 0.55]) } else { (0.34, &[1.0, 0.8, 0.62, 0.48, 0.36, 0.27, 0.2]) };
+                least = least.min(down.iter().copied().find(|k| gap(p.finish.face, shown(*k)) >= apart).unwrap_or(down[down.len() - 1]));
+            }
+        }
+        if least < 1.0 {
+            turned += 1;
+            if screen {
+                body.mat[1] = least - 1.0;
+            } else {
+                body.mat[3] *= least;
+            }
+        }
+    }
+    turned
+}
+
+/// The edges of a word, which nothing may lie over either, and what may hang down before it.
+const EDGES: [[f32; 2]; 11] = [
+    [-1.0, 0.0],
+    [1.0, 0.0],
+    [-0.98, -0.8],
+    [-0.98, 0.8],
+    [0.98, -0.8],
+    [0.98, 0.8],
+    [-0.66, 0.96],
+    [-0.33, 0.96],
+    [0.0, 0.96],
+    [0.33, 0.96],
+    [0.66, 0.96],
+];
 
 /// Takes away what stands between the camera and a word as it is sung, and what hangs on it.
 /// Of `wholes`, each a ball with one thing in it, all goes when a part of it does.
@@ -734,12 +812,15 @@ impl Show {
         let mut all = 0;
         let mut found: Vec<(usize, f32, f32, Staging, String)> = Vec::new();
         let mut sums: Vec<(Staging, [usize; 5])> = Vec::new();
+        // Stretches between a line and the next with nothing in the picture.
+        let mut gaps: Vec<(f32, f32, Staging)> = Vec::new();
         for (i, shot) in film.shots.iter().enumerate() {
             let lead = || shot.lead().map(|w| w.1.at);
             let (Some(first), Some(last)) = (lead().reduce(f32::min), lead().reduce(f32::max)) else { continue };
             let end = film.shots.get(i + 1).map_or(film.duration, |s| s.start);
             let mut t = first + 0.15;
-            while t < (last + 0.7).min(end - 0.02) {
+            while t < end - 0.02 {
+                let sung = t < last + 0.7;
                 self.compose(film, text, engine, t, size, options);
                 let Some(still) = &self.still else { break };
                 let Some(built) = self.act(still.act) else { break };
@@ -775,6 +856,16 @@ impl Show {
                     .map(|b| area(&inside(&b)))
                     .sum();
                 let much: f32 = there.iter().map(|w| area(&inside(&w.1))).sum::<f32>() + glass * 0.5 + with * 0.5;
+                if !sung {
+                    if much < 0.03 {
+                        match gaps.last_mut().filter(|g| t - g.1 < STEP * 1.5) {
+                            Some(g) => g.1 = t,
+                            None => gaps.push((t, t, what)),
+                        }
+                    }
+                    t += STEP;
+                    continue;
+                }
                 if much < 0.06 {
                     is[1] = Some(format!("{:.0}%", much * 100.0));
                 }
@@ -833,6 +924,8 @@ impl Show {
         for (s, n) in &sums {
             out.push(format!("  {s:?} {:.0} s: {}", n[0] as f32 * STEP, (1..5).map(|k| format!("{:.0}%", share(n[k], n[0]))).collect::<Vec<_>>().join(" ")));
         }
+        gaps.retain(|g| g.1 - g.0 > 0.35);
+        out.extend(gaps.into_iter().map(|(a, b, s)| format!("  {a:7.2} to {:7.2} {s:?}: gone before the next line, {:.1} s", b + STEP, b + STEP - a)));
         found.sort_by(|a, b| a.1.total_cmp(&b.1));
         out.extend(found.into_iter().map(|(n, a, b, s, w)| format!("  {a:7.2} to {:7.2} {s:?}: {}, {w}", b + STEP, WHAT[n])));
         out

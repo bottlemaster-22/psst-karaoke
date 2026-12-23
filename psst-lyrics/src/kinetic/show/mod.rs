@@ -426,6 +426,8 @@ impl Show {
         sight::clear_view(&mut list, &stations, &ways, &self.kit, &wholes);
         if act.world.flat() && act.world != World::Wall {
             sight::stand_out(&mut list, &stations, &ways, &wholes);
+        } else {
+            sight::dim(&mut list, &stations, &ways, &self.kit);
         }
         for (k, st) in away {
             stations.insert(k, st);
@@ -1673,6 +1675,49 @@ pub(super) mod tests {
                 assert!(least >= ground.min(0.239), "{c:?} behind {words:?} becomes {now:?}, {least:.2} off");
             }
         }
+    }
+
+    /// A lamp right behind a word is turned down; one beside it, one before it and one that goes
+    /// round it like a frame shine on.
+    #[test]
+    fn a_lamp_behind_a_word_is_turned_down() {
+        use glam::{Mat4, Quat};
+
+        use crate::space::{How, Stuff};
+
+        let film = film();
+        let kit = kit::tests::kit();
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let (mut stations, _) = stood(&film, World::Stage, Some(Staging::Poster), false, 1.78, &mut text).remove(0);
+        // One word by itself, so that no other has the lamps behind it.
+        stations.truncate(1);
+        let st = &mut stations[0];
+        st.pieces.retain(|p| p.of != usize::MAX);
+        st.pieces.truncate(1);
+        let p = &st.pieces[0];
+        let eye = st.pose(p.sung + 0.05, 1.78).camera().eye;
+        let (middle, away) = (p.middle(), (p.middle() - eye).normalize());
+        let turn = Quat::from_rotation_arc(Vec3::Z, -away);
+        let aside = turn * Vec3::X;
+        let lamp = |at: Vec3, size: f32, stuff: Stuff| {
+            let mut b = Body::new(Mat4::from_scale_rotation_translation(Vec3::new(size, size, 0.1), turn, at));
+            b.color[..3].copy_from_slice(&p.finish.face);
+            b.mat = [stuff as u32 as f32, 0.0, 0.0, 1.0];
+            b
+        };
+        let far = 60.0;
+        let mut list = List::default();
+        list.push(kit.cube, How::SET, lamp(middle + away * 3.0, 6.0, Stuff::Glow));
+        list.push(kit.quad, How::SET, lamp(middle + away * 3.0, 6.0, Stuff::Screen));
+        list.push(kit.cube, How::SET, lamp(middle + away * 3.0 + aside * far, 6.0, Stuff::Glow));
+        list.push(kit.cube, How::SET, lamp(eye + away * 0.5, 0.2, Stuff::Glow));
+        list.push(kit.frame, How::SET, lamp(middle + away * 3.0, far, Stuff::Glow));
+        let ways = sight::Way::all(&stations, 1.78);
+        assert_eq!(sight::dim(&mut list, &stations, &ways, &kit), 2);
+        let all: Vec<Body> = list.items().map(|i| *i.2).collect();
+        assert!(all[0].mat[3] < 0.7, "the lamp behind it still shines at {}", all[0].mat[3]);
+        assert!(all[1].mat[1] < -0.3, "the screen behind it is still at {}", 1.0 + all[1].mat[1]);
+        assert!(all[2..].iter().all(|b| b.mat[3] == 1.0 && b.mat[1] == 0.0));
     }
 
     /// Every word is in the picture as it is sung, in every world, staging and window.

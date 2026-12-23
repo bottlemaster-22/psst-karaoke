@@ -546,7 +546,8 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
             let c = in.local.xy;
             let round = 1.0 - smoothstep(0.16, 0.5, dot(c, c) * 1.5);
             base = mix(base, vec3<f32>(snow) * 0.8, sat(in.side.a) * on);
-            base = base * lines * roll * (0.35 + 0.65 * round);
+            // One behind words is turned down by its gloss, below 0.
+            base = base * lines * roll * (0.35 + 0.65 * round) * (1.0 + min(in.mat.y, 0.0));
         }
         keep = max(keep, on * 0.6);
     } else if (kind == 5) {
