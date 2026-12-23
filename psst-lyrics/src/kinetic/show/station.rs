@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
     camera::{frame, Angle, Pose},
@@ -173,14 +173,27 @@ pub struct Piece {
     pub level: u8,
     /// Above 0 it is not the word but the glass it will stand in, there before it is sung.
     pub ghost: f32,
+    /// The strip of card it is printed on, for what is thrown in round a line.
+    pub plate: Option<Plate>,
     pub seed: u32,
 }
 
+/// A strip of card behind a word: how far it reaches, from the middle of the word, how thick
+/// it is and its colour.
+#[derive(Clone, Copy, Debug)]
+pub struct Plate {
+    pub low: Vec2,
+    pub high: Vec2,
+    pub deep: f32,
+    pub color: [f32; 3],
+}
+
 impl Piece {
-    /// Its corners in the world.
+    /// Its corners in the world, with those of what it is printed on.
     pub fn corners(&self) -> [Vec3; 4] {
-        let (w, h) = (self.word.width() * self.size * 0.5, self.word.height() * self.size * 0.5);
-        [[-w, -h], [w, -h], [w, h], [-w, h]].map(|[x, y]| self.place.transform_point3(Vec3::new(x, y, 0.0)))
+        let half = Vec2::new(self.word.width(), self.word.height()) * self.size * 0.5;
+        let (a, b) = self.plate.map_or((-half, half), |p| (p.low, p.high));
+        [[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]].map(|[x, y]| self.place.transform_point3(Vec3::new(x, y, 0.0)))
     }
 
     pub fn middle(&self) -> Vec3 {

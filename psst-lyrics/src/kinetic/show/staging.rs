@@ -215,7 +215,7 @@ pub(super) fn angle(yaw: f32, pitch: f32, roll: f32, spread: f32) -> Angle {
 }
 
 /// How wide a word gets while it is sung: what grows needs that room from the start.
-fn swells(fx: Fx) -> f32 {
+pub(super) fn swells(fx: Fx) -> f32 {
     match fx {
         Fx::Big => 1.22,
         Fx::Stretch => 1.24,
@@ -262,16 +262,17 @@ impl Stager<'_> {
 
     /// The words sung by the lead, in order; ad-libs are set apart.
     fn order(&self) -> Vec<usize> {
-        let words = &self.shot.words;
-        let lead: Vec<usize> = (0..words.len()).filter(|&i| !words[i].aside).collect();
-        if lead.is_empty() {
-            (0..words.len()).collect()
-        } else {
-            lead
-        }
+        self.shot.lead().map(|w| w.0).collect()
     }
 
     pub(super) fn blank(&self) -> Station {
+        // Lower down there are the heads of those before the stage.
+        let mut safe: [f32; 4] = if self.world == World::Stage { [-0.84, -0.6, 0.84, 0.84] } else { [-0.84, -0.7, 0.84, 0.78] };
+        if self.thrown_in() {
+            // Room for a strip above and below.
+            safe[1] = safe[1].max(-0.6);
+            safe[3] = safe[3].min(0.68);
+        }
         Station {
             shot: 0,
             staging: Staging::Poster,
@@ -284,8 +285,7 @@ impl Stager<'_> {
             points: Vec::new(),
             looks: Vec::new(),
             angle: [angle(-8.0, 0.0, 0.0, 0.45), angle(8.0, 0.0, 0.0, 0.45)],
-            // Lower down there are the heads of those before the stage.
-            safe: if self.world == World::Stage { [-0.84, -0.6, 0.84, 0.84] } else { [-0.84, -0.7, 0.84, 0.78] },
+            safe,
             travel: Travel::Cut,
             knocks: Vec::new(),
             soft: 0.0,
@@ -342,6 +342,7 @@ impl Stager<'_> {
             drift: Vec3::ZERO,
             level: 0,
             ghost: 0.0,
+            plate: None,
             seed: self.seed ^ (i as u32).wrapping_mul(0x9E37_79B9),
         }
     }
@@ -850,7 +851,6 @@ impl Stager<'_> {
             }
             self.icon(&mut st);
             self.number(&mut st);
-            self.asides(&mut st);
             if self.covered && matches!(staging, Staging::Poster | Staging::Echo | Staging::Stairs | Staging::Tower | Staging::Heavy) {
                 self.cover(&mut st);
             }
@@ -1836,6 +1836,7 @@ impl Stager<'_> {
             drift: Vec3::ZERO,
             level: 0,
             ghost: 0.0,
+            plate: None,
             seed: 59,
         });
     }
@@ -2093,89 +2094,10 @@ impl Stager<'_> {
             drift: Vec3::ZERO,
             level: host.level,
             ghost: 0.0,
+            plate: None,
             seed: self.seed ^ 0x1C0,
         };
         st.pieces.push(piece);
-    }
-
-    /// Ad-libs and backing vocals: small words of their own round the line, nearer the lens.
-    fn asides(&mut self, st: &mut Station) {
-        let mut all: Vec<Word> = self.shot.words.iter().filter(|w| w.aside).chain(self.shot.adlibs.iter()).cloned().collect();
-        if all.is_empty() || st.pieces.iter().filter(|p| p.life.is_none()).count() == 0 || self.order().iter().any(|&i| self.shot.words[i].aside) {
-            return;
-        }
-        all.sort_by(|a, b| a.at.total_cmp(&b.at));
-        let mut phrases: Vec<Vec<Word>> = Vec::new();
-        for word in all {
-            match phrases.last_mut() {
-                Some(p) if p.last().is_some_and(|l| word.at - l.at < 0.7) && p.len() < 4 => p.push(word),
-                _ => phrases.push(vec![word]),
-            }
-        }
-        let face = self.style.small;
-        let sizes = self.letters.sizes(self.text, face);
-        for (k, phrase) in phrases.iter().take(4).enumerate() {
-            let at = phrase[0].at;
-            // By what the camera is on when it is heard.
-            let look = st.looks.iter().rev().find(|l| l.at <= at + 0.3).or(st.looks.first());
-            let range = look.map_or(0..st.points.len(), |l| l.points.clone());
-            let turn = look.map_or(0.0, |l| l.turn[0]);
-            let q = Quat::from_rotation_y(turn);
-            let back = q.inverse();
-            let (mut a, mut b) = (Vec3::MAX, Vec3::MIN);
-            for p in &st.points[range] {
-                let p = back * *p;
-                a = a.min(p);
-                b = b.max(p);
-            }
-            if a.x > b.x {
-                continue;
-            }
-            let wide = b.x - a.x;
-            let cap = (wide * 0.055).clamp(0.34, 0.62);
-            let em = cap / sizes.cap;
-            let set: Vec<Arc<Cut>> = phrase.iter().filter_map(|w| self.letters.word(self.text, face, &w.text.to_uppercase())).collect();
-            if set.len() != phrase.len() {
-                continue;
-            }
-            let total: f32 = set.iter().map(|w| w.width() * em).sum::<f32>() + sizes.space * em * (set.len() - 1) as f32;
-            let s = if (k + usize::from(self.r(200) < 0.5)).is_multiple_of(2) { 1.0 } else { -1.0 };
-            let above = k % 2 == 0;
-            let y = if above { b.y + cap * 1.25 } else { (a.y - cap * 1.2).max(cap * 0.7 + st.ground) };
-            let lie = b.y - a.y < 1.2 && b.z - a.z > 2.0;
-            let z = if lie { b.z + cap * 2.0 } else { b.z + 0.9 };
-            let mut x = if s > 0.0 { b.x - total } else { a.x };
-            for (w, cut) in phrase.iter().zip(&set) {
-                let half = cut.width() * em * 0.5;
-                let local = Vec3::new(x + half, y + (cut.mid().y - sizes.cap * 0.5) * em, z);
-                let place = Mat4::from_rotation_translation(q, q * local) * Mat4::from_rotation_z(s * 2.0 * DEG);
-                st.pieces.push(Piece {
-                    word: cut.clone(),
-                    of: usize::MAX,
-                    place,
-                    size: em,
-                    deep: cap * 0.22,
-                    finish: self.style.minor,
-                    sung: w.at,
-                    on: w.at - 0.05,
-                    hold: w.hold,
-                    off: f32::MAX,
-                    come: Come::Pop,
-                    go: Go::Stay,
-                    fx: Fx::None,
-                    life: None,
-                    strong: false,
-                    bend: 0.0,
-                    trail: (0, Vec3::ZERO),
-                    away: Vec3::ZERO,
-                    drift: Vec3::ZERO,
-                    level: if st.levels.is_empty() { 0 } else { st.looks.iter().rposition(|l| l.at <= at + 0.3).unwrap_or(0) as u8 },
-                    ghost: 0.0,
-                    seed: self.seed ^ (900 + k as u32),
-                });
-                x += half * 2.0 + sizes.space * em;
-            }
-        }
     }
 
     /// Words that are not sung, such as the song's name: a block of them, on from `on`.

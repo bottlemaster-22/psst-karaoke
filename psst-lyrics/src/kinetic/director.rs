@@ -7,7 +7,7 @@
 //! build up instead of flashing past. A line that comes back keeps the design it had, and a
 //! chorus that comes back keeps its whole scene.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use super::{
     film::*,
@@ -192,6 +192,31 @@ impl Line {
     fn end(&self) -> f32 {
         self.start + self.span
     }
+
+    /// Its words `r` as a line of their own, sung from `start` until `next`: by the backing
+    /// vocal, all of it, when it `answers`.
+    fn part(&self, r: std::ops::Range<usize>, start: f32, next: f32, answers: bool) -> Line {
+        let words = self.words[r.clone()].to_vec();
+        let text = words.join(" ");
+        Line {
+            start,
+            next,
+            key: normalize(&text),
+            text,
+            keys: self.keys[r.clone()].to_vec(),
+            small: self.small[r.clone()].to_vec(),
+            ties: self.ties[r.clone()].to_vec(),
+            aside: self.aside[r.clone()].iter().map(|&a| a || answers).collect(),
+            spelled: self.spelled[r.clone()].to_vec(),
+            adlib: false,
+            syllables: words.iter().map(|w| length(w)).sum(),
+            words,
+            sung: 0.0,
+            span: 0.0,
+            heard: self.heard[r].to_vec(),
+            heavy: false,
+        }
+    }
 }
 
 /// What a line means and how it is to be shown.
@@ -301,6 +326,7 @@ pub fn direct(input: &FilmInput) -> Film {
             music.downbeats = downbeats;
         }
     }
+    let mut lines = part_answers(lines, &music, tongue);
     time_lines(&mut lines, &music);
     time_lines(&mut adlib_lines, &music);
 
@@ -517,13 +543,12 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32, tongue: Tongue) -> Vec<Line
         let mut spelled: Vec<u8> = Vec::new();
         let mut heard: Vec<Option<f32>> = Vec::new();
         let mut depth = 0i32;
-        for (t, token) in line.text.split_whitespace().enumerate() {
-            let at = line
-                .words
-                .get(t)
-                .copied()
-                .flatten()
-                .map(|ms| ms as f32 / 1000.0);
+        let tokens = line.text.split_whitespace().enumerate().flat_map(|(t, token)| {
+            let at = line.words.get(t).copied().flatten().map(|ms| ms as f32 / 1000.0);
+            bracketed(token).into_iter().enumerate().map(move |(k, part)| (part, at.filter(|_| k == 0)))
+        });
+        for (token, at) in tokens {
+            let token = token.as_ref();
             let opens = token.matches('(').count() as i32;
             let closes = token.matches(')').count() as i32;
             let inside = depth > 0 || opens > 0;
@@ -559,11 +584,8 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32, tongue: Tongue) -> Vec<Line
         }
         letter_runs(&words, &mut spelled);
         trailing_calls(&words, &mut aside, tongue);
-        let adlib = aside.iter().all(|&a| a) || words.iter().all(|w| tongue.call(w));
-        let syllables: f32 = words
-            .iter()
-            .map(|w| syllables(w) + if lexicon::drawn_out(w) { 2.0 } else { 0.0 })
-            .sum();
+        let adlib = aside.iter().all(|&a| a) && !says_something(&words, tongue) || words.iter().all(|w| tongue.call(w));
+        let syllables = words.iter().map(|w| length(w)).sum();
         lines.push(Line {
             start,
             next,
@@ -584,6 +606,96 @@ fn read_lines(lyrics: &LyricsPayload, duration: f32, tongue: Tongue) -> Vec<Line
         });
     }
     lines
+}
+
+/// `token` in parts where brackets open and close in it, as they do in scripts without spaces,
+/// which have wide ones of their own.
+fn bracketed(token: &str) -> Vec<Cow<'_, str>> {
+    let wide = |c: char| matches!(c, '（' | '）');
+    if !token.contains(|c| wide(c) || matches!(c, '(' | ')')) || !token.contains(|c| wide(c) || tongue::unspaced(c)) {
+        return vec![Cow::Borrowed(token)];
+    }
+    let mut out = vec![String::new()];
+    for c in token.chars() {
+        let last = out.len() - 1;
+        match c {
+            '(' | '（' => {
+                if !out[last].is_empty() {
+                    out.push(String::new());
+                }
+                let last = out.len() - 1;
+                out[last].push('(');
+            }
+            ')' | '）' => {
+                out[last].push(')');
+                out.push(String::new());
+            }
+            _ => out[last].push(c),
+        }
+    }
+    out.into_iter().filter(|p| !p.is_empty()).map(Cow::Owned).collect()
+}
+
+/// How many syllables a word takes to sing, more when it is written drawn out.
+fn length(word: &str) -> f32 {
+    syllables(word) + if lexicon::drawn_out(word) { 2.0 } else { 0.0 }
+}
+
+/// Whether words in brackets are a line of their own rather than "yeah" or the end of the
+/// line once more.
+fn says_something(words: &[String], tongue: Tongue) -> bool {
+    words.len() >= 5 && words.iter().filter(|w| !tongue.call(w)).count() >= 4
+}
+
+/// A backing vocal that answers at length has a line to itself, from when it is sung: set
+/// round the words it answers there would be no room for it.
+fn part_answers(lines: Vec<Line>, music: &Music, tongue: Tongue) -> Vec<Line> {
+    /// The least time an answer is worth a line for, and the words left beside one.
+    const ANSWER: f32 = 1.1;
+    const REST: f32 = 0.6;
+    let mut out = Vec::with_capacity(lines.len());
+    for mut line in lines {
+        let n = line.words.len();
+        let mut starts = vec![0];
+        let mut answers = Vec::new();
+        let mut k = 0;
+        while k < n {
+            let stop = (k..n).find(|&i| line.aside[i] != line.aside[k]).unwrap_or(n);
+            if line.aside[k] && says_something(&line.words[k..stop], tongue) && stop - k < n {
+                // A single word before or after it is not worth a line, and goes with it.
+                if k - starts[starts.len() - 1] >= 2 {
+                    starts.push(k);
+                }
+                answers.extend(starts.last());
+                if n - stop >= 2 {
+                    starts.push(stop);
+                }
+            }
+            k = stop;
+        }
+        if starts.len() < 2 {
+            if !answers.is_empty() {
+                line.aside.fill(true);
+            }
+            out.push(line);
+            continue;
+        }
+        time_lines(std::slice::from_mut(&mut line), music);
+        let times = time_words(&line, music);
+        let begins = |i: usize| if i == 0 { line.start } else { times[i].0 };
+        let parts: Vec<(usize, usize, f32, f32)> = (0..starts.len())
+            .map(|p| match starts.get(p + 1) {
+                Some(&to) => (starts[p], to, begins(starts[p]), begins(to)),
+                None => (starts[p], n, begins(starts[p]), line.next),
+            })
+            .collect();
+        if parts.iter().any(|&(a, _, from, to)| to - from < if answers.contains(&a) { ANSWER } else { REST }) {
+            out.push(line);
+            continue;
+        }
+        out.extend(parts.into_iter().map(|(a, b, from, to)| line.part(a..b, from, to, answers.contains(&a))));
+    }
+    out
 }
 
 /// The letters of a word spelled out with dashes or dots: G-R-E-Y, U.S.A.
@@ -711,11 +823,7 @@ fn time_lines(lines: &mut [Line], music: &Music) {
 
 /// Each word's moment and hold, spread over the line by syllables and pulled onto the beat.
 fn time_words(line: &Line, music: &Music) -> Vec<(f32, f32)> {
-    let weights: Vec<f32> = line
-        .words
-        .iter()
-        .map(|w| syllables(w) + if lexicon::drawn_out(w) { 2.0 } else { 0.0 } + 0.45)
-        .collect();
+    let weights: Vec<f32> = line.words.iter().map(|w| length(w) + 0.45).collect();
     let total: f32 = weights.iter().sum::<f32>().max(0.001);
     let mut at = line.start;
     let mut times = Vec::with_capacity(line.words.len());
@@ -2795,6 +2903,7 @@ impl Director {
     fn words_of(&mut self, line: &Line, meaning: &Meaning, music: &Music, layout: Layout) -> Vec<Word> {
         let times = time_words(line, music);
         let n = line.words.len();
+        let answers = line.aside.iter().all(|&a| a);
         // Emphasis: the words that matter, by what they are and where they sit.
         let mut scored: Vec<(usize, f32)> = line
             .words
@@ -2822,7 +2931,7 @@ impl Director {
                 if i + 1 == n {
                     score += 1.0;
                 }
-                if line.aside[i] {
+                if line.aside[i] && !answers {
                     score -= 4.0;
                 }
                 (i, score)
@@ -3429,6 +3538,61 @@ mod tests {
         for w in shot.words.windows(2) {
             assert!(w[1].at > w[0].at);
         }
+    }
+
+    #[test]
+    fn brackets_are_found_in_scripts_without_spaces() {
+        assert_eq!(bracketed("夜の街（夜の街）"), ["夜の街", "(夜の街)"]);
+        assert_eq!(bracketed("雨(雨)が"), ["雨", "(雨)", "が"]);
+        assert_eq!(bracketed("（ねえ、ねえ）歌ってよ"), ["(ねえ、ねえ)", "歌ってよ"]);
+        assert_eq!(bracketed("word(s)"), ["word(s)"]);
+        assert_eq!(bracketed("「雨」"), ["「雨」"]);
+        let lyrics = payload(&[(1_000, "窓の明かりが揺れて（揺れて）消えない"), (6_000, "おやすみ")]);
+        let film = direct(&input(&lyrics, 10.0));
+        let shot = &film.shots.iter().find(|s| s.words.len() > 3).unwrap();
+        let aside: String = shot.words.iter().filter(|w| w.aside).map(|w| w.text.as_str()).collect();
+        assert_eq!(aside, "(揺れて)");
+        assert!(!shot.words[0].aside && !shot.words[shot.words.len() - 1].aside);
+    }
+
+    #[test]
+    fn a_long_answer_has_a_line_of_its_own() {
+        let mut lyrics = payload(&[
+            (1_000, "Paper boats, are you coming over? (Easy now, I only have to find the other shoe)"),
+            (9_000, "Out along the gutter (gutter) and away (and away)"),
+            (13_000, "(I can see you from the kitchen window)"),
+            (17_000, "Hey (never going to let you out of my sight) hey hey"),
+            (23_000, "end of it all"),
+        ]);
+        let film = direct(&input(&lyrics, 30.0));
+        let at = |film: &Film, first: &str| film.shots.iter().find(|s| s.words.first().is_some_and(|w| w.text.contains(first))).cloned().unwrap_or_else(|| panic!("no line begins with {first}"));
+        let (asks, says) = (at(&film, "Paper"), at(&film, "Easy"));
+        assert_eq!((asks.words.len(), says.words.len()), (6, 9 + 1));
+        assert!(!asks.answers() && says.answers() && asks.adlibs.is_empty());
+        assert!(asks.start == 1.0 && says.start > 2.5 && says.start < 5.0, "{}", says.start);
+        assert!((asks.end - says.start).abs() < 0.01 && says.words.iter().all(|w| w.at >= says.start && w.at < 9.0));
+        assert!(says.words.iter().any(|w| w.emphasis), "it has words that matter");
+        assert_eq!(says.lead().count(), says.words.len());
+        // The end of a line once more stays with it.
+        let echo = at(&film, "Out");
+        assert_eq!(echo.lead().count() + echo.words.iter().filter(|w| w.aside).count() + echo.adlibs.len(), 9);
+        assert_eq!(echo.lead().count(), 6);
+        // A line all in brackets is one, not something thrown in over the line before.
+        assert!(at(&film, "(I").answers());
+        // A single word before it goes with it.
+        let hey = at(&film, "Hey");
+        assert!(hey.answers() && hey.words.len() == 10, "{:?}", hey.words);
+        assert_eq!(at(&film, "hey").words.len(), 2);
+
+        // Where the song itself was heard, it begins when it is sung.
+        lyrics.lines[0].words = vec![None; 15];
+        lyrics.lines[0].words[6] = Some(5_200);
+        let film = direct(&input(&lyrics, 30.0));
+        assert!((at(&film, "Easy").start - 5.2).abs() < 0.01);
+        // Not when there is no time for it.
+        let quick = payload(&[(1_000, "Paper boats are over (easy now I only have to find)"), (2_500, "end of it all")]);
+        let film = direct(&input(&quick, 10.0));
+        assert!(film.shots.iter().all(|s| !s.answers()));
     }
 
     #[test]

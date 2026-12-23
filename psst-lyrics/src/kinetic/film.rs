@@ -11,7 +11,7 @@ use super::genre::{Genre, Thing};
 use crate::tongue::Tongue;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 15;
+pub const FILM_VERSION: u32 = 16;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -858,6 +858,18 @@ impl Shot {
             out.push(start..self.words.len());
         }
         out
+    }
+
+    /// Whether all of it is sung from behind: a backing vocal with something to say.
+    pub fn answers(&self) -> bool {
+        !self.words.is_empty() && self.words.iter().all(|w| w.aside)
+    }
+
+    /// The words the line is set with, and which they are: those of the lead, or of the
+    /// backing vocal where nobody else sings. What is thrown in between them is set apart.
+    pub fn lead(&self) -> impl Iterator<Item = (usize, &Word)> {
+        let all = self.answers();
+        self.words.iter().enumerate().filter(move |(_, w)| all || !w.aside)
     }
 }
 

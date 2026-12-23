@@ -311,7 +311,7 @@ pub fn cast(film: &Film) -> Cast {
             act += 1;
         }
         let world = cast.acts[act].world;
-        let lead: Vec<&Word> = shot.words.iter().filter(|w| !w.aside).collect();
+        let lead: Vec<&Word> = shot.lead().map(|w| w.1).collect();
         let text: String = lead.iter().map(|w| lexicon::bare(&w.text)).collect::<Vec<_>>().join(" ");
         let page = shot.page.page;
         let fixed = match page {

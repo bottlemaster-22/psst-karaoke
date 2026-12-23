@@ -4,6 +4,7 @@
 //! anywhere and paused anywhere.
 
 mod apart;
+mod asides;
 mod camera;
 mod cast;
 mod folk;
@@ -357,6 +358,7 @@ impl Show {
                     p.trail.1.z *= 0.22;
                 }
             }
+            stager.throw_in(&mut st, until);
             st.shot = i;
             st.tones = own;
             st.dark = if heavy { 1.0 } else { 0.0 };
@@ -1263,24 +1265,30 @@ pub(super) mod tests {
 
     /// The same as if `artist` played it.
     fn film_by(artist: &str) -> Film {
-        let lines = [
-            "Paper lanterns over the canal tonight",
-            "I kept your number in a coat I never wear",
-            "Seven seconds till the traffic light",
-            "Every window burning like a flare",
-            "Louder louder till the ceiling breaks",
-            "Hold me under neon rain",
-            "Louder louder till the morning shakes",
-            "Hold me under neon rain",
-            "Silver engines humming in the dark",
-            "We drew a map on the back of a receipt",
-            "You said the river always finds the park",
-            "I said the river never misses a beat",
-            "Louder louder till the ceiling breaks",
-            "Hold me under neon rain",
-            "Louder louder till the morning shakes",
-            "Hold me under neon rain",
-        ];
+        film_of(&LINES, artist)
+    }
+
+    const LINES: [&str; 16] = [
+        "Paper lanterns over the canal tonight",
+        "I kept your number in a coat I never wear",
+        "Seven seconds till the traffic light",
+        "Every window burning like a flare",
+        "Louder louder till the ceiling breaks",
+        "Hold me under neon rain",
+        "Louder louder till the morning shakes",
+        "Hold me under neon rain",
+        "Silver engines humming in the dark",
+        "We drew a map on the back of a receipt",
+        "You said the river always finds the park",
+        "I said the river never misses a beat",
+        "Louder louder till the ceiling breaks",
+        "Hold me under neon rain",
+        "Louder louder till the morning shakes",
+        "Hold me under neon rain",
+    ];
+
+    /// A film of a song that goes like this.
+    pub fn film_of(lines: &[&str], artist: &str) -> Film {
         let lyrics = LyricsPayload {
             track_id: "show".into(),
             status: LyricsStatus::Synced,

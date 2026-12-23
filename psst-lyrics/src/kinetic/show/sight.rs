@@ -95,7 +95,7 @@ impl Lump {
 }
 
 /// The place of a point of a word, `x` and `y` of the way from its middle to its edges.
-fn point(p: &Piece, x: f32, y: f32, z: f32) -> Vec3 {
+pub(super) fn point(p: &Piece, x: f32, y: f32, z: f32) -> Vec3 {
     let (w, h) = (p.word.width() * p.size * 0.5, p.word.height() * p.size * 0.5);
     let (x, y) = (x * w, y * h);
     let local = if p.bend != 0.0 {
@@ -110,6 +110,20 @@ fn point(p: &Piece, x: f32, y: f32, z: f32) -> Vec3 {
 
 /// The points of a word its reader needs.
 const POINTS: [[f32; 2]; 9] = [[-0.86, -0.5], [-0.86, 0.5], [-0.45, 0.0], [0.0, -0.5], [0.0, 0.5], [0.45, 0.0], [0.86, -0.5], [0.86, 0.5], [0.2, 0.0]];
+
+/// All that is solid of a line, in the line's own frame.
+pub(super) struct Solids(Vec<Lump>);
+
+impl Solids {
+    pub fn of(st: &Station, kit: &Kit) -> Self {
+        Self(lumps(st, kit))
+    }
+
+    /// Whether something stands between `eye` and `at` at song time `t`.
+    pub fn between(&self, t: f32, eye: Vec3, at: Vec3) -> bool {
+        self.0.iter().any(|l| t >= l.on && t < l.off && l.hides(eye, at))
+    }
+}
 
 fn lumps(st: &Station, kit: &Kit) -> Vec<Lump> {
     let mut out = Vec::new();
@@ -201,7 +215,7 @@ pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspec
     let mut ways: Vec<(Vec3, Vec3, f32, usize, usize, Mat4)> = Vec::new();
     for (j, st) in stations.iter().enumerate() {
         for (i, p) in st.pieces.iter().enumerate() {
-            if p.of == usize::MAX && p.life.is_none() {
+            if p.of == usize::MAX && p.life.is_none() && p.plate.is_none() {
                 continue;
             }
             let last = (p.sung + 0.5).min(st.end - 0.02).max(p.sung + 0.05);
@@ -559,7 +573,7 @@ impl Show {
             if staging.wordless() {
                 continue;
             }
-            for (k, w) in shot.words.iter().enumerate().filter(|(_, w)| !w.aside && w.at + 0.2 < end) {
+            for (k, w) in shot.lead().filter(|(_, w)| w.at + 0.2 < end) {
                 all += 1;
                 let at = w.at;
                 let Some(own) = looks.get(&k) else {
@@ -616,8 +630,8 @@ impl Show {
         let mut found: Vec<(usize, f32, f32, Staging, String)> = Vec::new();
         let mut sums: Vec<(Staging, [usize; 5])> = Vec::new();
         for (i, shot) in film.shots.iter().enumerate() {
-            let lead = || shot.words.iter().filter(|w| !w.aside);
-            let (Some(first), Some(last)) = (lead().map(|w| w.at).reduce(f32::min), lead().map(|w| w.at).reduce(f32::max)) else { continue };
+            let lead = || shot.lead().map(|w| w.1.at);
+            let (Some(first), Some(last)) = (lead().reduce(f32::min), lead().reduce(f32::max)) else { continue };
             let end = film.shots.get(i + 1).map_or(film.duration, |s| s.start);
             let mut t = first + 0.15;
             while t < (last + 0.7).min(end - 0.02) {
@@ -639,7 +653,7 @@ impl Show {
                 let glass: f32 = st
                     .pieces
                     .iter()
-                    .filter(|p| p.of == usize::MAX && p.life.is_none() && t > p.on + 0.05 && t < p.off)
+                    .filter(|p| p.of == usize::MAX && p.life.is_none() && p.plate.is_none() && t > p.on + 0.05 && t < p.off)
                     .filter_map(boxed)
                     .map(|b| area(&inside(&b)))
                     .sum();

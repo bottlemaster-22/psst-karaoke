@@ -194,6 +194,15 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
                 let (k, lift) = rolled(u, p.away.z.abs() * 2.0);
                 whole = Mat4::from_translation(p.away + Vec3::Y * lift) * Mat4::from_rotation_x(k * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(-p.away);
             }
+            // A strip of card folds flat with all that is on it.
+            Go::Fold if p.plate.is_some() => {
+                let k = into(u / 0.2);
+                if k >= 1.0 {
+                    return;
+                }
+                let foot = Mat4::from_translation(Vec3::Y * p.plate.map_or(0.0, |p| p.low.y));
+                whole = foot * Mat4::from_rotation_x(-1.6 * k) * foot.inverse() * whole;
+            }
             Go::Tumble => {
                 let turn = Quat::from_mat4(&p.place);
                 thrown = tumbled(p.seed, turn, p.place.transform_point3(p.away), u);
@@ -289,6 +298,25 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     let how = How::SOLID;
     let trail = if still { 0 } else { p.trail.0 };
     let foot = -h * 0.5;
+    if let Some(plate) = &p.plate {
+        // It gives with the beat; the letters are printed on it.
+        if !still {
+            whole *= Mat4::from_scale(Vec3::splat(1.0 + 0.05 * now.beat * move_.min(1.0)));
+        }
+        let (size, mid) = (plate.high - plate.low, (plate.high + plate.low) * 0.5);
+        let k = smooth(now.leave * 1.4);
+        let color = mix3(plate.color, now.ground, k * 0.9);
+        let mut body = Body::new(
+            Mat4::from_translation(slid) * p.place * whole * Mat4::from_translation(mid.extend(-deep - plate.deep * 0.5)) * Mat4::from_scale(size.extend(plate.deep)),
+        );
+        body.color = [color[0], color[1], color[2], 1.0];
+        body.side = [color[0] * 0.55, color[1] * 0.55, color[2] * 0.55, 0.0];
+        body.mat = [Stuff::Matte as u32 as f32, 0.0, 0.97, 0.0];
+        body.fx = [if u > 0.0 && still { f32::max(gone, sat(u / 0.25)) } else { gone }, 0.0, 0.0, rand(p.seed, 60) * 9.0];
+        if body.fx[0] < 1.0 {
+            list.push(kit.cube, how, body);
+        }
+    }
     for (j, l) in p.word.letters.iter().enumerate() {
         let Some(mesh) = letters.mesh(engine, l.glyph, p.make()) else { continue };
         let set = (l.mid - mid) * p.size;
@@ -416,7 +444,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
             }
         }
         // On a beat that is heard its letters jump out of the line, some more than others.
-        if !still && now.beat > 0.01 && a > 0.25 && p.life.is_none() && come != Come::Roll {
+        if !still && now.beat > 0.01 && a > 0.25 && p.life.is_none() && p.plate.is_none() && come != Come::Roll {
             let much = now.beat * move_ * (0.25 + 0.75 * rand(p.seed ^ now.count, k + 90));
             o.shift.z += h * 0.2 * much;
             o.shift.y += h * 0.05 * much;
@@ -434,7 +462,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
                     o.gone = f32::max(o.gone, sat((b - 0.45) / 0.35));
                 }
                 Go::Dust => o.gone = f32::max(o.gone, smooth((u - rand(p.seed, k + 31) * 0.2) / 0.75)),
-                Go::Fold => {
+                Go::Fold if p.plate.is_none() => {
                     let b = u - late * 0.012;
                     on_foot = true;
                     o.turn *= Quat::from_rotation_x(-1.62 * into(b / 0.24));
@@ -450,7 +478,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
                     o.turn *= Quat::from_rotation_y(way.x * k * 1.3) * Quat::from_rotation_z(r(11) * k * 0.7);
                     o.gone = f32::max(o.gone, sat((u - 0.32) / 0.25));
                 }
-                Go::Stay | Go::Cut | Go::Roll | Go::Turn | Go::Tumble => {}
+                Go::Stay | Go::Cut | Go::Roll | Go::Turn | Go::Tumble | Go::Fold => {}
             }
         } else if u > 0.0 {
             o.gone = f32::max(o.gone, sat(u / 0.25));
