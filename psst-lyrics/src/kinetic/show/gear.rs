@@ -6,6 +6,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use super::{
     cast::World,
+    crew::{Paint, Who},
     letters::Make,
     motion::lerp,
     sight::{behind, Way},
@@ -67,6 +68,7 @@ fn bulk(thing: Thing) -> (f32, f32) {
         Thing::Phone => (1.2, 0.65),
         Thing::Photos => (1.9, 1.6),
         Thing::Pole => (3.1, 3.0),
+        Thing::Robot => (1.75, 1.6),
         Thing::Speakers => (1.85, 1.6),
         Thing::Television => (1.55, 1.45),
         Thing::Tree => (2.5, 2.4),
@@ -77,7 +79,7 @@ fn bulk(thing: Thing) -> (f32, f32) {
 /// Whether a thing can stand in a place without looking lost.
 fn fits(thing: Thing, world: World) -> bool {
     use World::*;
-    let inside = matches!(world, Room | Den | Tunnel | Rave | Nave | Screens);
+    let inside = matches!(world, Room | Den | Tunnel | Rave | Nave | Screens) || world.haunted();
     match thing {
         Thing::Car => matches!(world, City | Road | Studio | Water | Tunnel | Rave | Stage),
         Thing::Pole => matches!(world, Road | Water | Studio),
@@ -89,6 +91,7 @@ fn fits(thing: Thing, world: World) -> bool {
         Thing::Vending | Thing::Arcade => !matches!(world, Water | Nave | Sky | Blocks | Road),
         Thing::MirrorBall => !matches!(world, City | Road | Wall),
         Thing::Crate | Thing::Keys | Thing::Drums | Thing::Amp => !matches!(world, City),
+        Thing::Robot => world.haunted(),
         _ => true,
     }
 }
@@ -110,7 +113,11 @@ fn room_for(world: World) -> Option<(usize, [f32; 2], f32)> {
         World::Nave => (6, [1.5, 2.3], 6.4),
         World::Screens => (5, [1.4, 1.9], f32::MAX),
         World::City => (6, [1.4, 2.4], 7.6),
-        World::Wall => return None,
+        World::Parlour => (8, [1.75, 2.15], f32::MAX),
+        World::Passage => (4, [1.7, 2.1], 4.4),
+        World::Office => (4, [1.6, 2.0], f32::MAX),
+        // The band is on already.
+        World::Wall | World::Showtime => return None,
     })
 }
 
@@ -149,15 +156,17 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
     let film = b.film;
     let family = film.genre.map_or(Thing::PLAIN, |g| g.things());
     let mut own: Vec<(Thing, f32)> = Vec::new();
-    for (k, thing) in film.gear.iter().chain(family).enumerate() {
+    // In the house there is what the house has.
+    let (gear, family) = if world.haunted() { (&[][..], &[Thing::Robot, Thing::Arcade, Thing::Vending, Thing::Television][..]) } else { (&film.gear[..], family) };
+    for (k, thing) in gear.iter().chain(family).enumerate() {
         if fits(*thing, world) && !own.iter().any(|o| o.0 == *thing) {
             // The artist's own, then the most typical of the family.
-            let w = if k < film.gear.len() { 2.5 } else { 1.0 / (1.0 + 0.35 * (k - film.gear.len()) as f32) };
+            let w = if k < gear.len() { 2.5 } else { 1.0 / (1.0 + 0.35 * (k - gear.len()) as f32) };
             own.push((*thing, w));
         }
     }
     let floats = matches!(world, World::Sky | World::Blocks);
-    let calm = film.genre.is_none();
+    let calm = film.genre.is_none() && !world.haunted();
     let views: Vec<Vec<View>> = b
         .stations
         .iter()
@@ -192,6 +201,8 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
             }
             let thing = match said {
                 Some(t) if n == 0 => t,
+                // Somebody is about wherever there is room.
+                _ if world.haunted() && (n == 0 || rng.chance(0.4)) => Thing::Robot,
                 _ => {
                     // Not what stood here only just now.
                     for (t, w) in &mut own {
@@ -201,9 +212,9 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
                         break;
                     }
                     let picked = rng.weighted(&own);
-                    for (k, thing) in film.gear.iter().chain(family).enumerate() {
+                    for (k, thing) in gear.iter().chain(family).enumerate() {
                         if let Some(o) = own.iter_mut().find(|o| o.0 == *thing) {
-                            o.1 = o.1.max(if k < film.gear.len() { 2.5 } else { 1.0 / (1.0 + 0.35 * (k - film.gear.len()) as f32) });
+                            o.1 = o.1.max(if k < gear.len() { 2.5 } else { 1.0 / (1.0 + 0.35 * (k - gear.len()) as f32) });
                         }
                     }
                     picked
@@ -216,6 +227,8 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
             let (own_r, own_high) = bulk(thing);
             let stretch = if tall { 1.6 } else { 1.0 };
             let hangs = floats || thing == Thing::MirrorBall;
+            // Who is there is there to be seen.
+            let close = if thing == Thing::Robot { 1.45 } else { 1.0 };
             for i in 0..TRIES {
                 // From the picture back: how large it is, and how large it is to look there,
                 // say how far off it stands and how high in the picture; what is left is a
@@ -223,7 +236,7 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
                 // without finding room.
                 let view = &views[j][i % 3];
                 let r = rng.range(sizes[0], sizes[1]) * stretch;
-                let high = rng.range(0.5, 1.2) * stretch * (1.0 - 0.45 * i as f32 / TRIES as f32);
+                let high = rng.range(0.5, 1.2) * stretch * close * (1.0 - 0.45 * i as f32 / TRIES as f32);
                 let deep = 1.64 * r / (high * view.camera.spread);
                 let [right, up, fwd] = view.camera.axes();
                 let v = if hangs {
@@ -302,7 +315,15 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
 /// Builds what was planned.
 pub(super) fn build(world: World, b: &mut Builder, spots: &[Spot], ways: &[Way], seed: u64) {
     let mut rng = Rng::new(seed ^ 0xC0A7);
+    let mut who = rng.below(4);
     for s in spots {
+        if let (Thing::Robot, Some(crew)) = (s.thing, b.kit.crew) {
+            // Each of them once before one is seen again.
+            who += 1;
+            let paint = Paint::new(&b.tones);
+            crew.stand(&mut b.list, Who::ALL[who % 4], s.foot, s.yaw, s.k, &paint, rng.f());
+            continue;
+        }
         let words = if world.flat() { Way::over(ways, b.stations, s.mid, s.r * 0.7) } else { Vec::new() };
         let coat = Coat::pick(world, b, &mut rng, &words);
         let mut hand = Hand {
@@ -518,6 +539,13 @@ impl Hand<'_, '_> {
             Thing::Heart => self.heart(),
             Thing::Horn => self.horn(),
             Thing::Keys => self.keys(),
+            Thing::Robot => {
+                if let Some(crew) = self.b.kit.crew {
+                    let who = Who::ALL[(self.at.x * 7.3 + self.at.z * 3.1).abs() as usize % 4];
+                    let (yaw, paint) = (self.turn.to_euler(glam::EulerRot::YXZ).0, Paint::new(&self.b.tones));
+                    crew.stand(&mut self.b.list, who, self.at, yaw, self.k, &paint, 0.37);
+                }
+            }
             Thing::Mic => self.mic(),
             Thing::MirrorBall => self.mirror_ball(),
             Thing::Pads => self.pads(),

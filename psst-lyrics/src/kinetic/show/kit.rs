@@ -2,7 +2,7 @@
 
 use glam::Vec2;
 
-use super::{folk::Folk, motion::rand};
+use super::{crew::Crew, folk::Folk, motion::rand};
 use crate::space::{
     mesh::{self, Body, Mesh},
     Engine, MeshId,
@@ -45,6 +45,8 @@ pub struct Kit {
     pub frond: MeshId,
     /// Whoever came to hear it.
     pub folk: Folk,
+    /// Who keeps the house of a song that plays there.
+    pub crew: Option<Crew>,
 }
 
 /// How wide the hole of a holed plate is against the plate.
@@ -174,7 +176,7 @@ impl Kit {
         let other = match id {
             _ if self.sheets.contains(&id) => "sheet",
             _ if self.folk.has(id) => "person",
-            _ => "letter",
+            _ => self.crew.and_then(|c| c.name(id)).unwrap_or("letter"),
         };
         all.iter().find(|m| m.0 == id).map_or(other, |m| m.1)
     }
@@ -289,6 +291,7 @@ impl Kit {
             guitar: engine.add(&solid(vec![smooth_ring(&GUITAR, 4)])),
             frond: engine.add(&mesh::frond()),
             folk: Folk::new(engine),
+            crew: None,
         }
     }
 }
@@ -323,6 +326,7 @@ pub mod tests {
             frond: m(24),
             puff: m(25),
             folk: Folk::numbered(100),
+            crew: Some(Crew::numbered(200)),
         }
     }
 }

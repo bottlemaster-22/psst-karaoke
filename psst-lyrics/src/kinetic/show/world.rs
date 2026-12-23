@@ -10,7 +10,7 @@ use super::{
     kit::Kit,
     letters::{Letters, Make},
     motion::{lerp, rand},
-    places,
+    night, places,
     staging::Style,
     station::{boxed, Come, Finish, Station},
 };
@@ -485,8 +485,8 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         edge: print(t.ink, t.ink),
         deep: 0.42,
         shade: match world {
-            World::Tunnel | World::Screens => 0.72,
-            World::Stage | World::Rave | World::Den => 0.6,
+            World::Tunnel | World::Screens | World::Office => 0.72,
+            World::Stage | World::Rave | World::Den | World::Parlour | World::Showtime | World::Passage => 0.6,
             World::City | World::Blocks | World::Nave => 0.42,
             _ => 0.0,
         },
@@ -589,6 +589,14 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             s.come = pick(&[Come::Rise, Come::Drop, Come::Flip]);
             s.key_come = hard(&[Come::Slam, Come::Drop], Come::Rise);
         }
+        World::Parlour | World::Showtime | World::Passage | World::Office => {
+            s.word = Finish { keep: 0.9, ..night(t.ink, mul(t.pop, 0.1)) };
+            s.key = lit(t.pop, 1.5);
+            s.minor = night(t.ink, mul(t.ink, 0.1));
+            s.deep = 0.5;
+            s.come = pick(&[Come::Flicker, Come::Drop, Come::Type, Come::Swing]);
+            s.key_come = hard(&[Come::Slam, Come::Flicker, Come::Slam], Come::Flicker);
+        }
         World::Screens => {
             s.word = night(t.ink, mul(t.ink, 0.12));
             s.key = lit(t.pop, 1.4);
@@ -655,6 +663,10 @@ pub(super) fn contrast_on(c: [f32; 3], t: &Tones) -> [f32; 3] {
 /// Builds a place round its lines, and says how it is lit.
 pub fn dress(world: World, b: &mut Builder) -> Rig {
     let mut rig = place(world, b);
+    if world.haunted() {
+        // Shot on what the house has.
+        return rig;
+    }
     stocked(&mut rig.post, b.film.genre.map(Genre::stock).unwrap_or_default());
     rig
 }
@@ -711,6 +723,10 @@ fn place(world: World, b: &mut Builder) -> Rig {
         World::Rave => places::rave(b),
         World::Den => places::den(b),
         World::Road => places::road(b),
+        World::Parlour => night::parlour(b),
+        World::Showtime => night::showtime(b),
+        World::Passage => night::corridor(b),
+        World::Office => night::office(b),
     }
 }
 

@@ -267,7 +267,12 @@ impl Stager<'_> {
 
     pub(super) fn blank(&self) -> Station {
         // Lower down there are the heads of those before the stage.
-        let mut safe: [f32; 4] = if self.world == World::Stage { [-0.84, -0.6, 0.84, 0.84] } else { [-0.84, -0.7, 0.84, 0.78] };
+        let mut safe: [f32; 4] = match self.world {
+            World::Stage => [-0.84, -0.6, 0.84, 0.84],
+            // Over them the band looks on.
+            World::Showtime => [-0.88, -0.84, 0.88, 0.34],
+            _ => [-0.84, -0.7, 0.84, 0.78],
+        };
         if self.thrown_in() {
             // Room for a strip above and below.
             safe[1] = safe[1].max(-0.6);

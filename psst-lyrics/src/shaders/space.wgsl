@@ -758,7 +758,8 @@ fn shade(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, pix: vec
         let fresnel = 0.04 + 0.96 * pow(1.0 - sat(dot(n, v)), 5.0);
         c = c + g.key.rgb * shine + room(reflect(-v, n)) * fresnel * gloss * 0.7;
     }
-    let rim = pow(1.0 - sat(dot(n, v)), 3.0) * sat(0.6 - dot(n, g.light.xyz) * 0.6 + n.y * 0.3);
+    // A gloss below 0 is something so large and flat that an edge of light would run all over it.
+    let rim = pow(1.0 - sat(dot(n, v)), 3.0) * sat(0.6 - dot(n, g.light.xyz) * 0.6 + n.y * 0.3) * step(0.0, gloss);
     return c + g.rim.rgb * rim * g.rim.w;
 }
 

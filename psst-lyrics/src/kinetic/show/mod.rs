@@ -14,6 +14,7 @@ mod gear;
 mod kit;
 mod letters;
 mod motion;
+mod night;
 mod places;
 mod play;
 mod sight;
@@ -34,6 +35,7 @@ use glam::Vec3;
 use self::{
     camera::Pose,
     cast::{cast, Act, Cast, World},
+    crew::Crew,
     kit::Kit,
     letters::{Letters, Make},
     motion::{either, into, out, sat, smooth},
@@ -216,6 +218,7 @@ impl Show {
         self.still = None;
         self.letters = Letters::default();
         engine.forget_from(self.songs);
+        self.kit.crew = film.filter(|f| f.theme.is_some()).map(|_| Crew::new(engine));
         self.recast(film);
     }
 

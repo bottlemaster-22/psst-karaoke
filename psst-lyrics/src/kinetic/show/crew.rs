@@ -8,14 +8,18 @@ use std::{
     sync::OnceLock,
 };
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
     clay::{v, Clay, Key, Pen},
     motion::rand,
     world::{luma, mix, mul, Tones},
 };
-use crate::space::{mesh::Mesh, Act, Body, Engine, Globals, How, List, MeshId, Post, Stuff};
+use crate::kinetic::film::Film;
+use crate::space::{
+    mesh::{self, Mesh, Vertex},
+    Act, Body, Engine, Globals, How, List, MeshId, Post, Stuff,
+};
 
 /// Who there is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,7 +54,7 @@ impl Who {
 
 /// How high the tallest of them stands, and how far it reaches to each side of its middle.
 pub const TALL: f32 = 3.5;
-pub const WIDE: f32 = 1.05;
+pub const WIDE: f32 = 1.15;
 
 /// What each is made of: the shell and its trimmings, what is bone or black, steel, and light.
 const SHELL: usize = 0;
@@ -552,24 +556,146 @@ fn model(who: Who, strays: f32) -> Vec<Mesh> {
     c.done()
 }
 
-type Models = [Vec<Vec<Mesh>>; 4];
+/// What hangs and lies about in their house. All of it has its origin where it is hung or
+/// stands, and its second colour outside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    /// A lamp one high, its wire up to the origin; the inside of its shade is the first colour.
+    Lamp,
+    /// A paper hat one high.
+    Hat,
+    /// A flag one high, seen from both sides.
+    Flag,
+    /// A length of curtain one wide and one high about the origin, its folds toward +z.
+    Drape,
+    /// The hands of a clock, one long.
+    Hour,
+    Minute,
+}
 
-/// All of them, modelled once. It takes a moment: see that it happens off the interface's
-/// thread.
-pub fn models() -> &'static Models {
+impl Item {
+    const ALL: [Item; 6] = [Item::Lamp, Item::Hat, Item::Flag, Item::Drape, Item::Hour, Item::Minute];
+
+    /// How far its cuts stray.
+    fn cuts(self) -> &'static [f32] {
+        match self {
+            Item::Lamp => &[0.0015, 0.009],
+            // Dozens of them stand on the tables.
+            Item::Hat => &[0.005, 0.03],
+            _ => &[0.002],
+        }
+    }
+
+    fn model(self, strays: f32) -> Mesh {
+        let (inside, outside) = (Pen::new(0, BODY, 0.0), Pen::new(0, BODY, 1.0));
+        let turned = |points: &[[f32; 2]], pens: &[(Pen, usize)], more: &dyn Fn(&mut Clay)| {
+            let mut c = Clay::new(1, strays);
+            let mut from = 0;
+            for (pen, n) in pens {
+                c.turned(*pen, Vec3::ZERO, PLAIN, &points[from..from + n], None);
+                from += n;
+            }
+            more(&mut c);
+            c.done().remove(0)
+        };
+        let flat = |ring: &[[f32; 2]], depth: f32| {
+            let body = mesh::Body { depth, bevel: 0.0, tolerance: 0.004 };
+            mesh::extrude(vec![ring.iter().map(|p| Vec2::from(*p)).collect()], body).unwrap_or_else(mesh::quad)
+        };
+        match self {
+            Item::Lamp => turned(
+                &[[0.31, -1.0], [0.3, -0.965], [0.2, -0.87], [0.07, -0.81], [0.055, -0.76], [0.0, -0.75], [0.0, -0.83], [0.06, -0.835], [0.185, -0.885], [0.285, -0.97], [0.31, -1.0]],
+                &[(outside, 6), (inside, 5)],
+                &|c| {
+                    c.rod(outside, 0.0065, v(0.0, 0.0, 0.0), v(0.0, -0.77, 0.0));
+                    c.ball(inside, v(0.0, -0.915, 0.0), Vec3::splat(0.065), PLAIN);
+                },
+            ),
+            Item::Hat => turned(&[[0.36, 0.0], [0.345, 0.0], [0.345, 0.0], [0.004, 0.93]], &[(outside, 4)], &|c| {
+                for k in [0.2f32, 0.45, 0.7] {
+                    c.hoop(inside, v(0.0, 0.93 * k, 0.0), rx(90.0), [0.345 * (1.0 - k) + 0.006; 2], [0.012, 0.03]);
+                }
+                c.ball(inside, v(0.0, 0.95, 0.0), Vec3::splat(0.075), PLAIN);
+            }),
+            Item::Flag => {
+                let mut flag = flat(&[[-0.44, 0.0], [0.0, -1.0], [0.44, 0.0]], 0.0);
+                let n = flag.vertices.len() as u32;
+                let back: Vec<Vertex> = flag.vertices.iter().map(|p| Vertex { normal: [p.normal[0], p.normal[1], -p.normal[2], p.normal[3]], ..*p }).collect();
+                let turned: Vec<u32> = flag.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0] + n, t[2] + n, t[1] + n]).collect();
+                flag.vertices.extend(back);
+                flag.indices.extend(turned);
+                flag
+            }
+            Item::Drape => {
+                // Folds of cloth: round where they stand out, sharp where they meet.
+                let (folds, fine) = (5, 9);
+                let n = folds * fine;
+                let mut out = Mesh::default();
+                for i in 0..=n {
+                    let a = i as f32 / fine as f32 * PI;
+                    let (s, c) = a.sin_cos();
+                    let up = s.abs().powf(0.75);
+                    let across = Vec3::new(-c * s.signum() * 1.1, 0.0, 0.35 + 0.65 * up).normalize_or(Vec3::Z) * 127.0;
+                    let x = i as f32 / n as f32 - 0.5;
+                    for (row, y) in [-0.5f32, 0.5].into_iter().enumerate() {
+                        // It hangs wider at its foot than where it is gathered.
+                        out.vertices.push(Vertex {
+                            pos: [x, y, up * if row == 0 { 1.0 } else { 0.6 }],
+                            normal: [across.x as i8, 0, across.z as i8, ((1.0 - up) * 127.0) as i8],
+                            uv: [0.0, 0.0],
+                        });
+                    }
+                }
+                for i in 0..n as u32 {
+                    let a = i * 2;
+                    out.indices.extend([a, a + 2, a + 3, a, a + 3, a + 1]);
+                }
+                out
+            }
+            Item::Hour => flat(&[[-0.055, -0.16], [0.055, -0.16], [0.05, 0.62], [0.13, 0.62], [0.0, 1.0], [-0.13, 0.62], [-0.05, 0.62]], 1.0),
+            Item::Minute => flat(&[[-0.04, -0.2], [0.04, -0.2], [0.022, 1.0], [-0.022, 1.0]], 1.0),
+        }
+    }
+}
+
+struct Models {
+    /// Each of the band in every cut, by what it is made of.
+    band: [Vec<Vec<Mesh>>; 4],
+    items: Vec<Vec<Mesh>>,
+}
+
+/// All of it, modelled once. It takes a moment: see that it happens off the interface's thread.
+fn models() -> &'static Models {
     static MODELS: OnceLock<Models> = OnceLock::new();
     MODELS.get_or_init(|| {
         let started = std::time::Instant::now();
-        let all = std::thread::scope(|scope| Who::ALL.map(|who| scope.spawn(move || CUTS.map(|strays| model(who, strays)).into())).map(|t| t.join().unwrap_or_default()));
+        let all = std::thread::scope(|scope| {
+            let band = Who::ALL.map(|who| scope.spawn(move || CUTS.map(|strays| model(who, strays)).into()));
+            let items = Item::ALL.iter().map(|i| i.cuts().iter().map(|strays| i.model(*strays)).collect()).collect();
+            Models { band: band.map(|t| t.join().unwrap_or_default()), items }
+        });
         log::info!("Dynamic Lyrics: the band of the house built in {:.0} ms", started.elapsed().as_secs_f32() * 1e3);
         all
     })
 }
 
-/// The band as the graphics card knows it.
+/// Has the band modelled if a film plays in their house, on whatever thread this is.
+pub fn wake(film: &Film) {
+    if film.theme.is_some() {
+        models();
+    }
+}
+
+/// The band and what is about them as the graphics card knows it.
 #[derive(Clone, Copy, Debug)]
 pub struct Crew {
     meshes: [[MeshId; 4]; 4],
+    pub lamp: MeshId,
+    pub hat: MeshId,
+    pub flag: MeshId,
+    pub drape: MeshId,
+    /// The short one and the long one.
+    pub hands: [MeshId; 2],
 }
 
 impl Crew {
@@ -577,21 +703,56 @@ impl Crew {
         let models = models();
         let meshes = [0, 1, 2, 3].map(|who| {
             [0, 1, 2, 3].map(|of| {
-                let cuts: Vec<(&Mesh, f32)> = models[who].iter().zip(CUTS).filter_map(|(m, strays)| Some((m.get(of)?, strays * 0.5))).collect();
+                let cuts: Vec<(&Mesh, f32)> = models.band[who].iter().zip(CUTS).filter_map(|(m, strays)| Some((m.get(of)?, strays * 0.5))).collect();
                 engine.add_cuts(&cuts)
             })
         });
-        Self { meshes }
+        let mut item = |i: Item| {
+            let cuts: Vec<(&Mesh, f32)> = models.items[i as usize].iter().zip(i.cuts().iter().copied()).collect();
+            engine.add_cuts(&cuts)
+        };
+        Self {
+            meshes,
+            lamp: item(Item::Lamp),
+            hat: item(Item::Hat),
+            flag: item(Item::Flag),
+            drape: item(Item::Drape),
+            hands: [item(Item::Hour), item(Item::Minute)],
+        }
     }
 
-    pub fn has(&self, id: MeshId) -> bool {
-        self.meshes.iter().flatten().any(|m| *m == id)
+    /// What one of its meshes is called, for whoever checks the staging.
+    pub fn name(&self, id: MeshId) -> Option<&'static str> {
+        let items = [(self.lamp, "lamp"), (self.hat, "hat"), (self.flag, "flag"), (self.drape, "curtain"), (self.hands[0], "hand"), (self.hands[1], "hand")];
+        items.into_iter().find(|i| i.0 == id).map(|i| i.1).or_else(|| self.meshes.iter().flatten().any(|m| *m == id).then_some("robot"))
     }
 
-    /// Puts one of them down: its feet at `foot`, `size` times as large as it was made.
+    /// The box one of its meshes hides things behind, all four of a robot the same one.
+    pub fn bounds(&self, id: MeshId) -> Option<(Vec3, Vec3)> {
+        Some(match self.name(id)? {
+            "robot" => (v(-0.8, 0.0, -0.5), v(0.8, 3.1, 0.55)),
+            "lamp" => (v(-0.31, -1.0, -0.31), v(0.31, -0.75, 0.31)),
+            "hat" => (v(-0.35, 0.0, -0.35), v(0.35, 1.0, 0.35)),
+            "flag" => (v(-0.44, -1.0, -0.01), v(0.44, 0.0, 0.01)),
+            "curtain" => (v(-0.5, -0.5, 0.0), v(0.5, 0.5, 1.0)),
+            _ => (v(-0.13, -0.2, -1.0), v(0.13, 1.0, 0.0)),
+        })
+    }
+
+    /// Puts one of them down: its feet at `foot`, `size` times as large as it was made, turned
+    /// `yaw` to the left.
     #[allow(clippy::too_many_arguments)]
     pub fn stand(&self, list: &mut List, who: Who, foot: Vec3, yaw: f32, size: f32, paint: &Paint, seed: f32) {
-        let m = Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_y(yaw), foot);
+        self.put(list, who, Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_y(yaw), foot), paint, seed);
+    }
+
+    /// The same, turned any way: for one that is seen only in part.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bust(&self, list: &mut List, who: Who, foot: Vec3, turn: Quat, size: f32, paint: &Paint, seed: f32) {
+        self.put(list, who, Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, foot), paint, seed);
+    }
+
+    fn put(&self, list: &mut List, who: Who, m: Mat4, paint: &Paint, seed: f32) {
         let k = Who::ALL.iter().position(|w| *w == who).unwrap_or(0);
         for (of, mesh) in self.meshes[k].into_iter().enumerate() {
             let mut b = Body::new(m);
@@ -700,13 +861,21 @@ pub mod tests {
     impl Crew {
         /// Meshes that are only numbers.
         pub fn numbered(from: u32) -> Self {
-            Self { meshes: [0, 1, 2, 3].map(|w| [0, 1, 2, 3].map(|of| MeshId(from + w * 4 + of))) }
+            let item = |i: u32| MeshId(from + 16 + i);
+            Self {
+                meshes: [0, 1, 2, 3].map(|w| [0, 1, 2, 3].map(|of| MeshId(from + w * 4 + of))),
+                lamp: item(0),
+                hat: item(1),
+                flag: item(2),
+                drape: item(3),
+                hands: [item(4), item(5)],
+            }
         }
     }
 
     #[test]
     fn everyone_is_whole() {
-        for (who, cuts) in Who::ALL.iter().zip(models()) {
+        for (who, cuts) in Who::ALL.iter().zip(&models().band) {
             let mut before = usize::MAX;
             for (k, cut) in cuts.iter().enumerate() {
                 assert_eq!(cut.len(), 4);
@@ -727,6 +896,23 @@ pub mod tests {
                         assert!((0.0..=1.0).contains(&v.uv[1]));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn what_lies_about_is_whole() {
+        let crew = Crew::numbered(0);
+        let ids = [crew.lamp, crew.hat, crew.flag, crew.drape, crew.hands[0], crew.hands[1]];
+        for ((item, cuts), id) in Item::ALL.iter().zip(&models().items).zip(ids) {
+            assert_eq!(cuts.len(), item.cuts().len());
+            let (a, b) = crew.bounds(id).unwrap();
+            for mesh in cuts {
+                println!("{item:?}: {} triangles", mesh.indices.len() / 3);
+                assert!(!mesh.indices.is_empty() && mesh.indices.len() < 4500, "{item:?} has {} corners", mesh.indices.len());
+                let (lo, hi) = mesh.bounds();
+                // The wire of a lamp hides nothing.
+                assert!(lo.cmpge(a - 0.03).all() && hi.min(v(9.0, if *item == Item::Lamp { -0.75 } else { 9.0 }, 9.0)).cmple(b + 0.03).all(), "{item:?} reaches from {lo} to {hi}");
             }
         }
     }

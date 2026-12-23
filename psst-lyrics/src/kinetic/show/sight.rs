@@ -56,6 +56,9 @@ impl Lump {
         if [kit.pipe, kit.arch, kit.gothic, kit.hoop, kit.donut, kit.frame, kit.ray, kit.frond].contains(&mesh) || m.determinant().abs() < 1e-9 {
             return None;
         }
+        if let Some((lo, hi)) = kit.crew.and_then(|c| c.bounds(mesh)) {
+            return Some(Self::new(m, lo, hi));
+        }
         let half = Vec3::new(0.5, 0.5, if mesh == kit.quad { 0.01 } else { 0.5 });
         let mut lump = Self::new(m, -half, half);
         lump.round = [kit.drum, kit.ball, kit.puff, kit.cone].contains(&mesh);

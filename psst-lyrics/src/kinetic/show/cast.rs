@@ -10,6 +10,7 @@ use crate::kinetic::{
     film::*,
     genre::Genre,
     lexicon,
+    theme::Theme,
 };
 use crate::tongue;
 
@@ -44,10 +45,16 @@ pub enum World {
     Den,
     /// An open road to a low sun.
     Road,
+    /// A pizzeria after closing, for songs about its robots: the hall where the parties are,
+    /// the show stage, the passage at the back, and the room with the monitors.
+    Parlour,
+    Showtime,
+    Passage,
+    Office,
 }
 
 impl World {
-    pub const ALL: [World; 14] = [
+    pub const ALL: [World; 18] = [
         World::Studio,
         World::City,
         World::Tunnel,
@@ -62,11 +69,21 @@ impl World {
         World::Rave,
         World::Den,
         World::Road,
+        World::Parlour,
+        World::Showtime,
+        World::Passage,
+        World::Office,
     ];
 
     /// Whether the page's own colour fills it, rather than the dark.
     pub fn flat(self) -> bool {
         matches!(self, World::Studio | World::Wall | World::Sky | World::Road)
+    }
+
+    /// Whether it is a room of the house that keeps its robots: no song plays there but those
+    /// that are about it.
+    pub fn haunted(self) -> bool {
+        matches!(self, World::Parlour | World::Showtime | World::Passage | World::Office)
     }
 }
 
@@ -139,6 +156,9 @@ fn places(genre: Genre) -> &'static [(World, f32, f32)] {
 /// The worlds that suit a film: for its verses, its choruses, and the parts between.
 fn worlds(film: &Film, rng: &mut Rng) -> [World; 5] {
     use World::*;
+    if let Some(Theme::NightShift) = film.theme {
+        return [Parlour, Showtime, Passage, Office, Office];
+    }
     let energy = if film.music.energy.is_empty() {
         0.5
     } else {
@@ -321,7 +341,7 @@ pub fn cast(film: &Film) -> Cast {
             Page::Spell => Some(Staging::Spell),
             Page::Heavy => Some(Staging::Heavy),
             _ if shot.words.is_empty() => Some(Staging::Vista),
-            Page::Portrait if !matches!(world, World::Tunnel | World::Nave) => Some(Staging::Portrait),
+            Page::Portrait if !matches!(world, World::Tunnel | World::Nave) && film.theme.is_none() => Some(Staging::Portrait),
             Page::Quiet => Some(Staging::Quiet),
             _ => None,
         };
@@ -329,7 +349,8 @@ pub fn cast(film: &Film) -> Cast {
         // Never the first or the last of a world, so that it is seen to begin and to end in it;
         // and never two running.
         let shots = &cast.acts[act].shots;
-        let room_apart = i > shots.start && i + 1 < shots.end && since_apart >= 1;
+        // A song that plays in a house of its own never leaves it.
+        let room_apart = i > shots.start && i + 1 < shots.end && since_apart >= 1 && film.theme.is_none();
         let len = shot.end - shot.start;
         let mut apart = None;
         // A quiet line sung again and again is not the same picture again and again: another
@@ -443,7 +464,7 @@ fn take(film: &Film, world: World, len: f32, first: bool, on: bool, before: &[St
         (Vista, if matches!(world, World::Room | World::Studio) { 1.0 } else { 1.7 } * if on { 1.0 } else { 1.5 }),
         (Break, if len > 2.4 && !title_near(before) { 0.45 } else { 0.0 }),
     ];
-    if !first {
+    if !first && film.theme.is_none() {
         fit.extend([
             (Faces, if film.photos() == 0 { 0.5 } else { 1.5 }),
             (Record, if len > 1.5 { 0.9 } else { 0.0 }),
@@ -549,8 +570,12 @@ pub fn room(world: World, staging: Staging) -> f32 {
         (World::Room, Queue | Corridor | Track | Stairs) => 0.0,
         (World::Room, Ring | Cube | Tower) => 0.6,
         (World::Water, Floor | Cube) => 0.0,
-        (World::Stage, Queue | Corridor | Track | Stairs | Floor) => 0.0,
-        (World::Screens, Queue | Corridor | Stairs | Track) => 0.0,
+        (World::Stage | World::Showtime, Queue | Corridor | Track | Stairs | Floor) => 0.0,
+        (World::Screens | World::Office, Queue | Corridor | Stairs | Track) => 0.0,
+        // Nothing as large as a wall between the reader and who is there.
+        (World::Parlour | World::Showtime | World::Passage | World::Office, Track | Ring | Cube | Stairs) => 0.0,
+        (World::Passage, Queue | Corridor) => 1.8,
+        (World::Passage, Floor) => 0.5,
         (World::Blocks, Floor | Track) => 0.0,
         _ => 1.0,
     }
@@ -666,6 +691,12 @@ mod tests {
             assert_eq!(is.staging.apart(), is.apart.is_some());
         }
         assert!(takes.acts.iter().all(|a| takes.parts[a.shots.start].apart.is_none()));
+        // A song about the house stays in it.
+        let mut night = film.clone();
+        night.theme = Some(Theme::NightShift);
+        let shift = super::cast(&night);
+        assert!(shift.acts.iter().all(|a| a.world.haunted()) && shift.parts.iter().all(|p| p.apart.is_none()));
+        assert!(cast.acts.iter().all(|a| !a.world.haunted()));
         // The same film is always played the same way.
         let again = super::cast(&film);
         assert!(cast.parts.iter().zip(&again.parts).all(|(a, b)| a.staging == b.staging && a.seed == b.seed));

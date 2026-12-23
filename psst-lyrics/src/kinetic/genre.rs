@@ -90,6 +90,8 @@ pub enum Thing {
     Phone,
     Photos,
     Pole,
+    /// One of the band of a house that has one: see `show/crew.rs`.
+    Robot,
     Speakers,
     Television,
     Tree,
@@ -352,7 +354,7 @@ impl Genre {
 }
 
 impl Thing {
-    pub const ALL: [Thing; 30] = [
+    pub const ALL: [Thing; 31] = [
         Thing::Amp,
         Thing::Arcade,
         Thing::Barrier,
@@ -379,6 +381,7 @@ impl Thing {
         Thing::Phone,
         Thing::Photos,
         Thing::Pole,
+        Thing::Robot,
         Thing::Speakers,
         Thing::Television,
         Thing::Tree,
