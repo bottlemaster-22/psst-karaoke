@@ -12,13 +12,13 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
     clay::{v, Clay, Key, Pen},
-    motion::rand,
+    motion::{lerp, out, rand, sat},
     world::{luma, mix, mul, Tones},
 };
 use crate::kinetic::film::Film;
 use crate::space::{
     mesh::{self, Mesh, Vertex},
-    Act, Body, Engine, Globals, How, List, MeshId, Post, Stuff,
+    Act, Body, Camera, Engine, Globals, How, List, MeshId, Post, Stuff,
 };
 
 /// Who there is.
@@ -51,10 +51,6 @@ impl Who {
         }
     }
 }
-
-/// How high the tallest of them stands, and how far it reaches to each side of its middle.
-pub const TALL: f32 = 3.5;
-pub const WIDE: f32 = 1.15;
 
 /// What each is made of: the shell and its trimmings, what is bone or black, steel, and light.
 const SHELL: usize = 0;
@@ -213,6 +209,7 @@ fn eye(c: &mut Clay, s: f32, e: &Eye) {
 }
 
 /// A ring of soft balls: wool, pearls, a pompom's fringe.
+#[allow(clippy::too_many_arguments)]
 fn string(c: &mut Clay, pen: Pen, mid: Vec3, reach: [f32; 2], n: usize, r: f32, uneven: f32, seed: u32) {
     for i in 0..n {
         let (s, z) = ((i as f32 + 0.3 * uneven * (rand(seed, i as u32) - 0.5)) / n as f32 * TAU).sin_cos();
@@ -743,16 +740,32 @@ impl Crew {
     /// `yaw` to the left.
     #[allow(clippy::too_many_arguments)]
     pub fn stand(&self, list: &mut List, who: Who, foot: Vec3, yaw: f32, size: f32, paint: &Paint, seed: f32) {
-        self.put(list, who, Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_y(yaw), foot), paint, seed);
+        self.put(list, who, Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_y(yaw), foot), paint, seed, 1.0);
     }
 
     /// The same, turned any way: for one that is seen only in part.
     #[allow(clippy::too_many_arguments)]
     pub fn bust(&self, list: &mut List, who: Who, foot: Vec3, turn: Quat, size: f32, paint: &Paint, seed: f32) {
-        self.put(list, who, Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, foot), paint, seed);
+        self.put(list, who, Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, foot), paint, seed, 1.0);
     }
 
-    fn put(&self, list: &mut List, who: Who, m: Mat4, paint: &Paint, seed: f32) {
+    /// One of them at the lens, `since` it went for it.
+    pub fn pounce(&self, list: &mut List, who: Who, camera: &Camera, since: f32, paint: &Paint) {
+        const BIG: f32 = 2.6;
+        let [right, up, fwd] = camera.axes();
+        // From down the hall to where its face is all there is to see.
+        let far = lerp(12.0, BIG * (0.62 / camera.spread.max(0.2)).max(1.18), out(sat(since / 0.2)));
+        let tick = (since * 34.0).max(0.0) as u32;
+        let shaken = |k: u32| (rand(tick, k) - 0.5) * 0.17;
+        let foot = camera.eye + fwd * far + right * shaken(1) + up * (shaken(2) - (2.36 + who.neck()) * BIG);
+        let m = Mat4::from_cols((right * BIG).extend(0.0), (up * BIG).extend(0.0), (-fwd * BIG).extend(0.0), foot.extend(1.0)) * Mat4::from_rotation_z(shaken(3) * 0.4);
+        let paint = Paint { keep: paint.keep.max(0.34), glow: paint.glow * 1.5, ..*paint };
+        self.put(list, who, m, &paint, 0.37, 2.0);
+    }
+
+    /// `act`: 1 for one that goes about its business, 2 for one that does not.
+    #[allow(clippy::too_many_arguments)]
+    fn put(&self, list: &mut List, who: Who, m: Mat4, paint: &Paint, seed: f32, act: f32) {
         let k = Who::ALL.iter().position(|w| *w == who).unwrap_or(0);
         for (of, mesh) in self.meshes[k].into_iter().enumerate() {
             let mut b = Body::new(m);
@@ -767,7 +780,7 @@ impl Crew {
             };
             b.fx[1] = if of == LIGHT { 0.5 } else { 0.0 };
             b.fx[3] = seed;
-            b.act = [Act::Crew as u32 as f32, seed, 1.0, who.neck()];
+            b.act = [Act::Crew as u32 as f32, seed, act, who.neck()];
             list.push(mesh, if of == LIGHT { How::SET } else { How::SOLID }, b);
         }
     }

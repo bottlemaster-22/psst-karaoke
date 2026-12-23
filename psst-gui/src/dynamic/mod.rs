@@ -255,6 +255,7 @@ impl Dynamic {
         if film.version != kinetic::FILM_VERSION {
             return None;
         }
+        kinetic::wake(&film);
         let pictures = film
             .pictures
             .iter()

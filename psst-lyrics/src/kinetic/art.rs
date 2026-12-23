@@ -17,6 +17,7 @@ use super::{
     film::*,
     genre::Genre,
     lexicon,
+    theme::Theme,
 };
 use crate::{
     cover::Cover,
@@ -429,9 +430,11 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
     if !film.schemes.is_empty() {
         film.worlds = worlds_for(&film.scenes);
     }
-    film.typo = match film.genre {
-        Some(genre) => typo_of(genre, &mut rng),
-        None => typo_for(film.look, film.mood, &mut rng),
+    film.typo = match (film.theme, film.genre) {
+        // Like the bills of the house, and a note somebody typed for whoever has the next shift.
+        (Some(Theme::NightShift), _) => Typo { big: Face::Anton, key: Face::Anton, small: Face::SpecialElite, flair: Face::Shrikhand, glow: true },
+        (None, Some(genre)) => typo_of(genre, &mut rng),
+        (None, None) => typo_for(film.look, film.mood, &mut rng),
     };
     speak(film);
     plan_pages(film, &mut rng);

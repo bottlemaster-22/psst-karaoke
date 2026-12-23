@@ -17,6 +17,7 @@ use super::{
     motion::{either, rand},
     sight::judge,
     station::{Come, Finish, Go, Knock, Look, Piece, Prop, Station, Travel},
+    watch,
     world::{luma, Tones},
 };
 use crate::{
@@ -270,7 +271,7 @@ impl Stager<'_> {
         let mut safe: [f32; 4] = match self.world {
             World::Stage => [-0.84, -0.6, 0.84, 0.84],
             // Over them the band looks on.
-            World::Showtime => [-0.88, -0.84, 0.88, 0.34],
+            World::Showtime => [-0.84, -0.7, 0.84, 0.36],
             _ => [-0.84, -0.7, 0.84, 0.78],
         };
         if self.thrown_in() {
@@ -302,6 +303,7 @@ impl Stager<'_> {
             ground: 0.0,
             tones: Default::default(),
             dark: 0.0,
+            pounce: None,
         }
     }
 
@@ -2237,10 +2239,45 @@ impl Stager<'_> {
         st
     }
 
-    fn outro(&mut self) -> Station {
-        let mut st = self.title();
+    /// The shift is over: five turns to six, and under it is what was played.
+    fn dawn(&mut self) -> Station {
+        let mut st = self.blank();
+        let name = title_words(&self.film.title);
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let on = self.shot.start + 0.1;
+        let turns = self.shot.start + watch::LAST;
+        let by = self.plaque(&mut st, &words, Mat4::from_translation(Vec3::new(0.0, 0.15, 1.1)), 6.5, 9.0, turns + 0.7, 0.08, false);
         for p in &mut st.pieces {
-            p.on += 0.2;
+            p.finish = self.style.minor;
+            p.come = Come::Fade;
+        }
+        let from = st.pieces.len();
+        let m = Mat4::from_translation(Vec3::new(0.0, by + 0.65, 0.0));
+        // Somebody who wants it still sees how it ends.
+        if !self.calm {
+            self.plaque(&mut st, &["5AM"], m, 8.0, 2.4, on, 0.0, true);
+            for p in &mut st.pieces[from..] {
+                p.come = Come::Flicker;
+                p.off = turns;
+                p.go = Go::Cut;
+            }
+        }
+        let six = st.pieces.len();
+        self.plaque(&mut st, &["6AM"], m, 8.0, 2.4, turns, 0.0, true);
+        for p in &mut st.pieces[six..] {
+            p.come = Come::Hit;
+        }
+        let all = 0..st.points.len();
+        self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
+        self.round_about(&mut st, from);
+        st.safe = [-0.7, -0.62, 0.7, 0.66];
+        st
+    }
+
+    fn outro(&mut self) -> Station {
+        let mut st = if self.film.theme.is_some() { self.dawn() } else { self.title() };
+        for p in &mut st.pieces {
+            p.on += if self.film.theme.is_some() { 0.0 } else { 0.2 };
         }
         let side = self.side(3);
         st.angle = [angle(side * 14.0, 4.0, 0.0, 0.46), angle(side * -16.0, -14.0, 0.0, 0.46)];

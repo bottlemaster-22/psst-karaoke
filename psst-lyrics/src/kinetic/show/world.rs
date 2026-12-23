@@ -208,11 +208,16 @@ impl Builder<'_> {
         b
     }
 
-    /// The box round every line and the camera's way past them.
+    /// The box round every line and the camera's way past them. What stands round it is some way
+    /// off, so of a wide word only what reaches farther than that counts.
     pub(super) fn extent(&self) -> (Vec3, Vec3) {
-        self.clear.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), c| {
-            (a.min(c.0).min(c.2), b.max(c.0).max(c.2))
-        })
+        const OFF: f32 = 1.5;
+        let ways = self.clear.iter().flat_map(|c| [c.0, c.2]);
+        let words = self.stations.iter().filter(|s| s.apart.is_none()).flat_map(|s| &s.pieces).flat_map(|p| {
+            let m = p.middle();
+            p.corners().map(move |c| c - (c - m).clamp_length_max(OFF))
+        });
+        ways.chain(words).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(p), b.max(p)))
     }
 
     /// Rows of the same words over and over on the plane through `m`, painted flat: a wall

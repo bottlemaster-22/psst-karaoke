@@ -193,7 +193,9 @@ struct Posed {
 fn crew(in: VIn) -> Posed {
     let bone = in.uv.x;
     let seed = in.act.y * 61.0;
-    let much = in.act.z * g.song.z;
+    let much = min(in.act.z, 1.0) * g.song.z;
+    // It has gone for whoever watches: jaw down, arms out.
+    let wild = step(1.5, in.act.z);
     let up = in.act.w;
     let n = floor(g.beat.y);
     let f = fract(g.beat.y);
@@ -218,7 +220,7 @@ fn crew(in: VIn) -> Posed {
         } else if (bone > 3.5) {
             // The jaw drops on some beats and falls shut again.
             let says = step(0.4, hash1(n * 1.7 + seed));
-            let open = much * (0.03 + 0.34 * loud * says * exp(-f * 4.2) * smoothstep(0.0, 0.06, f));
+            let open = much * (0.03 + 0.34 * loud * says * exp(-f * 4.2) * smoothstep(0.0, 0.06, f)) + wild * (0.6 + 0.12 * sin(g.beat.x * 63.0));
             let hinge = vec3<f32>(0.0, HINGE.x + up, HINGE.y);
             p = about_x(p - hinge, open) + hinge;
             q = about_x(q, open);
@@ -235,8 +237,8 @@ fn crew(in: VIn) -> Posed {
         // The arms swing a little, one forward as the other goes back.
         let s = select(-1.0, 1.0, bone < 1.5);
         let joint = vec3<f32>(SHOULDER.x * s, SHOULDER.y, 0.0);
-        let swing = -much * s * 0.13 * servo(n, f, seed + 11.0) - much * 0.05 * g.beat.z * loud;
-        let lift = much * s * 0.045 * g.beat.z * loud;
+        let swing = -much * s * 0.13 * servo(n, f, seed + 11.0) - much * 0.05 * g.beat.z * loud - wild * (1.9 + 0.1 * sin(g.beat.x * 47.0 + s));
+        let lift = much * s * 0.045 * g.beat.z * loud + wild * s * 0.35;
         p = about_z(about_x(p - joint, swing), lift) + joint;
         q = about_z(about_x(q, swing), lift);
     }
@@ -491,6 +493,8 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
     let uv_y = dpdy(in.uv.xy);
     let wide = abs(world_x) + abs(world_y);
 
+    // Print on the picture, marked as such by a distance nothing has.
+    if (kind == 15) { return vec4<f32>(in.color.rgb, 2000.0); }
     // Too close to the lens, or on its way out: it comes apart grain by grain.
     let speck = grainy(pix);
     if (far < g.eye.w * (0.55 + 0.9 * speck)) { discard; }

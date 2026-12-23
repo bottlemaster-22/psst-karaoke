@@ -21,7 +21,7 @@ pub use director::{direct, FilmInput, PictureInput};
 pub use film::*;
 pub use genre::About;
 pub(crate) use show::crew::lineup;
-pub use show::{current_shot, Options, Pace};
+pub use show::{current_shot, wake, Options, Pace};
 
 use crate::{
     clock::Clock,

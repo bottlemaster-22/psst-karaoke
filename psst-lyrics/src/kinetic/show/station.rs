@@ -11,6 +11,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
     camera::{frame, Angle, Pose},
+    crew::Who,
     letters::{Make, Word},
     motion::{lerp, sat, smooth, smoother},
     staging::Staging,
@@ -370,6 +371,8 @@ pub struct Station {
     /// Its colours, and how far the lights go down for it.
     pub tones: Tones,
     pub dark: f32,
+    /// Who comes at the camera as it ends.
+    pub pounce: Option<Who>,
 }
 
 impl Piece {

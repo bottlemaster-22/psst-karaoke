@@ -12,6 +12,7 @@ use crate::kinetic::{
     lexicon,
     theme::Theme,
 };
+use super::crew::Who;
 use crate::tongue;
 
 /// The places a film can play in.
@@ -114,6 +115,8 @@ pub struct Part {
     pub apart: Option<u8>,
     /// Several cameras cover it, cut from one to the next.
     pub covered: bool,
+    /// As it ends, one of the band comes at the camera.
+    pub pounce: Option<Who>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -448,9 +451,39 @@ pub fn cast(film: &Film) -> Cast {
             },
             apart,
             covered,
+            pounce: None,
         });
     }
+    if film.theme.is_some() {
+        pounces(&mut cast, film);
+    }
     cast
+}
+
+/// Nobody sings, the camera looks round, all is quiet: just before the voice is back one of
+/// the band is right at the lens. That is only good if it is rare.
+fn pounces(cast: &mut Cast, film: &Film) {
+    let mut last = 0.0;
+    let mut quiet: Option<f32> = None;
+    for i in 0..cast.parts.len().saturating_sub(1) {
+        let shot = &film.shots[i];
+        if !matches!(cast.parts[i].staging, Staging::Vista | Staging::Break) {
+            quiet = None;
+            continue;
+        }
+        let from = *quiet.get_or_insert(shot.start);
+        let back = !film.shots[i + 1].words.is_empty();
+        if back && shot.end - from > 3.2 && shot.end - shot.start > 0.9 && shot.end - last > 40.0 {
+            last = shot.end;
+            let p = &mut cast.parts[i];
+            p.pounce = Some(Who::ALL[p.seed as usize % 4]);
+            if p.staging == Staging::Break {
+                // No words in its way.
+                (p.staging, p.key) = (Staging::Vista, i);
+            }
+            cast.parts[i + 1].cut = true;
+        }
+    }
 }
 
 /// What a take without words shows: the place itself, or something cut to, never the same
@@ -574,6 +607,9 @@ pub fn room(world: World, staging: Staging) -> f32 {
         (World::Screens | World::Office, Queue | Corridor | Stairs | Track) => 0.0,
         // Nothing as large as a wall between the reader and who is there.
         (World::Parlour | World::Showtime | World::Passage | World::Office, Track | Ring | Cube | Stairs) => 0.0,
+        // A tower asks for a high ceiling, and stands before whoever is there.
+        (World::Passage, Tower) => 0.15,
+        (World::Parlour | World::Showtime | World::Office, Tower) => 0.45,
         (World::Passage, Queue | Corridor) => 1.8,
         (World::Passage, Floor) => 0.5,
         (World::Blocks, Floor | Track) => 0.0,

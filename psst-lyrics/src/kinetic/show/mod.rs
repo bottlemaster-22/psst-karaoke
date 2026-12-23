@@ -23,6 +23,7 @@ mod station;
 mod still;
 mod takes;
 mod walk;
+mod watch;
 mod world;
 
 use std::{
@@ -32,6 +33,7 @@ use std::{
 
 use glam::Vec3;
 
+pub use self::crew::wake;
 use self::{
     camera::Pose,
     cast::{cast, Act, Cast, World},
@@ -368,6 +370,7 @@ impl Show {
             }
             stager.throw_in(&mut st, until);
             st.shot = i;
+            st.pounce = part.pounce;
             st.tones = own;
             st.dark = if heavy { 1.0 } else { 0.0 };
             stations.push(st);
@@ -644,6 +647,30 @@ impl Show {
                 break;
             }
         }
+        let mut jump = 0.0;
+        if let (Some(who), Some(crew), false) = (st.pounce, self.kit.crew, calm || options.no_flashes) {
+            let from = st.end - watch::POUNCE;
+            if t >= from {
+                crew.pounce(&mut self.list, who, &camera, t - from, &crew::Paint::new(&st.tones));
+                busy = busy.max(st.end);
+                jump = 1.0;
+            } else {
+                soon = soon.min(from);
+            }
+        }
+        if film.theme.is_some() {
+            let now = if calm { air + watch::LAST } else { t };
+            let w = watch::Watch {
+                over: now / watch::dawn(film),
+                room: act.world,
+                line: index,
+                loud,
+                lit: calm || (t * 0.9).fract() < 0.62,
+                ink: st.tones.ink,
+                pop: st.tones.pop,
+            };
+            watch::print(&mut self.list, &self.kit, &mut self.letters, text, engine, &camera, aspect, &w);
+        }
         self.list.seal();
 
         // Light, air and film.
@@ -737,7 +764,26 @@ impl Show {
             post.broken[1] = torn * 0.6;
         }
         wipe(&mut post, acts, film, on, t, motion);
-        if film.look == Look::Film || (act.role == Role::Intro && on == 0) {
+        if film.theme.is_some() {
+            // Another camera: for a moment its picture has not settled.
+            let since = t - st.start;
+            if st.travel == Travel::Cut && motion > 0.0 && !options.no_flashes && (0.0..0.2).contains(&since) {
+                let k = 1.0 - since / 0.2;
+                post.broken[1] = post.broken[1].max(0.5 * k * k);
+                post.broken[0] += 0.02 * k;
+                post.shade[3] *= 1.0 + 3.0 * k;
+            }
+            post.broken[0] += 0.012 * jump;
+            post.broken[1] = post.broken[1].max(0.16 * jump);
+            post.shade[3] *= 1.0 + jump;
+            // The sun is up.
+            let up = if act.role == Role::Outro { smooth(sat((t - st.start - watch::LAST) / 1.4 + f32::from(u8::from(calm)) * 2.0)) } else { 0.0 };
+            for (c, k) in [(&mut g.key, 0.9), (&mut g.high, 1.8), (&mut g.low, 1.4)] {
+                for (v, warm) in c[..3].iter_mut().zip([1.0, 0.86, 0.66]) {
+                    *v *= 1.0 + k * up * warm;
+                }
+            }
+        } else if film.look == Look::Film || (act.role == Role::Intro && on == 0) {
             post.broken[2] = 0.055;
         }
 

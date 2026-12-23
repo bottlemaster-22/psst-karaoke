@@ -118,7 +118,12 @@ fn fs_up(in: Full) -> @location(0) vec4<f32> {
 }
 
 // How far out of focus something `depth` away is, 0..1 of the most the lens blurs.
+// Farther off than anything is: not in the scene but printed on the picture, whatever the
+// lens and the camera do. It holds for the edge of a letter as well, where samples are mixed.
+const PRINT: f32 = 450.0;
+
 fn blur_of(depth: f32) -> f32 {
+    if (depth > PRINT) { return 0.0; }
     return sat(abs(1.0 / o.lens.x - 1.0 / max(depth, 0.05)) * o.lens.y);
 }
 
@@ -193,19 +198,20 @@ fn fs_final(in: Full) -> @location(0) vec4<f32> {
         let before = was.xy / max(was.w, 0.05) * vec2<f32>(0.5, -0.5) + 0.5;
         way = (uv - before) * o.lens.w;
     }
-    way = way + (uv - 0.5) * o.bloom.w;
+    way = (way + (uv - 0.5) * o.bloom.w) * step(first.a, PRINT);
     let aspect = o.size.x / max(o.size.y, 1.0);
     let len = length(way * vec2<f32>(aspect, 1.0));
     way = way * min(1.0, 0.16 / max(len, 1e-5));
     let smeared = len > 1.5 / max(o.size.y, 1.0);
     if (smeared) {
         let j = grainy(pix) - 0.5;
-        c = vec3<f32>(0.0);
+        var all = vec4<f32>(0.0);
         for (var i = 0; i < 9; i = i + 1) {
             let k = (f32(i) + 0.5 + j) / 9.0 - 0.5;
-            c = c + textureSampleLevel(src, smp, uv + way * k, 0.0).rgb;
+            let s = textureSampleLevel(src, smp, uv + way * k, 0.0);
+            all = all + vec4<f32>(s.rgb, 1.0) * step(s.a, PRINT);
         }
-        c = c / 9.0;
+        c = select(first.rgb, all.rgb / max(all.a, 1.0), all.a > 0.5);
     }
     if (o.broken.x > 0.0 && !smeared) {
         // Colours part toward the corners.

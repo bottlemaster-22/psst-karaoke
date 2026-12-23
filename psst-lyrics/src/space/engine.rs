@@ -74,6 +74,9 @@ pub enum Stuff {
     Vinyl = 13,
     /// Felt and paint that have seen better days.
     Worn = 14,
+    /// No thing at all but print on the picture: its own colour whatever the light, and sharp
+    /// however fast the camera goes.
+    Overlay = 15,
 }
 
 /// Things made of light or air rather than matter.
@@ -129,6 +132,8 @@ impl How {
     /// Solid, but too far or too flat to be worth a shadow.
     pub const SET: How = How { clear: false, casts: false, mirrored: true };
     pub const CLEAR: How = How { clear: true, casts: false, mirrored: false };
+    /// On the picture rather than there: for [`Stuff::Overlay`].
+    pub const OVERLAY: How = How { clear: false, casts: false, mirrored: false };
     /// Light bright enough to see in the floor.
     pub const LIGHT: How = How { clear: true, casts: false, mirrored: true };
 }

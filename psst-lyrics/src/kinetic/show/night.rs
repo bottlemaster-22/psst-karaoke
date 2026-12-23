@@ -9,6 +9,7 @@ use super::{
     gear::{self, Coat},
     letters::Make,
     motion::rand,
+    watch::dawn,
     world::{four, lettering, luma, mix, mul, near, poster, rx, ry, rz, Builder, Rig, Tones},
 };
 use crate::{
@@ -243,7 +244,7 @@ pub fn clock(b: &mut Builder, at: Vec3, turn: Quat, r: f32) {
         let k = r * (0.84 - long * 0.5);
         b.solid(kit.cube, How::SET, on(a.sin() * k, a.cos() * k, 0.075), turn * Quat::from_rotation_z(-a), Vec3::new(r * if i % 3 == 0 { 0.07 } else { 0.035 }, r * long, 0.01), [0.01; 3], [0.01; 3], Stuff::Matte, 0.0);
     }
-    let long = b.film.duration.max(20.0);
+    let long = dawn(b.film);
     let pi = std::f32::consts::PI;
     for (hand, size, speed, z) in [(crew.hands[0], 0.56, HOURS / 12.0 * pi * 2.0 / long, 0.1), (crew.hands[1], 0.8, HOURS * pi * 2.0 / long, 0.12)] {
         let body = b.solid(hand, How::SET, on(0.0, 0.0, z), turn, Vec3::new(r * size, r * size, 0.02), [0.01; 3], [0.01; 3], Stuff::Gloss, 0.3);
@@ -455,6 +456,7 @@ fn bulbs(b: &mut Builder, h: &House, words: &str, m: Mat4, width: f32, high: f32
 }
 
 /// Curtains from `x0` to `x1`, their folds `deep`, at `z`, hung from `top`.
+#[allow(clippy::too_many_arguments)]
 fn curtain(b: &mut Builder, h: &House, x0: f32, x1: f32, z: f32, top: f32, foot: f32, part: Option<f32>) {
     let kit = *b.kit;
     let Some(crew) = kit.crew else { return };
@@ -624,7 +626,7 @@ fn walls(b: &mut Builder, h: &House, a: Vec3, c: Vec3, seed: u32) {
             } else if r < 0.8 {
                 let p = on(0.9, 0.95, 0.02);
                 if b.free(p, 0.7) {
-                    grille(b, h, p, turn, k % 2 == 0);
+                    grille(b, h, p, turn, k.is_multiple_of(2));
                 }
                 x += 2.3;
             } else {
@@ -774,7 +776,7 @@ pub fn corridor(b: &mut Builder) -> Rig {
     let cold = mix([0.75, 0.95, 1.0], full(t.pop2), 0.3);
     let (lo, hi) = b.extent();
     let mid = (lo.x + hi.x) * 0.5;
-    let half = ((hi.x - lo.x) * 0.5 + 1.5).clamp(4.1, 9.0);
+    let half = ((hi.x - lo.x) * 0.5 + 1.3).clamp(4.1, 18.0);
     let top = (hi.y + 1.4).max(5.6);
     let (from, to) = (hi.z + 9.0, lo.z - 17.0);
     let zm = (from + to) * 0.5;
@@ -832,7 +834,7 @@ pub fn corridor(b: &mut Builder) -> Rig {
             let m = Mat4::from_rotation_translation(turn, on(0.0, high + 0.62, 0.08));
             let plate = on(0.0, high + 0.62, 0.04);
             b.solid(kit.block, How::SET, plate, turn, Vec3::new(2.3, 0.52, 0.06), h.soot, h.soot, Stuff::Gloss, 0.3);
-            let exit = which % 5 == 0;
+            let exit = which.is_multiple_of(5);
             let c = if exit { [1.0, 0.1, 0.06] } else { mul(h.bone, 1.2) };
             b.sign(if exit { "EXIT" } else { DOORS[which % 6] }, if exit { Face::Anton } else { Face::SpecialElite }, Make::Flat, m, 2.0, if exit { 0.36 } else { 0.2 }, c, if exit { 2.2 } else { 0.5 }, 0.0);
             // Whoever is behind it, one step out of the dark, or only the eyes.
