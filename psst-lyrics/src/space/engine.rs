@@ -17,6 +17,9 @@ const GLOWS: usize = 5;
 const NEAR: f32 = 0.08;
 /// The most bodies of a set that are drawn or passed over together.
 const TOGETHER: usize = 8;
+/// The corners of a shape so rich that each of its bodies is drawn or passed over by itself: all
+/// that are drawn together are cut as finely as the nearest needs.
+const RICH: u32 = 3 * 6000;
 /// How far a coarser cut of a shape may stray from it, in pixels.
 const STRAY: f32 = 0.5;
 /// What a busy frame writes: some two thousand bodies, in bytes.
@@ -1119,13 +1122,14 @@ impl Engine {
             for (stand, body) in stands[own].iter_mut().zip(bodies.iter()) {
                 *stand = span.stand(body);
             }
-            for (i, few) in bodies.chunks(TOGETHER).enumerate() {
+            let together = if span.count > RICH && span.coarser > 0 { 1 } else { TOGETHER };
+            for (i, few) in bodies.chunks(together).enumerate() {
                 let balls: Vec<_> = few.iter().map(|b| span.ball(b)).collect();
                 let (lo, hi) = balls.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), l| (a.min(l.0), b.max(l.0)));
                 let middle = (lo + hi) * 0.5;
                 bunches.push(Bunch {
                     draw: Draw {
-                        first: d.first + (i * TOGETHER) as u32,
+                        first: d.first + (i * together) as u32,
                         count: few.len() as u32,
                         ..*d
                     },

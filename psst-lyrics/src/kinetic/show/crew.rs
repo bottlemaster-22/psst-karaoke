@@ -166,6 +166,11 @@ fn hand(c: &mut Clay, pen: Pen, s: f32, wrist: Vec3, elbow: Vec3, size: f32) {
     let front = out.cross(down) * s;
     let palm = w + down * 0.1 * size;
     let turn = Quat::from_mat3(&glam::Mat3::from_cols(front * s, -down, out));
+    // From afar it is a mitten.
+    if c.far() {
+        c.ball(pen, palm + down * 0.07 * size, v(0.12, 0.19, 0.075) * size, turn);
+        return;
+    }
     c.ball(pen, palm, v(0.105, 0.115, 0.06) * size, turn);
     for i in 0..3 {
         let f = (i as f32 - 1.0) * 0.066 * size;
@@ -211,6 +216,8 @@ fn eye(c: &mut Clay, s: f32, e: &Eye) {
 /// A ring of soft balls: wool, pearls, a pompom's fringe.
 #[allow(clippy::too_many_arguments)]
 fn string(c: &mut Clay, pen: Pen, mid: Vec3, reach: [f32; 2], n: usize, r: f32, uneven: f32, seed: u32) {
+    // From afar half as many do, half as large again.
+    let (n, r) = if c.far() { (n.div_ceil(2), r * 1.45) } else { (n, r) };
     for i in 0..n {
         let (s, z) = ((i as f32 + 0.3 * uneven * (rand(seed, i as u32) - 0.5)) / n as f32 * TAU).sin_cos();
         let k = 1.0 + uneven * (rand(seed + 1, i as u32) - 0.5);
@@ -312,6 +319,9 @@ fn wing(c: &mut Clay, s: f32, long: f32, wide: f32, out: f32) {
     let keys = [(at(0.0), 0.12, 0.11), (at(0.2), wide * 0.92, 0.095), (at(0.5), wide, 0.075), (at(0.78), wide * 0.72, 0.055), (at(0.95), wide * 0.35, 0.035)];
     c.loft(SKIN.on(bone), Vec3::X * s, 4, 2.1, [0.7, 0.7], &keys, |p| p);
     for (row, (from, n, deep, paint)) in [(0.42f32, 5, 0.36f32, 0.55f32), (0.62, 5, 0.38, 0.85), (0.8, 4, 0.36, 0.55)].into_iter().enumerate() {
+        if c.far() {
+            continue;
+        }
         for i in 0..n {
             let k = i as f32 / (n - 1) as f32 * 2.0 - 1.0;
             let z = -k * wide * (0.8 - 0.16 * row as f32) - 0.03;
@@ -334,7 +344,7 @@ fn owl(c: &mut Clay) {
     frame(c, [1.88, 2.22]);
     trunk(c, SKIN, &body);
     // Feathers down her front, each row over the one below it.
-    for row in 0..7 {
+    for row in (0..7).step_by(if c.far() { 2 } else { 1 }) {
         let y = 1.17 + 0.095 * row as f32;
         let [x, z] = reach(y);
         let n = [4, 5, 6, 6, 6, 5, 4][row];
@@ -537,9 +547,10 @@ fn walrus(c: &mut Clay) {
     c.ball(IVORY.on(HEAD), foot + hat * v(0.0, 0.51, 0.0), Vec3::splat(0.06), PLAIN);
 }
 
-/// How far each cut of them may stray from the round. They are looked at in the dark: twice what
-/// strays elsewhere will do.
-const CUTS: [f32; 4] = [0.0018, 0.0045, 0.0115, 0.03];
+/// How far each cut of them may stray from the round. They are looked at in the dark: some more
+/// than strays elsewhere will do.
+const CUTS: [f32; 5] = [0.0018, 0.0045, 0.0115, 0.03, 0.08];
+const DARK: f32 = 0.36;
 
 /// One cut of one of them: its meshes by what they are made of.
 fn model(who: Who, strays: f32) -> Vec<Mesh> {
@@ -700,7 +711,7 @@ impl Crew {
         let models = models();
         let meshes = [0, 1, 2, 3].map(|who| {
             [0, 1, 2, 3].map(|of| {
-                let cuts: Vec<(&Mesh, f32)> = models.band[who].iter().zip(CUTS).filter_map(|(m, strays)| Some((m.get(of)?, strays * 0.5))).collect();
+                let cuts: Vec<(&Mesh, f32)> = models.band[who].iter().zip(CUTS).filter_map(|(m, strays)| Some((m.get(of)?, strays * DARK))).collect();
                 engine.add_cuts(&cuts)
             })
         });
@@ -899,7 +910,7 @@ pub mod tests {
                 let triangles: usize = cut.iter().map(|m| m.indices.len() / 3).sum();
                 println!("{who:?} cut {k}: {triangles} triangles, {:?}", cut.iter().map(|m| m.indices.len() / 3).collect::<Vec<_>>());
                 assert!(triangles < before, "{who:?} is no coarser in cut {k}");
-                assert!(triangles < [42_000, 20_000, 11_000, 8_000][k], "{who:?} cut {k} has {triangles}");
+                assert!(triangles < [42_000, 20_000, 11_000, 8_000, 4_000][k], "{who:?} cut {k} has {triangles}");
                 before = triangles;
                 for (of, mesh) in cut.iter().enumerate() {
                     assert!(!mesh.indices.is_empty(), "{who:?} has nothing of {of}");

@@ -242,10 +242,13 @@ impl Kit {
             ring
         };
         let holed = |n: usize, r: f32, turn: f32| solid(vec![regular(n, r, turn, false), regular(n, r * HOLE, turn, true)]);
-        let mut plate = solid(vec![regular(96, 0.5, 0.0, false)]);
-        for v in plate.vertices.iter_mut().filter(|v| v.normal[2] > 100) {
-            v.uv = [v.pos[0] + 0.5, 0.5 - v.pos[1]];
-        }
+        let plate = |n: usize| {
+            let mut plate = solid(vec![regular(n, 0.5, 0.0, false)]);
+            for v in plate.vertices.iter_mut().filter(|v| v.normal[2] > 100) {
+                v.uv = [v.pos[0] + 0.5, 0.5 - v.pos[1]];
+            }
+            plate
+        };
         let mut ray: Mesh = mesh::quad();
         for v in &mut ray.vertices {
             v.pos[1] -= 0.5;
@@ -268,6 +271,8 @@ impl Kit {
         let ring = |thin: f32, all: [(usize, usize); 4]| all.map(|(a, t)| (mesh::torus(a, t, thin), strays(a, 0.5 + thin).max(strays(t, thin)))).into();
         let donut = cuts(ring(0.16, [(72, 28), (48, 18), (28, 11), (16, 7)]));
         let hoop = cuts(ring(0.012, [(96, 10), (64, 7), (36, 5), (20, 3)]));
+        let plate = cuts([96, 40, 18].map(|n| (plate(n), strays(n, 0.5))).into());
+        let washer = cuts([96, 40, 18].map(|n| (holed(n, 0.5, 0.0), strays(n, 0.5))).into());
         Self {
             quad: engine.add(&mesh::quad()),
             cube: engine.add(&mesh::cube()),
@@ -283,8 +288,8 @@ impl Kit {
             gothic: engine.add(&gate(&pointed)),
             frame: engine.add(&solid(vec![square(0.5), hole])),
             star: engine.add(&solid(vec![star])),
-            plate: engine.add(&plate),
-            rings: [holed(96, 0.5, 0.0), holed(4, 0.5, 0.125), holed(6, 0.5, 0.0)].map(|m| engine.add(&m)),
+            plate,
+            rings: [washer, engine.add(&holed(4, 0.5, 0.125)), engine.add(&holed(6, 0.5, 0.0))],
             ray: engine.add(&ray),
             sheets: [torn(1, 0.004, 0.0, 0.0), torn(2, 0.02, 0.0, 0.0), torn(3, 0.012, 0.34, 0.0), torn(4, 0.014, 0.0, 0.3)].map(|m| engine.add(&m)),
             heart: engine.add(&solid(vec![heart()])),

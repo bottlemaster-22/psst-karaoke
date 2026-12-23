@@ -81,6 +81,16 @@ impl Clay {
         ((PI / half.max(0.05)).ceil() as usize).max(least)
     }
 
+    /// Whether this is the cut for what is far off, where only the outline tells.
+    pub fn far(&self) -> bool {
+        self.strays > 0.05
+    }
+
+    /// Whether something `r` in reach is too small to be seen in so coarse a cut.
+    fn lost(&self, r: f32) -> bool {
+        self.strays > 0.02 && r < self.strays * 0.8
+    }
+
     /// So many steps along something `size` in reach, fewer for a small thing and in a coarse cut.
     fn steps(&self, n: usize, size: f32) -> usize {
         ((n as f32 * (0.0025 / self.strays * size / 0.25).sqrt().min(1.0)).round() as usize).max(1)
@@ -145,6 +155,13 @@ impl Clay {
             return;
         }
         let wide = keys.iter().map(|k| k.1.max(k.2)).fold(0.0, f32::max);
+        if self.lost(wide * 1.6) {
+            return;
+        }
+        // A long winding thing takes fewer turns.
+        let few: Vec<Key> = if self.far() && n > 12 { keys.iter().step_by(4).chain(&keys[n - 1..]).copied().collect() } else { Vec::new() };
+        let keys = if few.is_empty() { keys } else { &few };
+        let n = keys.len();
         let long = keys.windows(2).map(|k| k[0].0.distance(k[1].0)).fold(0.0, f32::max);
         let steps = self.steps(steps, wide.max(long * 0.5));
         let around = self.sides(wide, 5);
@@ -226,13 +243,18 @@ impl Clay {
 
     /// A ball `r` in reach each way before it is turned.
     pub fn ball(&mut self, pen: Pen, at: Vec3, r: Vec3, turn: Quat) {
-        self.cap(pen, at, r, turn, [0.0, PI]);
+        if !self.lost(r.max_element()) {
+            self.cap(pen, at, r, turn, [0.0, PI]);
+        }
     }
 
     /// A ball of something soft, where nobody looks how round it is.
     pub fn soft(&mut self, pen: Pen, at: Vec3, r: f32) {
+        if self.lost(r) {
+            return;
+        }
         self.strays *= 3.0;
-        self.ball(pen, at, Vec3::splat(r), Quat::IDENTITY);
+        self.cap(pen, at, Vec3::splat(r), Quat::IDENTITY, [0.0, PI]);
         self.strays /= 3.0;
     }
 
@@ -297,6 +319,9 @@ impl Clay {
     /// A ring about its own z, `big` to its middle line; what it is thick is given along the
     /// ring's own plane and across it.
     pub fn hoop(&mut self, pen: Pen, at: Vec3, turn: Quat, big: [f32; 2], thick: [f32; 2]) {
+        if self.lost(thick[0].max(thick[1]) * 2.0) {
+            return;
+        }
         let around = self.sides(big[0].max(big[1]), 9);
         let tube = self.sides(thick[0].max(thick[1]), 4);
         let rings: Vec<Vec<Vec3>> = (0..around)
@@ -318,6 +343,13 @@ impl Clay {
     /// `n` of them `high` long, up or down, `sharp` or broad.
     #[allow(clippy::too_many_arguments)]
     pub fn teeth(&mut self, pen: Pen, mid: Vec3, reach: [f32; 2], span: f32, n: usize, high: f32, sharp: bool) {
+        // From afar they are one bar.
+        if self.far() {
+            let at = |a: f32| mid + Vec3::new((a * span).sin() * reach[0], high * 0.4, (a * span).cos() * reach[1]);
+            let bar = [-0.9, -0.45, 0.0, 0.45, 0.9].map(|a| (at(a), high.abs() * 0.4, high.abs() * 0.3));
+            self.loft(pen, Vec3::Z, 1, 3.0, [0.2, 0.2], &bar, |p| p);
+            return;
+        }
         for i in 0..n {
             let a = (i as f32 + 0.5) / n as f32 * 2.0 - 1.0;
             let (s, c) = (a * span).sin_cos();
