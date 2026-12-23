@@ -1658,13 +1658,18 @@ impl Scene {
         let wall = self.wall;
         let mut moving = false;
 
-        // Interludes open while they are the focus.
+        // Interludes open while they are the focus. One that the view comes in on is open
+        // already: its dots would stand on the next line until there was room for them.
+        let at_once = self.snap || self.entrance;
         for (index, view) in self.interludes.iter_mut().enumerate() {
             view.open.target = if self.focus == Focus::Interlude(index) {
                 1.0
             } else {
                 0.0
             };
+            if at_once {
+                view.open.snap(view.open.target);
+            }
             view.open.step(dt);
             moving |= !view.open.settle(0.002);
         }
@@ -2200,6 +2205,7 @@ impl Scene {
             let through = ((t - gap.start) / (gap.end - gap.start).max(0.01)).clamp(0.0, 1.0) as f32;
             let left = (gap.end - t) as f32;
             let shown = open.min(1.0)
+                * self.arrive.value.clamp(0.0, 1.0)
                 * smooth(0.0, 0.45, (t - gap.start) as f32)
                 * smooth(0.02, 0.4, left);
             let (pitch, thick) = (l.dot * 0.6, l.dot * 0.3);
@@ -2559,6 +2565,28 @@ mod tests {
                 assert!(l.cover.x >= 0.0 && l.cover.x + l.cover.w <= w, "{w}×{h}");
                 assert!(l.cover.y >= 0.0 && l.cover.y + l.cover.h < l.floor, "{w}×{h}");
             }
+        }
+    }
+
+    #[test]
+    fn a_break_has_its_room_when_the_lyrics_open_in_it() {
+        let mut text = TextEngine::new();
+        let mut scene = Scene::new(1600.0, 900.0, 1.0);
+        scene.set_track(Some(track()));
+        let mut lyrics = lyrics();
+        for line in &mut lyrics.lines {
+            line.start_ms += 8000;
+        }
+        scene.set_lyrics(&lyrics);
+        scene.set_playing(true);
+        scene.enter();
+        for frame in 0..120 {
+            let t = 3.0 + frame as f64 / 60.0;
+            scene.update(&mut text, t, t, 1.0 / 60.0);
+            assert_eq!(scene.focus, Focus::Interlude(0));
+            let dots = scene.interludes[0].y.value + scene.layout.dot * 1.2;
+            let line = scene.lines[0].y.value;
+            assert!(line >= dots, "frame {frame}: the line at {line}, the dots to {dots}");
         }
     }
 
