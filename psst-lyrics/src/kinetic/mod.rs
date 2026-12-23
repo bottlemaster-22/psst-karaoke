@@ -264,23 +264,28 @@ impl Kinetic {
         self.clock.position()
     }
 
-    /// Draws the frame for the current song time into `target`, clearing it.
+    /// Draws the frame for the current song time into `target`, clearing it, as it looks while
+    /// the song plays.
     pub fn render(&mut self, target: &wgpu::TextureView) {
         let mut encoder = self.engine.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("lyrics stage"),
         });
-        self.record(&mut encoder, target, None);
+        self.show.held = false;
+        self.build_frame();
+        self.draw_frame(&mut encoder, target, None);
         self.engine.queue().submit(Some(encoder.finish()));
     }
 
     /// Records with `encoder` what draws the frame for the current song time into `target`,
-    /// clearing it. `timer` times its passes on the GPU.
+    /// clearing it. Paused in the middle of a fast move it is sharp, not a smear. `timer` times
+    /// its passes on the GPU.
     pub fn record(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, timer: Option<&crate::GpuTimer>) {
         let mut governor = self.governor.take();
         if let Some(governor) = &mut governor {
             let step = governor.step(self.engine.device());
             self.engine.set_step(step);
         }
+        self.show.held = !self.clock.playing();
         self.build_frame();
         match (timer, &mut governor) {
             (None, Some(governor)) => {

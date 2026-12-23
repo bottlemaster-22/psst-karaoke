@@ -23,7 +23,7 @@ use psst_lyrics::{
     Cover, Foot, LyricsPayload, Photo, Song, Stage, StageAction, StageParts, TrackInfo,
 };
 
-use super::{chrome, jobs::Jobs, playback::Player, player_bar, widgets, App};
+use super::{chrome, jobs::Jobs, playback::Player, player_bar, tracks, widgets, App};
 use crate::{
     data::{config::LyricsMode, Config, Track},
     dynamic::{self, Dynamic},
@@ -100,6 +100,9 @@ pub struct Lyrics {
     hide_after: Option<Duration>,
     active_at: Instant,
     around: Around,
+    /// When Dynamic Lyrics were clicked, in the interface's time, until it is clear whether
+    /// that was the first of two clicks.
+    pub tapped: Option<f64>,
     /// The player reading the clocks were last given.
     synced: Option<(Duration, Instant, bool)>,
 }
@@ -139,6 +142,7 @@ impl Lyrics {
             hide_after: None,
             active_at: Instant::now(),
             around: Around::default(),
+            tapped: None,
             synced: None,
         };
         lyrics.apply_config(config);
@@ -478,6 +482,7 @@ impl Lyrics {
 
     pub fn close(&mut self) {
         self.view = None;
+        self.tapped = None;
         // The film's atlas and textures are large: give them back until next time.
         if let Some(kinetic) = self.kinetic.take() {
             self.backstage = Some(kinetic.into_backstage());
@@ -715,7 +720,8 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
     }
     let paused = !app.player.is_playing();
     let idle_for = now.duration_since(app.lyrics.active_at);
-    let active = paused || app.lyrics.hide_after.is_none_or(|limit| idle_for < limit);
+    let active =
+        paused || app.menu || app.lyrics.hide_after.is_none_or(|limit| idle_for < limit);
     if let (true, Some(limit)) = (active && !paused, app.lyrics.hide_after) {
         ui.ctx()
             .request_repaint_after(limit.saturating_sub(idle_for) + Duration::from_millis(20));
@@ -739,13 +745,17 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
             whole: player_bar::WHOLE * ppp,
         },
         light: Some(app.playing_look.light()),
-        liked: track.map(|track| app.lib.is_liked(&track.id)),
+        liked: track.as_ref().map(|track| app.lib.is_liked(&track.id)),
     });
 
     // The lyrics themselves take clicks, hovers and the wheel where no control sits. The click
-    // that opened them may have been the first half of a double click.
+    // that opened them may have been the first half of a double click, and one that closes a
+    // menu only does that.
     let background = ui.interact(screen, Id::unique("lyrics-bg"), Sense::click());
-    let settled = !app.lyrics_just_turned();
+    let settled = !app.lyrics_just_turned() && !app.menu;
+    if let Some(track) = &track {
+        background.context_menu(|ui| tracks::song_menu(app, ui, track));
+    }
     if let Some(stage) = &mut app.lyrics.stage {
         stage.set_controls_visible(active && effective == LyricsView::Simple);
     }
@@ -753,13 +763,27 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
         LyricsView::Simple => simple_input(app, ui, &background, pointer, scroll, ppp, settled),
         LyricsView::Dynamic => {
             if background.clicked() && settled {
-                app.player.toggle(&app.config);
-                app.lyrics.toggled();
+                let again = background.double_clicked() || background.triple_clicked();
+                app.lyrics.tapped = (!again).then(|| ui.input(|i| i.time));
             }
         }
     }
-    if background.double_clicked() && settled {
+    let on_words = effective == LyricsView::Simple
+        && app.lyrics.stage.as_ref().is_some_and(|stage| stage.hovering_clickable());
+    if background.double_clicked() && settled && !on_words {
         app.fill_screen(!fullscreen);
+    }
+    // One click pauses, two fill the screen: the song only stops once no second one came.
+    if let Some(at) = app.lyrics.tapped {
+        let wait = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+        let left = at + wait - ui.input(|i| i.time);
+        if left > 0.0 {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(left));
+        } else {
+            app.lyrics.tapped = None;
+            app.player.toggle(&app.config);
+            app.lyrics.toggled();
+        }
     }
 
     // Opened from a dark page, the lights come on.

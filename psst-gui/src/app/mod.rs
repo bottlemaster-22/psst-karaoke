@@ -133,6 +133,9 @@ pub struct App {
     lyrics_turned: Option<Instant>,
     /// How many more frames hold that moment up; see [`App::framed`].
     turning: u8,
+    /// A menu was open as this frame began. It takes the keys, and a click beside it closes it
+    /// and should do nothing that cannot be taken back.
+    pub menu: bool,
     pub select: tracks::Selection,
     pub settings: pages::SettingsUi,
     pub scroll_to_top: bool,
@@ -212,6 +215,7 @@ impl App {
             before_mute: 0.6,
             lyrics_turned: None,
             turning: 0,
+            menu: false,
             select: tracks::Selection::default(),
             settings: pages::SettingsUi::default(),
             perf: None,
@@ -654,6 +658,9 @@ impl App {
         if self.lyrics.view.is_none() {
             return;
         }
+        if self.lyrics.tapped.is_some() {
+            self.player.toggle(&self.config);
+        }
         self.lyrics.close();
         // Only the lyrics fill the screen: the rest of Psst has no way out of it.
         if self.fullscreen() {
@@ -844,6 +851,7 @@ impl App {
         self.dim();
         let now = Instant::now();
         self.toasts.retain(|t| t.until > now);
+        self.menu = egui::Popup::is_any_open(&self.ctx);
         self.keyboard(ui);
 
         let lyrics = self.lyrics.effective();
@@ -904,6 +912,9 @@ impl App {
         }
         if forward {
             self.go_forward();
+        }
+        if self.menu {
+            return;
         }
         for (key, mods, held) in keys {
             self.key(key, mods, held, typing);

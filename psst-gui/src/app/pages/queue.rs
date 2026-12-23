@@ -70,6 +70,7 @@ fn playing(app: &mut App, ui: &mut Ui, cover: Rect, track: &Arc<Track>) {
     let url = track.album.as_ref().and_then(|a| a.image(640.0, 640.0));
     let url = url.map(|i| i.url.to_string());
     widgets::paint_cover(app, ui, cover, url.as_deref(), 14.0);
+    response.context_menu(|ui| tracks::song_menu(app, ui, track));
     if response.clicked() {
         app.open_lyrics();
     }

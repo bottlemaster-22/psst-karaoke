@@ -176,6 +176,8 @@ pub struct Show {
     pub live: Option<Arc<Music>>,
     /// How far the music runs ahead of the words.
     pub music_shift: f32,
+    /// The song stands still, and with it the camera, however fast it was.
+    pub held: bool,
 }
 
 impl Show {
@@ -198,6 +200,7 @@ impl Show {
             pace: Pace::default(),
             live: None,
             music_shift: 0.0,
+            held: false,
         }
     }
 
@@ -489,7 +492,7 @@ impl Show {
         let st = &built.stations[index];
         let apart = st.apart.as_ref();
         let cut = was_index != index && st.travel == Travel::Cut || t0 < act.start || st.cuts(t0, t);
-        let before = if cut || motion <= 0.0 {
+        let before = if cut || self.held || motion <= 0.0 {
             camera
         } else {
             turn(t0).apply(&mut was);

@@ -9,7 +9,7 @@ use egui::{
 };
 use psst_lyrics::CONTOUR;
 
-use super::{widgets, App, Route};
+use super::{tracks, widgets, App, Route};
 use crate::{
     data::Track,
     engine::Repeat,
@@ -309,6 +309,7 @@ fn cover(app: &mut App, ui: &mut Ui, rect: Rect, track: &Arc<Track>, on: On) {
             theme::TEXT.gamma_multiply(hover),
         );
     }
+    response.context_menu(|ui| tracks::song_menu(app, ui, track));
     let tip = if on.lyrics() { "Close lyrics" } else { LYRICS };
     if on.tip(response, tip).clicked() {
         app.toggle_lyrics();
@@ -366,6 +367,7 @@ fn song(app: &mut App, ui: &mut Ui, rect: Rect, track: &Arc<Track>, on: On) {
     if title.hovered() {
         underline(ui, title_rect, theme::TEXT_DIM);
     }
+    title.context_menu(|ui| tracks::song_menu(app, ui, track));
     if title.clicked() {
         if let Some(album) = track.album.clone() {
             app.navigate(Route::Album(album));

@@ -430,7 +430,7 @@ pub fn table(
                 play_at = Some(i);
             }
         }
-        if esc {
+        if esc && !app.menu {
             app.select.clear();
         }
     }
@@ -477,7 +477,6 @@ pub fn context_menu(
         vec![tracks[i].clone()]
     };
     let many = chosen.len() > 1;
-    let track = tracks[i].clone();
     ui.set_width(MENU);
 
     if menu_item(ui, Icon::Play, if many { "Play selected" } else { "Play" }) {
@@ -489,9 +488,24 @@ pub fn context_menu(
         }
         ui.close();
     }
+    song_items(app, ui, &chosen, origin);
+}
+
+/// What a right click offers on a song that stands by itself, as the one that plays does.
+pub fn song_menu(app: &mut App, ui: &mut Ui, track: &Arc<Track>) {
+    ui.set_width(MENU);
+    song_items(app, ui, std::slice::from_ref(track), &Origin::None);
+}
+
+/// All that can be done with songs but play them.
+fn song_items(app: &mut App, ui: &mut Ui, chosen: &[Arc<Track>], origin: &Origin) {
+    let Some(track) = chosen.first() else {
+        return;
+    };
+    let many = chosen.len() > 1;
     if menu_item(ui, Icon::Queue, "Add to queue") {
         let count = chosen.len();
-        app.player.add_to_queue(chosen.clone());
+        app.player.add_to_queue(chosen.to_vec());
         app.toast(if count == 1 {
             "Added to queue".to_string()
         } else {
@@ -499,14 +513,14 @@ pub fn context_menu(
         });
         ui.close();
     }
-    add_to_playlist(app, ui, &chosen);
+    add_to_playlist(app, ui, chosen);
     if let Origin::Playlist(link) = origin {
         let editable = app
             .lib
             .find_playlist(&link.id)
             .is_some_and(|p| app.lib.can_edit(&p));
         if editable && menu_item(ui, Icon::Trash, "Remove from this playlist") {
-            app.lib.remove_from_playlist(link, &chosen, &app.jobs);
+            app.lib.remove_from_playlist(link, chosen, &app.jobs);
             ui.close();
         }
     }
@@ -533,7 +547,7 @@ pub fn context_menu(
     };
     if menu_item(ui, Icon::Sparkle, &label) {
         let list = if unprocessed.is_empty() {
-            chosen.clone()
+            chosen.to_vec()
         } else {
             unprocessed
         };
@@ -549,7 +563,7 @@ pub fn context_menu(
     if chosen.iter().any(|t| app.dynamic.has(&t.id))
         && menu_item(ui, Icon::Trash, "Remove Dynamic Lyrics")
     {
-        for t in &chosen {
+        for t in chosen {
             app.dynamic.remove(&t.id, &app.jobs);
             app.lyrics.film_removed(&t.id.0.to_base62());
         }
@@ -571,7 +585,7 @@ pub fn context_menu(
         },
         like_label,
     ) {
-        app.lib.toggle_like(&chosen, &app.jobs);
+        app.lib.toggle_like(chosen, &app.jobs);
         ui.close();
     }
     if !many {

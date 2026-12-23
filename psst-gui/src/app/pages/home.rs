@@ -243,17 +243,19 @@ fn stand(
         let response = ui
             .interact(pose.bounds(eye), id, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        response.context_menu(|ui| tracks::song_menu(app, ui, track));
+        let out = response.hovered() || response.context_menu_opened();
         let hover = ui
             .ctx()
-            .animate_bool_with_time(id.with("h"), response.hovered(), 0.2);
+            .animate_bool_with_time(id.with("h"), out, 0.2);
         let lift = hover * hover * (3.0 - 2.0 * hover);
         pose.turn *= 1.0 - 0.75 * lift;
         pose.z -= size * 0.16 * lift;
         pose.y -= size * if i == 0 { 0.012 } else { 0.05 } * lift;
-        if response.hovered() {
+        if out {
             pointed = Some(i);
         }
-        if response.clicked() {
+        if response.clicked() && !app.menu {
             chosen = Some(*go);
         }
         stood.push((pose, track.clone(), d, lift));
@@ -356,6 +358,7 @@ fn now_playing(app: &mut App, ui: &mut Ui, rect: Rect, track: &Arc<Track>) {
     let title = ui
         .interact(hit, Id::unique("stage-title"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    title.context_menu(|ui| tracks::song_menu(app, ui, track));
     if title.clicked() {
         if let Some(album) = track.album.clone() {
             app.navigate(Route::Album(album));
