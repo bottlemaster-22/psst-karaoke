@@ -17,6 +17,7 @@ mod play;
 mod sight;
 mod staging;
 mod station;
+mod still;
 mod takes;
 mod walk;
 mod world;
@@ -36,7 +37,7 @@ use self::{
     motion::{either, into, out, sat, smooth},
     play::Now,
     staging::{audition, Stager, Staging},
-    station::{above, between, flown, Carry, Piece, Prop, Station, Travel},
+    station::{above, between, flown, Carry, Come, Piece, Prop, Station, Travel},
     world::{luma, mix, mul, Builder, Rig, Tones},
 };
 use super::{
@@ -151,6 +152,8 @@ struct Still {
     act: usize,
     /// The world itself is not in the picture: a line stands on a ground of its own.
     apart: bool,
+    /// Which picture of a film that keeps still it is, and how far it has taken over.
+    over: Option<(u32, f32)>,
 }
 
 pub struct Show {
@@ -217,8 +220,8 @@ impl Show {
     fn recast(&mut self, film: Option<&Film>) {
         self.built.clear();
         self.cast = film.map(cast).unwrap_or_default();
-        if self.calm {
-            calmed(&mut self.cast);
+        if let (true, Some(film)) = (self.calm, film) {
+            still::calmed(&mut self.cast, film);
         }
         let (world, staging) = self.only;
         if let Some(world) = world {
@@ -408,10 +411,14 @@ impl Show {
         // What stands about is given its room first; the place is built round it.
         let spots = gear::plan(act.world, &mut b, act.seed as u64);
         let rig = world::dress(act.world, &mut b);
-        gear::build(act.world, &mut b, &spots, act.seed as u64);
+        let ways = sight::Way::all(&stations, self.aspect);
+        gear::build(act.world, &mut b, &spots, &ways, act.seed as u64);
         let mut list = b.list;
         let wholes: Vec<(Vec3, f32)> = spots.iter().map(|s| (s.mid, s.r)).collect();
-        sight::clear_view(&mut list, &stations, &self.kit, self.aspect, &wholes);
+        sight::clear_view(&mut list, &stations, &ways, &self.kit, &wholes);
+        if act.world.flat() && act.world != World::Wall {
+            sight::stand_out(&mut list, &stations, &ways, &wholes);
+        }
         for (k, st) in away {
             stations.insert(k, st);
         }
@@ -454,15 +461,25 @@ impl Show {
         } else {
             (options.intensity.clamp(0.25, 1.5) * (0.35 + 0.65 * film.look.motion())).min(1.5)
         };
+        // One picture a line for somebody who wants it still: the air in it and its lights stand
+        // as they do when the line begins.
+        let calm = self.calm;
+        let air = if calm { film.shots.get(current_shot(&film.shots, t)).map_or(t, |s| s.start) } else { t };
         let live = self.live.clone().filter(|_| film.music.source != Source::Audio);
         let music: &Music = live.as_deref().unwrap_or(&film.music);
         let heard = music.source == Source::Audio;
-        let mt = if heard { t + self.music_shift } else { t };
-        let pulse = if heard { music.pulse(mt) } else { 0.0 };
-        let bar = if heard { music.bar_pulse(mt) } else { 0.0 };
+        let mt = if heard { air + self.music_shift } else { air };
+        let pulse = if heard && !calm { music.pulse(mt) } else { 0.0 };
+        let bar = if heard && !calm { music.bar_pulse(mt) } else { 0.0 };
         let loud = music.energy_at(mt);
-        let beats = if heard { music.beat_phase(mt) } else { t * 0.6 };
-        let hit = if live.is_some() { music.hit(mt).max(film.music.hit(t)) } else { music.hit(mt) };
+        let beats = if heard { music.beat_phase(mt) } else { air * 0.6 };
+        let hit = if calm {
+            0.0
+        } else if live.is_some() {
+            music.hit(mt).max(film.music.hit(t))
+        } else {
+            music.hit(mt)
+        };
 
         // Take the act out while its frame is made, so letters can be cut meanwhile.
         let Some(at) = self.built.iter().position(|b| b.act == on) else { return };
@@ -515,8 +532,9 @@ impl Show {
             if leave >= 1.0 {
                 continue;
             }
-            // On a ground of its own a line is alone, and nobody sees it from the world.
-            if j != index && (apart.is_some() || s.apart.is_some()) {
+            // On a ground of its own a line is alone, and nobody sees it from the world. So is
+            // every line of a film that keeps still.
+            if j != index && (calm || apart.is_some() || s.apart.is_some()) {
                 if s.start > t {
                     soon = soon.min(s.start);
                     if s.start > t + AHEAD {
@@ -598,7 +616,16 @@ impl Show {
                         }
                     }
                     let until = play::busy_until(p);
-                    if t < until {
+                    if p.come == Come::Light {
+                        let from = p.sung - still::EARLY;
+                        if t < from {
+                            soon = soon.min(from);
+                        } else if t < from + still::LIGHTS {
+                            busy = busy.max(from + still::LIGHTS);
+                        }
+                    } else if calm && t < p.on + 0.3 {
+                        busy = busy.max(p.on + 0.3);
+                    } else if !calm && t < until {
                         busy = busy.max(until);
                     }
                     if t >= p.off && t < p.off + 1.2 {
@@ -618,7 +645,13 @@ impl Show {
         let rig = apart.unwrap_or(&built.rig);
         let mut g = rig.globals;
         let mut post = rig.post;
-        let dark = if apart.is_some() { 0.0 } else { darkness(&built.stations, index, t) };
+        let dark = if apart.is_some() {
+            0.0
+        } else if calm {
+            st.dark
+        } else {
+            darkness(&built.stations, index, t)
+        };
         if let Some(k) = rig.flat {
             let ground = station_ground_at(&built, index, t);
             world::repaint(&mut g, ground, st.tones.deco, k);
@@ -649,7 +682,7 @@ impl Show {
         if g.pool[3] > 0.0 || dark > 0.0 {
             g.pool = [focus.x, focus.z, g.pool[2].max(9.0), g.pool[3]];
         }
-        g.beat = [t, beats, pulse, bar];
+        g.beat = [air, beats, pulse, bar];
         g.song = [loud, hit, motion.min(1.2) * if heard { 1.0 } else { 0.55 }, (act.seed % 97) as f32];
         let mut waves = 0;
         for s in built.stations[..=index].iter().rev().take(if apart.is_some() { 1 } else { 3 }).filter(|s| s.apart.is_some() == apart.is_some()) {
@@ -662,9 +695,9 @@ impl Show {
         }
         light(&mut g, &pose_now, aspect, rig.reach);
 
-        post.misc[0] = t;
+        post.misc[0] = air;
         post.lens[0] = pose_now.dist;
-        post.lens[1] = if self.calm { 0.0 } else { st.soft * 9.0 };
+        post.lens[1] = st.soft * 9.0;
         if st.soft <= 0.0 {
             post.lens[1] = 0.0;
         }
@@ -744,10 +777,25 @@ impl Show {
         if t < act.start + WIPE * 0.5 && on > 0 {
             busy = busy.max(act.start + WIPE * 0.5);
         }
-        self.pace = Pace {
-            fast_until: busy,
-            next: soon,
-            drift: if motion > 0.0 { 30.0 } else { 0.0 },
+        // The one picture gives way to the next.
+        let over = calm.then(|| (st.shot as u32, smooth(sat((t - st.start) / still::OVER))));
+        if calm && t < st.start + still::OVER {
+            busy = busy.max(st.start + still::OVER);
+        }
+        self.pace = if calm {
+            // What lights up or gives way does so without going anywhere: half the frames will do,
+            // and in between nothing is drawn at all.
+            Pace {
+                fast_until: f32::MIN,
+                next: soon,
+                drift: if t < busy { 30.0 } else { 0.0 },
+            }
+        } else {
+            Pace {
+                fast_until: busy,
+                next: soon,
+                drift: if motion > 0.0 { 30.0 } else { 0.0 },
+            }
         };
         self.still = Some(Still {
             camera,
@@ -758,6 +806,7 @@ impl Show {
             floor: rig.floor,
             act: on,
             apart: apart.is_some(),
+            over,
         });
         self.built.push(built);
         self.prepare(film, t, on, engine, text, start);
@@ -797,6 +846,7 @@ impl Show {
             floor: still.floor,
             set: self.act(still.act).filter(|_| !still.apart).map(|b| &b.set),
             list: &self.list,
+            over: still.over,
         })
     }
 
@@ -1062,23 +1112,6 @@ fn ground(film: &Film, world: World, shot: &Shot, was: Tones, k: u8, seed: u32) 
         }
     }
     (all[k], all[(k + 1) % n])
-}
-
-/// The staging of a film for somebody who wants things to stay put.
-fn calmed(cast: &mut Cast) {
-    for p in &mut cast.parts {
-        p.cut = true;
-        p.apart = None;
-        p.covered = false;
-        if p.staging.apart() && p.staging.wordless() {
-            p.staging = Staging::Vista;
-        } else if !p.staging.fixed() && p.staging != Staging::Portrait {
-            p.staging = Staging::Quiet;
-        }
-    }
-    for a in &mut cast.acts {
-        a.enter = Trans::Cut;
-    }
 }
 
 /// `shot` with its words pulled onto `live`, the beat heard as the song plays.
@@ -1518,6 +1551,77 @@ pub(super) mod tests {
         }
         assert!(bad.is_empty(), "{} of {n} lines are hard to read:\n{}", bad.len(), bad.join("\n"));
         assert!(sum / n as f32 > 0.94, "{:.3} on the whole", sum / n as f32);
+    }
+
+    /// For somebody who wants it to keep still a line is one picture: its camera never moves,
+    /// and every word waits in its place in it from the start.
+    #[test]
+    fn a_still_film_keeps_still() {
+        let film = film();
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let mut letters = Letters::default();
+        let kit = kit::tests::kit();
+        let mut bad = Vec::new();
+        for (aspect, world) in [0.6, 1.78].into_iter().flat_map(|a| World::ALL.map(|w| (a, w))) {
+            let mut cast = cast(&film);
+            cast.acts.iter_mut().for_each(|a| a.world = world);
+            still::calmed(&mut cast, &film);
+            let tones = tones(world, &film, &film.shots[1], None);
+            for (i, shot) in film.shots.iter().enumerate() {
+                let part = &cast.parts[i];
+                let until = film.shots.get(i + 1).map_or(film.duration, |s| s.start);
+                let mut stager = Stager {
+                    film: &film,
+                    shot,
+                    text: &mut text,
+                    letters: &mut letters,
+                    kit: &kit,
+                    style: world::style(world, &film, &tones, part.seed, 0.5),
+                    aspect,
+                    seed: part.seed,
+                    key: part.key,
+                    tones,
+                    apart: None,
+                    covered: false,
+                    steady: true,
+                    calm: true,
+                    world,
+                };
+                let (mut st, set) = audition(&mut stager, part.staging, world, until);
+                st.end = until;
+                let camera = |k: f32| st.pose(motion::lerp(st.start, until, k), aspect).camera();
+                let first = camera(0.0);
+                if [0.3, 0.6, 0.99].into_iter().any(|k| camera(k).eye.distance(first.eye) > 1e-3 || (camera(k).spread - first.spread).abs() > 1e-4) {
+                    bad.push(format!("{world:?} at {aspect}: the camera moves in line {i}, a {set:?}"));
+                }
+                for p in st.pieces.iter().filter(|p| p.of != usize::MAX && p.life.is_none()) {
+                    let (x, y, z) = first.project(p.middle(), aspect);
+                    if x.abs() > 1.0 || y.abs() > 1.0 || z <= 0.0 {
+                        bad.push(format!("{world:?} at {aspect}: word {} of line {i}, a {set:?}, is at {x:.2} {y:.2} {z:.2}", p.of));
+                    }
+                    if !set.fixed() && (p.on > st.start || p.come != station::Come::Light) {
+                        bad.push(format!("{world:?} at {aspect}: word {} of line {i}, a {set:?}, is not there from the start", p.of));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} times:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+    }
+
+    /// What stands behind a word never has its colour, and what has none behind it keeps its own.
+    #[test]
+    fn nothing_behind_a_word_has_its_colour() {
+        let film = film();
+        let t = tones(World::Studio, &film, &film.shots[1], None);
+        for c in [t.ink, t.pop, t.pop2, t.deco, t.ground] {
+            assert_eq!(sight::behind(c, &[], &t), c);
+            for words in [vec![t.ink], vec![t.pop], vec![t.ink, t.pop], vec![[0.9; 3], t.ink]] {
+                let now = sight::behind(c, &words, &t);
+                let least = words.iter().map(|w| sight::gap(*w, now)).fold(f32::MAX, f32::min);
+                let ground = words.iter().map(|w| sight::gap(*w, t.ground)).fold(f32::MAX, f32::min);
+                assert!(least >= ground.min(0.239), "{c:?} behind {words:?} becomes {now:?}, {least:.2} off");
+            }
+        }
     }
 
     /// Every word is in the picture as it is sung, in every world, staging and window.

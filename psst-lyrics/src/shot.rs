@@ -474,6 +474,8 @@ pub struct FilmShot {
     pub song: Option<PathBuf>,
     /// Frames from `from` to `to` seconds at `fps`, saved one PNG each, to check motion.
     pub clip: Option<(f32, f32, f32)>,
+    /// What the listener chose: motion, flashes, grain.
+    pub options: kinetic::Options,
 }
 
 impl Default for FilmShot {
@@ -501,6 +503,7 @@ impl Default for FilmShot {
             columns: 3,
             song: None,
             clip: None,
+            options: kinetic::Options::default(),
         }
     }
 }
@@ -874,6 +877,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
     }
     let (texture, view) = target(&device, shot.width, shot.height);
     let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue.clone(), FORMAT), shot.width, shot.height);
+    player.set_options(shot.options);
     let label = |s: &kinetic::Shot, t: f32| {
         let words: Vec<&str> = s.words.iter().map(|w| w.text.as_str()).collect();
         let back = s
@@ -976,6 +980,7 @@ pub fn film_audit(shot: &FilmShot) -> Result<String, String> {
         None => demo_film(shot)?,
     };
     let mut player = Kinetic::new(kinetic::Backstage::new(device, queue, FORMAT), shot.width, shot.height);
+    player.set_options(shot.options);
     let only = |name: &str| std::env::var(name).unwrap_or_default();
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
@@ -998,6 +1003,7 @@ pub fn film_cost(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let mut timer = crate::GpuTimer::new(&device, &queue).ok_or("this graphics driver cannot time its work")?;
     let (_texture, view) = target(&device, shot.width, shot.height);
     let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue.clone(), FORMAT), shot.width, shot.height);
+    player.set_options(shot.options);
     let step = std::env::var("PSST_DETAIL").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     player.set_step(step);
     let end = film.duration as f64;
@@ -1049,6 +1055,7 @@ pub fn film_load(shot: &FilmShot) -> Result<String, String> {
         None => demo_film(shot)?,
     };
     let mut player = Kinetic::new(kinetic::Backstage::new(device, queue, FORMAT), shot.width, shot.height);
+    player.set_options(shot.options);
     let end = film.duration as f64;
     let only = |name: &str| std::env::var(name).unwrap_or_default();
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
@@ -1094,6 +1101,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     };
     let (_texture, view) = target(&device, shot.width, shot.height);
     let mut player = Kinetic::new(kinetic::Backstage::new(device.clone(), queue.clone(), FORMAT), shot.width, shot.height);
+    player.set_options(shot.options);
     let start = film.shots.get(1).map_or(0.0, |s| s.start as f64);
     let end = film.duration as f64;
     player.set_film(Some(Arc::new(film)), &photos);

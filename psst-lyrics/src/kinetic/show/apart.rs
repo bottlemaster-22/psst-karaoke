@@ -468,7 +468,7 @@ impl Stager<'_> {
     pub fn linger(&mut self, st: &mut Station, staging: Staging) -> std::ops::Range<usize> {
         use Staging::*;
         let first = st.pieces.len();
-        if !matches!(staging, Poster | Echo | Align | Stairs | Tower | Heavy | Burst | Tiles | Portrait | Quiet) || !st.levels.is_empty() {
+        if !matches!(staging, Poster | Echo | Align | Stairs | Tower | Heavy | Burst | Tiles | Portrait | Quiet) || !st.levels.is_empty() || self.calm {
             return first..first;
         }
         let soft = matches!(self.film.look, crate::kinetic::film::Look::Dream | crate::kinetic::film::Look::Editorial | crate::kinetic::film::Look::Film);
@@ -632,7 +632,7 @@ impl Stager<'_> {
         // Rows of type are painted on it.
         let z = back - if staging == Staging::Tiles { 0.03 } else { [0.45, 0.9, 1.5][(self.r(560) * 3.0) as usize % 3] };
         let shade = shade(p.ground, p.key);
-        if matches!(staging, Staging::Poster | Staging::Align | Staging::Heavy) && self.r(564) < 0.6 {
+        if matches!(staging, Staging::Poster | Staging::Align | Staging::Heavy) && self.r(564) < 0.6 && !self.calm {
             self.painted(st, 0, z + 0.05, p.ground, self.shot.start);
         }
         let kind = if matches!(staging, Staging::Tiles | Staging::Dive) { 0 } else { (self.r(561) * 10.0) as u32 };

@@ -19,7 +19,8 @@ psst-lyrics --film OUT.png     a sheet of Dynamic Lyrics frames; with --size WxH
                                --sleeve IMAGE (another record's cover) --records A|B
                                --bio TEXT --related A|B
                                --analysis JSON --bpm N --look NAME, and with --bpm, as if
-                               heard with an intro until --intro SECONDS; --song FOLDER
+                               heard with an intro until --intro SECONDS; --calm,
+                               --no-grain and --no-flashes as in the settings; --song FOLDER
                                directs a song Psst kept again (prints no words), and
                                --clip FROM,TO,FPS saves those frames into the OUT folder
 psst-lyrics --film-bench N     measure the CPU cost of a Dynamic Lyrics frame (takes the
@@ -116,6 +117,9 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "--into needs seconds")?
             }
             "--audit" => audit = true,
+            "--calm" => film_shot.options.reduce_motion = true,
+            "--no-grain" => film_shot.options.grain = false,
+            "--no-flashes" => film_shot.options.no_flashes = true,
             "--all-kinds" => film_shot.all_kinds = true,
             "--song" => {
                 film_shot.song = Some(PathBuf::from(value("--song")?));

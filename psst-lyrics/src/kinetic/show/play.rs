@@ -9,6 +9,7 @@ use super::{
     letters::{Letters, Make},
     motion::{bounce, either, into, lerp, out, out_fast, past, rand, sat, smooth, springy},
     station::{Come, Go, Knock, Piece, Prop},
+    still,
     world::vivid,
 };
 use crate::{
@@ -121,7 +122,8 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     let few = (9.0 / n as f32).min(1.0);
     let (w, h) = (p.word.width() * p.size, p.word.height() * p.size);
     let mid = p.word.mid();
-    let come = if still { Come::Fade } else { p.come };
+    // One that waits unlit is there already.
+    let come = if still && p.come != Come::Light { Come::Fade } else { p.come };
     let slid = if still { Vec3::ZERO } else { p.drift * a };
 
     // The whole word first.
@@ -265,6 +267,19 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     }
 
     let mut finish = p.finish;
+    if come == Come::Light {
+        // As far off its ground as can just be read, until it is sung.
+        let lit = lit(p, now.t);
+        let off = if finish.stuff == Stuff::Glow { 0.3 } else { 0.2 };
+        let of = |face: [f32; 3]| mix3(super::linear(mix3(super::encoded(now.ground), super::encoded(face), off)), face, lit);
+        finish.face = of(finish.face);
+        finish.side = of(finish.side);
+        finish.glow *= lit;
+        if finish.stuff == Stuff::Glow && lit < 0.3 {
+            // A tube that is off is glass with the room's light on it.
+            (finish.stuff, finish.gloss, finish.keep) = (Stuff::Gloss, 0.6, 0.3);
+        }
+    }
     if heat > 0.0 {
         finish.face = mix3(finish.face, [1.0, 0.36, 0.05], heat * 0.75);
         finish.side = mix3(finish.side, [0.7, 0.08, 0.01], heat * 0.8);
@@ -296,7 +311,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
 
     let blast = if p.fx == Fx::Explode && !still { a - p.hold.clamp(0.55, 1.6) } else { -1.0 };
     let how = How::SOLID;
-    let trail = if still { 0 } else { p.trail.0 };
+    let trail = if still && come != Come::Light { 0 } else { p.trail.0 };
     let foot = -h * 0.5;
     if let Some(plate) = &p.plate {
         // It gives with the beat; the letters are printed on it.
@@ -512,7 +527,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
             if b < 0.0 || o.gone > 0.0 {
                 break;
             }
-            let k = out(b / 0.45);
+            let k = if still { 1.0 } else { out(b / 0.45) };
             let far = c as f32 / (trail as f32 + 1.0);
             let sway = Vec3::new((now.t * 0.9 + c as f32 * 0.35).sin() * 0.05, 0.0, 0.0) * c as f32 * move_;
             let step = p.trail.1 * c as f32 * k + sway;
@@ -798,6 +813,11 @@ pub fn knocked(knocks: &[Knock], t: f32) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// How far a word that waited unlit has lit up at `t`, 0..1.
+fn lit(p: &Piece, t: f32) -> f32 {
+    smooth((t - p.sung + still::EARLY) / still::LIGHTS)
+}
+
 /// When a piece's own motion is over, for the frame pacing: from its start to here every
 /// frame shows something new.
 pub fn busy_until(p: &Piece) -> f32 {
@@ -807,6 +827,7 @@ pub fn busy_until(p: &Piece) -> f32 {
         Come::Fade => 0.7,
         Come::Type => p.hold.min(1.0) + 0.2,
         Come::Hit => 0.45,
+        Come::Light => p.sung - p.on + still::LIGHTS,
         Come::Drop | Come::Turn | Come::Rise | Come::Flip => 0.55 + p.word.letters.len().min(9) as f32 * 0.045,
         _ => 0.5,
     };

@@ -823,6 +823,9 @@ impl Stager<'_> {
             Staging::Tiles => self.tiles(&order),
             Staging::Dive => self.dive(&order),
         };
+        if self.calm && staging.wordless() {
+            self.hold(&mut st, staging);
+        }
         if self.world == World::Stage && self.apart.is_none() {
             use Staging::*;
             if matches!(staging, Poster | Echo | Align | Quiet | Heavy | Tower | Portrait) {
@@ -846,7 +849,9 @@ impl Stager<'_> {
                     }
                 }
             }
-            if !matches!(staging, Staging::Dive | Staging::Tiles | Staging::Spell) {
+            if self.calm {
+                self.hold(&mut st, staging);
+            } else if !matches!(staging, Staging::Dive | Staging::Tiles | Staging::Spell) {
                 self.foresee(&mut st, &order);
             }
             self.icon(&mut st);
@@ -878,6 +883,14 @@ impl Stager<'_> {
         if !staging.wordless() {
             let again = self.linger(&mut st, staging);
             self.tidy(&mut st, again);
+        }
+        if self.calm {
+            // Whatever has been added since is there from the start as well.
+            for p in &mut st.props {
+                if p.mesh == self.kit.quad {
+                    p.on = p.on.min(st.start - 2.0);
+                }
+            }
         }
         st
     }
@@ -1727,7 +1740,17 @@ impl Stager<'_> {
                     from: Vec3::ZERO,
                     seed,
                 };
-                if !kept {
+                if self.calm {
+                    // One set of dice, on which the letters light up.
+                    let mut end = k;
+                    while end + 1 < groups.len() && same(end, end + 1) {
+                        end += 1;
+                    }
+                    if !kept {
+                        let gone = starts.get(end + 1).copied().unwrap_or(f32::MAX);
+                        st.props.push(Prop { on: if k == 0 { self.shot.start } else { until_now(&starts, k) }, off: gone, go: Go::Cut, ..die });
+                    }
+                } else if !kept {
                     // All of them are there from the start, bare, and each rolls its letter up
                     // as that is sung.
                     let lands = (starts[k] - 0.42 + j as f32 * 0.045).min(roll - 0.1);
@@ -1738,7 +1761,9 @@ impl Stager<'_> {
                         force: 0.12,
                     });
                 }
-                st.props.push(die);
+                if !self.calm {
+                    st.props.push(die);
+                }
                 let size = (cell * 0.62 / cap).min(cell * 0.74 / word.width().max(0.1));
                 let out = cell * 0.5 + 0.1;
                 let mut p = self.piece(i, word, size, base * Mat4::from_translation(Vec3::Z * out), false);
@@ -1752,6 +1777,11 @@ impl Stager<'_> {
                 p.come = Come::Roll;
                 p.away = Vec3::Z * -out;
                 (p.off, p.go) = (off, if go == Go::Cut { Go::Roll } else { go });
+                if self.calm {
+                    // Until the next letter on its die is due.
+                    p.on = if k == 0 { self.shot.start - 2.0 } else { until_now(&starts, k) };
+                    (p.off, p.go) = (starts.get(k + 1).copied().unwrap_or(f32::MAX), Go::Cut);
+                }
                 p.seed = seed;
                 p.fx = Fx::None;
                 st.pieces.push(p);
@@ -1973,7 +2003,7 @@ impl Stager<'_> {
                 let n = ((wide / 0.95).round() as usize).clamp(4, 9);
                 let w = wide / n as f32;
                 // To another picture half way, on a beat and with a word.
-                let other = (photos > 1 && layer > 0).then(|| 1 + layer % photos).filter(|&o| (own(o) / aspect).ln().abs() < 0.5);
+                let other = (photos > 1 && layer > 0 && !self.calm).then(|| 1 + layer % photos).filter(|&o| (own(o) / aspect).ln().abs() < 0.5);
                 let half = start + (self.shot.end - start) * 0.5;
                 let turn = order
                     .iter()
@@ -1998,7 +2028,9 @@ impl Stager<'_> {
                     let from = Vec3::Z * (-w * 0.5);
                     let shows = start + 0.12 + order * 0.055;
                     // Its bare side, the picture, and the next one.
-                    st.props.push(Prop { off: shows, go: Go::Turn, from, ..prop(self.kit.quad, back, place, start - 0.1, Come::Hit, 10) });
+                    if !self.calm {
+                        st.props.push(Prop { off: shows, go: Go::Turn, from, ..prop(self.kit.quad, back, place, start - 0.1, Come::Hit, 10) });
+                    }
                     let off = next.map_or(f32::MAX, |(_, t)| t - 0.1 + order * 0.05);
                     st.props.push(Prop { off, go: Go::Turn, from, ..prop(self.kit.quad, slice(layer), place, shows, Come::Turn, 11) });
                     if let Some((o, _)) = next {
@@ -2210,6 +2242,11 @@ impl Stager<'_> {
         st.push = -0.35;
         st
     }
+}
+
+/// When the dice of the word before `k` go, for the next ones to be there.
+fn until_now(starts: &[f32], k: usize) -> f32 {
+    starts.get(k).copied().unwrap_or_default()
 }
 
 /// A line set its own way, or as near to it as can be read: a few tries at it, then other

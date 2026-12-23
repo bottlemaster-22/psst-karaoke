@@ -1024,7 +1024,7 @@ fn dynamic(app: &mut App, ui: &mut Ui) {
     row(
         ui,
         "Reduce motion",
-        "Keeps the type and camera calmer.",
+        "Every line is one still picture whose words light up as they're sung.",
         |ui| {
             widgets::toggle(ui, &mut app.config.dynamic_reduce_motion, app.accent);
         },

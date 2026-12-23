@@ -85,6 +85,8 @@ pub enum Come {
     Fade,
     /// Over from the top of the die it is on, as that rolls by a quarter.
     Roll,
+    /// There from the start, unlit, and lights up where it stands.
+    Light,
 }
 
 impl Come {
@@ -108,6 +110,7 @@ impl Come {
             Come::Roll => 0.17,
             Come::Type => 0.06,
             Come::Flicker => 0.04,
+            Come::Light => super::still::EARLY,
         }
     }
 }

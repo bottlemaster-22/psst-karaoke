@@ -8,6 +8,7 @@ use super::{
     cast::World,
     letters::Make,
     motion::lerp,
+    sight::{behind, Way},
     station::{boxed, Station},
     world::{luma, mix, mul, near, rx, ry, rz, Builder},
 };
@@ -299,10 +300,11 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
 }
 
 /// Builds what was planned.
-pub fn build(world: World, b: &mut Builder, spots: &[Spot], seed: u64) {
+pub(super) fn build(world: World, b: &mut Builder, spots: &[Spot], ways: &[Way], seed: u64) {
     let mut rng = Rng::new(seed ^ 0xC0A7);
     for s in spots {
-        let coat = Coat::pick(world, b, &mut rng);
+        let words = if world.flat() { Way::over(ways, b.stations, s.mid, s.r * 0.7) } else { Vec::new() };
+        let coat = Coat::pick(world, b, &mut rng, &words);
         let mut hand = Hand {
             b,
             at: s.foot,
@@ -336,16 +338,22 @@ pub struct Coat {
 }
 
 impl Coat {
-    pub fn pick(world: World, b: &Builder, rng: &mut Rng) -> Self {
+    /// The colours for a thing that is seen behind words of the colours `words`.
+    pub fn pick(world: World, b: &Builder, rng: &mut Rng, words: &[[f32; 3]]) -> Self {
         let t = b.tones;
         if world.flat() {
-            let all: Vec<[f32; 3]> = [t.deco, t.pop, t.pop2, t.ink].into_iter().filter(|c| !near(*c, t.ground)).collect();
+            let mut all: Vec<[f32; 3]> = [t.deco, t.pop, t.pop2, t.ink].into_iter().filter(|c| !near(*c, t.ground)).collect();
+            if all.iter().any(|c| behind(*c, words, &t) == *c) {
+                all.retain(|c| behind(*c, words, &t) == *c);
+            }
             let at = |k: usize| all.get(k % all.len().max(1)).copied().unwrap_or(t.ink);
             let k = rng.below(all.len().clamp(1, 3));
             let shell = at(k);
             let bone = [0.86, 0.83, 0.76];
             let trim = [t.ink, bone, [0.02; 3]].into_iter().find(|c| !near(*c, shell)).unwrap_or(bone);
             let dark = if luma(shell) > 0.05 { mul(shell, 0.16) } else { mix(shell, t.air, 0.12) };
+            // Not a hole in the thing the colour of the words before it.
+            let dark = if behind(dark, words, &t) == dark { dark } else { mul(shell, 0.5) };
             return Self { shell, dark, trim, lit: at(k + 1), lit2: at(k + 2), glow: 1.0, flat: true };
         }
         let warm = matches!(world, World::Den);

@@ -528,7 +528,7 @@ pub fn road(b: &mut Builder) -> Rig {
         }
     }
     let coat = |b: &mut Builder, rng: &mut Rng| {
-        let mut c = Coat::pick(World::Road, b, rng);
+        let mut c = Coat::pick(World::Road, b, rng, &[]);
         c.dark = dark;
         c
     };

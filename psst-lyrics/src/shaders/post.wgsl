@@ -17,7 +17,7 @@ struct Post {
     wipe: vec4<f32>,      // a wipe across: kind, how far, its angle, a number of its own
     wipe_a: vec4<f32>,
     wipe_b: vec4<f32>,
-    misc: vec4<f32>,      // the time, whether the screen encodes sRGB by itself
+    misc: vec4<f32>,      // the time, whether the screen encodes sRGB by itself, how far one still has taken over
     stock: vec4<f32>,     // how open the blacks stay, a screen of dots, the lines of a tape, how warm
 };
 
@@ -263,6 +263,14 @@ fn fs_final(in: Full) -> @location(0) vec4<f32> {
 }
 
 fn sat3(c: vec3<f32>) -> vec3<f32> { return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)); }
+
+// One finished picture giving way to the next.
+@fragment
+fn fs_over(in: Full) -> @location(0) vec4<f32> {
+    let now = textureSampleLevel(src, smp, in.uv, 0.0).rgb;
+    let before = textureSampleLevel(glow_tex, smp, in.uv, 0.0).rgb;
+    return vec4<f32>(mix(before, now, o.misc.z), 1.0);
+}
 
 // What the picture is printed on: film that has faded, a cheap print's dots, a tape's lines.
 fn stocked(c: vec3<f32>, pix: vec2<f32>, uv: vec2<f32>, t: f32) -> vec3<f32> {

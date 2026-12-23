@@ -492,6 +492,19 @@ struct Targets {
     mirrors: wgpu::BindGroup,
 }
 
+/// The finished picture and the one before it, for one to give way softly to the other.
+struct Stills {
+    screen: (u32, u32),
+    views: [wgpu::TextureView; 2],
+    /// Reads the first as the new one, and the second.
+    groups: [wgpu::BindGroup; 2],
+    /// Which of them is the new one, and what it shows.
+    on: usize,
+    shown: Option<u32>,
+    /// Whether there is anything in the other.
+    before: bool,
+}
+
 /// Room for one copy of the globals, on the boundary the GPU asks for.
 const SLOT: u64 = 768;
 const SHADOW_SIDE: u32 = 2048;
@@ -499,6 +512,7 @@ const SHADOW_SIDE: u32 = 2048;
 pub struct Engine {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
     srgb_output: bool,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
@@ -522,7 +536,9 @@ pub struct Engine {
     up_pipe: wgpu::RenderPipeline,
     lens_pipe: wgpu::RenderPipeline,
     final_pipe: wgpu::RenderPipeline,
+    over_pipe: wgpu::RenderPipeline,
     targets: Option<Targets>,
+    stills: Option<Stills>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     spans: Vec<Span>,
@@ -557,6 +573,9 @@ pub struct Frame<'a> {
     pub floor: bool,
     pub set: Option<&'a Baked>,
     pub list: &'a List,
+    /// Of a film played as one picture after another: which this is, and how far it has taken
+    /// over from the one before.
+    pub over: Option<(u32, f32)>,
 }
 
 impl Engine {
@@ -856,6 +875,7 @@ impl Engine {
         jobs.push(Box::new(|| pass("fs_down", HDR, None)));
         jobs.push(Box::new(|| pass("fs_up", HDR, Some(add))));
         jobs.push(Box::new(|| pass("fs_soft", HDR, None)));
+        jobs.push(Box::new(|| pass("fs_over", format, None)));
         let mut made = shaders::together(jobs).into_iter();
         let mut take = || made.next().expect("one pipeline a job");
         let fine = Pipes {
@@ -866,7 +886,7 @@ impl Engine {
             dust: take(),
         };
         let shadow_pipe = take();
-        let [final_pipe, lens_pipe, bright_pipe, down_pipe, up_pipe, soft_pipe] = std::array::from_fn(|_| take());
+        let [final_pipe, lens_pipe, bright_pipe, down_pipe, up_pipe, soft_pipe, over_pipe] = std::array::from_fn(|_| take());
         // The mirror's are of the same shaders, which the driver has ready by now.
         let mirrors = sorts(1, true).map(|m| Box::new(|| make(m)) as Job).into_iter().collect();
         let mut made = shaders::together(mirrors).into_iter();
@@ -936,6 +956,7 @@ impl Engine {
         let capacity = 1024;
         let bodies = body_buffer(&device, capacity);
         Self {
+            format,
             srgb_output,
             globals,
             globals_group,
@@ -956,7 +977,9 @@ impl Engine {
             up_pipe,
             lens_pipe,
             final_pipe,
+            over_pipe,
             targets: None,
+            stills: None,
             vertices: Vec::new(),
             indices: Vec::new(),
             spans: Vec::new(),
@@ -978,6 +1001,7 @@ impl Engine {
     /// Lets go of what only a film being shown needs: its pictures and what it is drawn on.
     pub fn rest(&mut self) {
         self.targets = None;
+        self.stills = None;
         self.world_group = None;
         self.pictures = super::pictures::upload(
             &self.device,
@@ -1293,34 +1317,7 @@ impl Engine {
             .collect();
         let lens = target(device, "stage lens", half(1), HDR, 1, true);
         let nothing = target(device, "nothing", (1, 1), HDR, 1, true);
-        let group = |src: &wgpu::TextureView, glow: &wgpu::TextureView, lens: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("stage post"),
-                layout: &self.post_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.post.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(src),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(glow),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(lens),
-                    },
-                ],
-            })
-        };
+        let group = |src: &wgpu::TextureView, glow: &wgpu::TextureView, lens: &wgpu::TextureView| self.post_group(src, glow, lens);
         let soft_group = group(&mirror, &nothing, &nothing);
         let scene_group = group(&scene, &nothing, &nothing);
         let down_groups = glows[..GLOWS - 1].iter().map(|g| group(g, &nothing, &nothing)).collect();
@@ -1388,6 +1385,13 @@ impl Engine {
             self.bodies = body_buffer(&self.device, self.capacity);
         }
         self.uploads.put(encoder, &self.bodies, 0, bytemuck::cast_slice(bodies));
+        let over = match frame.over {
+            Some((picture, k)) => self.turn_over(screen, picture, k),
+            None => {
+                self.stills = None;
+                1.0
+            }
+        };
         let Some(t) = &self.targets else { return };
         let detail = self.detail();
         let aspect = screen.0 as f32 / screen.1.max(1) as f32;
@@ -1406,6 +1410,7 @@ impl Engine {
         post.fwd = g.fwd;
         post.size = [t.size.0 as f32, t.size.1 as f32, screen.0 as f32, screen.1 as f32];
         post.misc[1] = f32::from(self.srgb_output);
+        post.misc[2] = over;
         if detail.samples == 1 {
             post.lens[1] = 0.0;
         }
@@ -1537,12 +1542,74 @@ impl Engine {
                 pass.draw(0..3, 0..1);
             }
         }
+        let onto = match (&self.stills, frame.over) {
+            (Some(s), Some(_)) => &s.views[s.on],
+            _ => target,
+        };
         {
-            let mut pass = begin(encoder, "film", Some((target, None, None)), None, timer);
+            let mut pass = begin(encoder, "film", Some((onto, None, None)), None, timer);
             pass.set_pipeline(&self.final_pipe);
             pass.set_bind_group(0, &t.final_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if let (Some(s), Some(_)) = (&self.stills, frame.over) {
+            let mut pass = begin(encoder, "over", Some((target, None, None)), None, timer);
+            pass.set_pipeline(&self.over_pipe);
+            pass.set_bind_group(0, &s.groups[s.on], &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Gets the picture before out of the way when `picture` is another one. Returns how far
+    /// it has taken over, all the way where there is none before it.
+    fn turn_over(&mut self, screen: (u32, u32), picture: u32, k: f32) -> f32 {
+        if self.stills.as_ref().is_none_or(|s| s.screen != screen) {
+            let views = ["stage still", "stage still before"].map(|label| target(&self.device, label, screen, self.format, 1, true));
+            let nothing = target(&self.device, "nothing", (1, 1), HDR, 1, true);
+            let groups = [0, 1].map(|on| self.post_group(&views[on], &views[1 - on], &nothing));
+            self.stills = Some(Stills { screen, views, groups, on: 0, shown: None, before: false });
+        }
+        let Some(s) = &mut self.stills else { return 1.0 };
+        if s.shown != Some(picture) {
+            s.before = s.shown.is_some();
+            s.on = 1 - s.on;
+            s.shown = Some(picture);
+        }
+        if s.before {
+            k
+        } else {
+            1.0
+        }
+    }
+
+    /// What a pass over the whole picture reads.
+    fn post_group(&self, src: &wgpu::TextureView, glow: &wgpu::TextureView, lens: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("stage post"),
+            layout: &self.post_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.post.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(src),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(glow),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(lens),
+                },
+            ],
+        })
     }
 }
 

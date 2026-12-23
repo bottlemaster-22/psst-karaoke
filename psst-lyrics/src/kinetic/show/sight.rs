@@ -7,15 +7,17 @@ use std::collections::HashMap;
 use glam::{Mat4, Vec3, Vec4};
 
 use super::{
+    encoded,
     kit::Kit,
     motion::smooth,
     staging::{small_word, Staging},
     station::{Piece, Station},
+    world::{mix, Tones},
     Show,
 };
 use crate::{
-    kinetic::film::Film,
-    space::{Body, Camera, Engine, List, MeshId},
+    kinetic::{film::Film, palette},
+    space::{Body, Camera, Engine, List, MeshId, Stuff},
     text::TextEngine,
 };
 
@@ -64,11 +66,12 @@ impl Lump {
     fn hides(&self, eye: Vec3, at: Vec3) -> bool {
         let d = at - eye;
         let k = ((self.middle - eye).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
-        if (eye + d * k).distance_squared(self.middle) > self.radius * self.radius {
-            return false;
-        }
+        (eye + d * k).distance_squared(self.middle) <= self.radius * self.radius && self.meets(eye, d, [0.0, 0.985])
+    }
+
+    /// Whether the way on from `eye` along `d` goes through it, between two shares of `d`.
+    fn meets(&self, eye: Vec3, d: Vec3, [mut near, mut far]: [f32; 2]) -> bool {
         let (a, w) = (self.back.transform_point3(eye), self.back.transform_vector3(d));
-        let (mut near, mut far) = (0.0f32, 0.985f32);
         for i in 0..3 {
             if w[i].abs() < 1e-9 {
                 if a[i] < self.lo[i] || a[i] > self.hi[i] {
@@ -208,23 +211,122 @@ pub(super) fn judge(st: &Station, kit: &Kit, aspect: f32, until: f32) -> f32 {
     0.65 * sum / n as f32 + 0.35 * least
 }
 
-/// Takes away what stands between the camera and a word as it is sung, and what hangs on it.
-/// Of `wholes`, each a ball with one thing in it, all goes when a part of it does.
-pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspect: f32, wholes: &[(Vec3, f32)]) -> usize {
-    // From the eye to every word, with how much room it takes there.
-    let mut ways: Vec<(Vec3, Vec3, f32, usize, usize, Mat4)> = Vec::new();
-    for (j, st) in stations.iter().enumerate() {
-        for (i, p) in st.pieces.iter().enumerate() {
-            if p.of == usize::MAX && p.life.is_none() && p.plate.is_none() {
-                continue;
-            }
-            let last = (p.sung + 0.5).min(st.end - 0.02).max(p.sung + 0.05);
-            for t in [p.sung + 0.05, last] {
-                let spin = st.carry(t, aspect).of(p.level).unwrap_or(Mat4::IDENTITY);
-                ways.push((st.pose(t, aspect).camera().eye, spin.transform_point3(p.middle()), p.radius(), j, i, spin));
+/// The way from the camera to a word as it is sung.
+pub(super) struct Way {
+    eye: Vec3,
+    /// To its middle, and how much room it takes there.
+    to: Vec3,
+    r: f32,
+    station: usize,
+    piece: usize,
+    spin: Mat4,
+}
+
+impl Way {
+    pub fn all(stations: &[Station], aspect: f32) -> Vec<Self> {
+        let mut out = Vec::new();
+        for (station, st) in stations.iter().enumerate() {
+            for (piece, p) in st.pieces.iter().enumerate() {
+                if p.of == usize::MAX && p.life.is_none() && p.plate.is_none() {
+                    continue;
+                }
+                let last = (p.sung + 0.5).min(st.end - 0.02).max(p.sung + 0.05);
+                for t in [p.sung + 0.05, last] {
+                    let spin = st.carry(t, aspect).of(p.level).unwrap_or(Mat4::IDENTITY);
+                    out.push(Self { eye: st.pose(t, aspect).camera().eye, to: spin.transform_point3(p.middle()), r: p.radius(), station, piece, spin });
+                }
             }
         }
+        out
     }
+
+    /// Whether a ball is seen behind the word, near enough.
+    fn ends_at(&self, middle: Vec3, r: f32) -> bool {
+        let d = self.to - self.eye;
+        let k = (middle - self.eye).dot(d) / d.length_squared().max(1e-6);
+        k > 1.0 && (self.eye + d * k).distance(middle) < r + self.r * k
+    }
+
+    /// The colours of the words that a ball is seen behind.
+    pub fn over(ways: &[Self], stations: &[Station], middle: Vec3, r: f32) -> Vec<[f32; 3]> {
+        ways.iter().filter(|w| w.ends_at(middle, r)).map(|w| stations[w.station].pieces[w.piece].finish.face).collect()
+    }
+}
+
+/// How far apart two colours look, by their brightness more than by their hue.
+pub(super) fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (a, b) = (palette::oklab(encoded(a)), palette::oklab(encoded(b)));
+    (a[0] - b[0]).hypot(0.7 * (a[1] - b[1]).hypot(a[2] - b[2]))
+}
+
+/// How far off a word's colour whatever is behind it has to be.
+const APART: f32 = 0.24;
+
+/// The colour for something that is seen behind words of the colours `words`: its own where
+/// they stand out from it, else another of the loud ones, else nearly the ground's.
+pub(super) fn behind(c: [f32; 3], words: &[[f32; 3]], t: &Tones) -> [f32; 3] {
+    let least = |c: [f32; 3]| words.iter().map(|w| gap(*w, c)).fold(f32::MAX, f32::min);
+    if least(c) >= APART {
+        return c;
+    }
+    let loud = [t.deco, t.pop, t.pop2].into_iter().filter(|o| gap(*o, t.ground) > 0.09);
+    let best = loud.map(|o| (least(o), o)).filter(|o| o.0 >= APART * 1.2).max_by(|a, b| a.0.total_cmp(&b.0));
+    best.map(|o| o.1).unwrap_or_else(|| [0.7, 0.82, 0.92].map(|k| mix(t.deco, t.ground, k)).into_iter().find(|o| least(*o) >= APART).unwrap_or(t.ground))
+}
+
+/// Gives what stands behind the words of a place of plain colours a colour that they stand
+/// out from. What is in one of `wholes` has its colours already.
+pub(super) fn stand_out(list: &mut List, stations: &[Station], ways: &[Way], wholes: &[(Vec3, f32)]) -> usize {
+    let plain = [Stuff::Matte, Stuff::Gloss, Stuff::Metal, Stuff::Stone, Stuff::Paper].map(|s| s as u32);
+    let two = [Stuff::Stripes, Stuff::Checks].map(|s| s as u32);
+    let mut changed = 0;
+    let mut words: Vec<[f32; 3]> = Vec::new();
+    for (_, how, body) in list.bodies_mut() {
+        let stuff = body.mat[0] as u32;
+        if how.clear || !plain.contains(&stuff) && !two.contains(&stuff) || wholes.iter().any(|(m, r)| m.distance(body.at()) < *r) {
+            continue;
+        }
+        let lump = Lump::new(matrix(body), Vec3::splat(-0.5), Vec3::splat(0.5));
+        words.clear();
+        let mut near = None;
+        for w in ways.iter().filter(|w| w.ends_at(lump.middle, lump.radius)) {
+            let p = &stations[w.station].pieces[w.piece];
+            // Right beside its letters counts as well.
+            let round = POINTS.iter().flat_map(|[x, y]| [[*x, *y], [x * 1.25, y * 2.2]]);
+            if p.plate.is_none() && round.into_iter().any(|[x, y]| lump.meets(w.eye, w.spin.transform_point3(point(p, x, y, 0.0)) - w.eye, [1.0, 1e3])) {
+                words.push(p.finish.face);
+                near.get_or_insert(w.station);
+            }
+        }
+        let Some(near) = near else { continue };
+        let tones = &stations[near].tones;
+        let fresh = |c: &mut [f32; 4]| {
+            let was = [c[0], c[1], c[2]];
+            let now = behind(was, &words, tones);
+            c[..3].copy_from_slice(&now);
+            now != was
+        };
+        if fresh(&mut body.color) {
+            changed += 1;
+            if !two.contains(&stuff) {
+                for i in 0..3 {
+                    body.side[i] = body.color[i] * 0.72;
+                }
+            }
+        }
+        if two.contains(&stuff) {
+            changed += usize::from(fresh(&mut body.side));
+        }
+    }
+    changed
+}
+
+/// The edges of a word, which nothing may lie over either.
+const EDGES: [[f32; 2]; 6] = [[-1.0, 0.0], [1.0, 0.0], [-0.98, -0.8], [-0.98, 0.8], [0.98, -0.8], [0.98, 0.8]];
+
+/// Takes away what stands between the camera and a word as it is sung, and what hangs on it.
+/// Of `wholes`, each a ball with one thing in it, all goes when a part of it does.
+pub(super) fn clear_view(list: &mut List, stations: &[Station], ways: &[Way], kit: &Kit, wholes: &[(Vec3, f32)]) -> usize {
     let mut gone: Vec<Lump> = Vec::new();
     let mut broken = vec![false; wholes.len()];
     let inside = |at: Vec3| wholes.iter().position(|(m, r)| m.distance(at) < *r);
@@ -238,14 +340,14 @@ pub(super) fn clear_view(list: &mut List, stations: &[Station], kit: &Kit, aspec
         if lump.radius > 14.0 {
             return true;
         }
-        let blocks = ways.iter().any(|(eye, middle, r, j, i, spin)| {
-            let d = *middle - *eye;
-            let k = ((lump.middle - *eye).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
-            if (*eye + d * k).distance(lump.middle) > lump.radius + r * k + 0.1 {
+        let blocks = ways.iter().any(|w| {
+            let d = w.to - w.eye;
+            let k = ((lump.middle - w.eye).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            if (w.eye + d * k).distance(lump.middle) > lump.radius + w.r * k + 0.1 {
                 return false;
             }
-            let p = &stations[*j].pieces[*i];
-            POINTS.iter().any(|[x, y]| lump.hides(*eye, spin.transform_point3(point(p, *x, *y, 0.0))))
+            let p = &stations[w.station].pieces[w.piece];
+            POINTS.iter().chain(&EDGES).any(|[x, y]| lump.hides(w.eye, w.spin.transform_point3(point(p, *x, *y, 0.0))))
         });
         if blocks {
             match inside(body.at()) {
