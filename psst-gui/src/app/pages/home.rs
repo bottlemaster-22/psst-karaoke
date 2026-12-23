@@ -266,7 +266,7 @@ fn stand(
         // The front sleeve's colour on the wall behind it.
         let glow = pose.bounds(eye).shrink(size * 0.06);
         ui.painter()
-            .add(widgets::halo(glow, 20.0, 120, 26, app.accent.gamma_multiply(0.42)));
+            .add(widgets::halo(glow, 20.0, 120, 26, app.look.glow(0.42)));
     }
     let px = size * 1.05;
     for (pose, track, d, lift) in &stood {
@@ -640,17 +640,9 @@ fn first(app: &mut App, ui: &mut Ui, rect: Rect, top: &Tracks) {
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
     let url = cover_of(track);
-    let look = url
-        .as_deref()
-        .and_then(|url| app.images.impression(url))
-        .map_or(app.look, |i| i.look);
-    let light = 0.03 * hover;
-    ui.painter().add(super::blend_rounded(
-        rect,
-        16.0,
-        room::shade(look.accent, 0.5 + light, 0.85),
-        room::shade(look.second, 0.27 + light, 0.7),
-    ));
+    let look = app.look_of(url.as_deref()).unwrap_or(app.look);
+    let [a, b] = room::poster(look, hover);
+    ui.painter().add(super::blend_rounded(rect, 16.0, a, b));
     let clipped = ui.painter().with_clip_rect(rect);
     widgets::poster_text(
         &clipped,
@@ -895,18 +887,10 @@ fn tile(app: &mut App, ui: &mut Ui, rect: Rect, i: usize, tile: &Tile) -> Option
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
-    let look = if tile.liked {
-        Some(app.look)
-    } else {
-        let image = tile.image.as_deref();
-        image.and_then(|url| app.images.impression(url)).map(|i| i.look)
-    };
-    let (a, b) = match look {
-        Some(look) => (
-            room::shade(look.accent, 0.46 + 0.05 * hover, 0.8),
-            room::shade(look.accent, 0.31 + 0.05 * hover, 0.62),
-        ),
-        None => (theme::SURFACE_TOP, theme::SURFACE_HI),
+    let look = if tile.liked { Some(app.look) } else { app.look_of(tile.image.as_deref()) };
+    let [a, b] = match look {
+        Some(look) => room::tile(look, hover),
+        None => [theme::SURFACE_TOP, theme::SURFACE_HI],
     };
     ui.painter().add(super::blend_rounded(rect, 12.0, a, b));
     let art = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height())).shrink(8.0);

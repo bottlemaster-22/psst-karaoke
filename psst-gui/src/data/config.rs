@@ -78,6 +78,8 @@ pub struct Config {
     pub dynamic_voice_timing: bool,
 
     // Appearance
+    /// The pages are near-black instead of lit by the artwork. The lyrics are not a page.
+    pub dark: bool,
     pub accent: Accent,
     pub ui_scale: f32,
     pub show_track_covers: bool,
@@ -156,6 +158,7 @@ impl Default for Config {
             dynamic_dir: None,
             dynamic_grain: true,
             dynamic_voice_timing: true,
+            dark: false,
             accent: Accent::FromArtwork,
             ui_scale: 1.0,
             show_track_covers: true,

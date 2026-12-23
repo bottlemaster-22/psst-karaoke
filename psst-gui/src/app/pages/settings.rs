@@ -1138,6 +1138,18 @@ fn dynamic(app: &mut App, ui: &mut Ui) {
 
 fn appearance(app: &mut App, ui: &mut Ui) {
     title(ui, "Appearance", "");
+    let mut dark = app.config.dark;
+    row(
+        ui,
+        "Dark mode",
+        "Black pages. The lyrics keep their colours.",
+        |ui| {
+            widgets::toggle(ui, &mut dark, app.accent);
+        },
+    );
+    if dark != app.config.dark {
+        app.set_dark(dark);
+    }
     let mut accent = app.config.accent;
     row(
         ui,

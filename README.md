@@ -56,6 +56,10 @@ Both views are drawn on the GPU, with word timing and animation in shaders, so t
 
 To try the lyrics without Spotify, `cargo run --release -p psst-lyrics` plays two built-in demo songs.
 
+## Dark mode
+
+The moon next to the settings button turns the pages near-black, with the artwork's colours left in the buttons. The lyrics keep their own colours.
+
 ## Download
 
 GitHub Actions automatically builds and releases new versions when changes are pushed to the `main` branch.

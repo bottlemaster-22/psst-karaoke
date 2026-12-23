@@ -25,8 +25,13 @@ pub struct Impression {
 
 pub const THUMB: usize = 24;
 
+/// Pictures are taken in at no more than this many pixels square.
+const SEEN: u32 = 96;
+
 pub struct Images {
     slots: HashMap<String, Slot>,
+    /// By [`motif`]: a picture is taken in once, at the first size of it that loads. At another
+    /// one it might give another colour, and the room would change with the page.
     impressions: HashMap<String, Arc<Impression>>,
     /// Bytes the pictures take up on the graphics card.
     held: usize,
@@ -75,16 +80,22 @@ impl Images {
             None => {}
         }
         self.slots.insert(key.clone(), Slot::Loading);
+        let known = self.impressions.contains_key(motif(url));
         let url: Arc<str> = url.into();
         jobs.spawn_image(move || {
-            let image = WebApi::global()
+            let picture = WebApi::global()
                 .get_image_bytes(url.clone())
                 .ok()
-                .and_then(|bytes| decode(&bytes, size));
-            let impression = image.as_ref().map(|image| Arc::new(impression_of(image)));
+                .and_then(|bytes| image::load_from_memory(&bytes).ok());
+            let impression = picture
+                .as_ref()
+                .filter(|_| !known)
+                .map(|picture| Arc::new(impression_of(&small(picture))));
+            let image = picture.map(|picture| fitted(picture, size));
             Box::new(move |app: &mut super::App| {
                 if let Some(impression) = impression {
-                    app.images.impressions.insert(url.to_string(), impression);
+                    let motif = motif(&url).to_string();
+                    app.images.impressions.entry(motif).or_insert(impression);
                 }
                 let slot = match image {
                     Some(image) => {
@@ -105,12 +116,12 @@ impl Images {
 
     /// The accent of the picture at `url`, once it has loaded at any size.
     pub fn tint(&self, url: &str) -> Option<Color32> {
-        self.impressions.get(url).map(|i| i.look.accent)
+        self.impressions.get(motif(url)).map(|i| i.look.accent)
     }
 
     /// The colours and light of the picture at `url`, once it has loaded at any size.
     pub fn impression(&self, url: &str) -> Option<Arc<Impression>> {
-        self.impressions.get(url).cloned()
+        self.impressions.get(motif(url)).cloned()
     }
 
     /// Called once per interface frame: forgets the pictures not shown for longest when they
@@ -139,6 +150,26 @@ impl Images {
             self.slots.remove(&key);
             self.held -= bytes;
         }
+    }
+}
+
+/// What a picture's address says of the picture itself. Spotify has each one at a few sizes,
+/// and starts the last part of the address with the size: 40 hex digits, 16 of them for that.
+fn motif(url: &str) -> &str {
+    let name = url.rsplit('/').next().unwrap_or(url);
+    if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &name[16..]
+    } else {
+        url
+    }
+}
+
+/// A picture as it is taken in.
+fn small(picture: &DynamicImage) -> ColorImage {
+    if picture.width() > SEEN && picture.height() > SEEN {
+        pixels(picture.thumbnail_exact(SEEN, SEEN))
+    } else {
+        pixels(picture.clone())
     }
 }
 
@@ -178,9 +209,8 @@ fn impression_of(image: &ColorImage) -> Impression {
     }
 }
 
-/// Decodes and scales to fill a `size`-pixel square's worth of detail.
-pub fn decode(bytes: &[u8], size: u32) -> Option<ColorImage> {
-    let image = image::load_from_memory(bytes).ok()?;
+/// Scaled to fill a `size`-pixel square's worth of detail.
+fn fitted(image: DynamicImage, size: u32) -> ColorImage {
     let (w, h) = (image.width(), image.height());
     let scale = (size as f32 / w.min(h) as f32).min(WIDEST as f32 / w.max(h) as f32);
     let image = if scale < 1.0 {
@@ -192,9 +222,49 @@ pub fn decode(bytes: &[u8], size: u32) -> Option<ColorImage> {
     } else {
         image
     };
+    pixels(image)
+}
+
+fn pixels(image: DynamicImage) -> ColorImage {
     let resolution = [image.width() as usize, image.height() as usize];
-    Some(match image {
+    match image {
         DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(resolution, rgb.as_raw()),
         other => ColorImage::from_rgba_unmultiplied(resolution, other.to_rgba8().as_raw()),
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_the_same_at_every_size() {
+        let at = |size: &str| format!("https://i.scdn.co/image/{size}0123456789abcdef01234567");
+        let (large, tiny) = (at("ab67616d0000b273"), at("ab67616d00004851"));
+        assert_eq!(motif(&large), motif(&tiny));
+        // Another picture, and addresses of other kinds, stand for themselves.
+        let other = "https://i.scdn.co/image/ab67616d0000b273ffffffffffffffffffffffff";
+        assert_ne!(motif(&large), motif(other));
+        for url in ["https://example.com/a/en", "https://example.com/b/en", "demo://art/1", ""] {
+            assert_eq!(motif(url), url);
+        }
+    }
+
+    #[test]
+    fn a_large_picture_is_taken_in_small() {
+        let mut picture = image::RgbImage::from_pixel(640, 480, image::Rgb([20, 40, 220]));
+        for p in picture.pixels_mut().take(640 * 100) {
+            *p = image::Rgb([250, 120, 10]);
+        }
+        let seen = small(&DynamicImage::ImageRgb8(picture));
+        assert_eq!(seen.resolution(), [SEEN as usize; 2]);
+        let impression = impression_of(&seen);
+        let [r, _, b] = impression.thumb[0];
+        assert!(r > b, "the orange is at the top");
+        let [r, _, b] = impression.thumb[THUMB * THUMB - 1];
+        assert!(b > r, "and the blue at the foot");
+        // One smaller than that is taken as it is.
+        let seen = small(&DynamicImage::new_rgb8(64, 64));
+        assert_eq!(seen.resolution(), [64, 64]);
+    }
 }

@@ -203,7 +203,7 @@ pub fn dock(app: &mut App, ui: &mut Ui) {
 }
 
 fn contents(app: &mut App, ui: &mut Ui, rect: Rect) {
-    panel(app, ui, rect);
+    panel(app.look, ui, rect);
     let Some(track) = app.player.now_track() else {
         idle(app, ui, rect);
         return;
@@ -217,13 +217,13 @@ fn contents(app: &mut App, ui: &mut Ui, rect: Rect) {
     song(app, ui, spots.song, &track, On::Dock);
 }
 
-fn panel(app: &App, ui: &Ui, rect: Rect) {
+fn panel(look: theme::Look, ui: &Ui, rect: Rect) {
     let painter = ui.painter();
     painter.add(widgets::halo(rect, 18.0, 34, 10, Color32::from_black_alpha(120)));
     painter.rect(
         rect,
         CornerRadius::same(18),
-        app.look.panel,
+        look.panel,
         Stroke::new(1.0, theme::SURFACE_HI),
         StrokeKind::Inside,
     );
@@ -261,7 +261,7 @@ pub fn over_lyrics(app: &mut App, ui: &mut Ui, shown: Shown) -> bool {
         ui
     };
     if shown.panel > 0.0 {
-        panel(app, &part(shown.panel), dock);
+        panel(app.dimmed(app.look), &part(shown.panel), dock);
     }
     let on = On::Lyrics(shown.buttons > 0.5);
     let track = app.player.now_track();

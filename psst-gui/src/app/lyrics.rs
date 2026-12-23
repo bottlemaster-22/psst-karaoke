@@ -19,6 +19,7 @@ use psst_lyrics::{
         music::{Music, Source},
         Backstage, Film, Kinetic,
     },
+    light::Light,
     Cover, Foot, LyricsPayload, Photo, Song, Stage, StageAction, StageParts, TrackInfo,
 };
 
@@ -44,6 +45,27 @@ enum FilmState {
     Loading,
     /// The film and its pictures for the GPU, the cover first.
     Ready(Arc<Film>, Arc<Vec<Photo>>),
+}
+
+/// What Simple lyrics have to know of the app around them.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// What the player draws over their foot.
+    foot: Foot,
+    /// The light the pages stand in, once it is worked out.
+    light: Option<Light>,
+    /// Whether the song is in the library.
+    liked: Option<bool>,
+}
+
+impl Around {
+    fn tell(&self, stage: &mut Stage) {
+        stage.set_foot(self.foot);
+        stage.set_liked(self.liked);
+        if let Some(light) = self.light {
+            stage.set_light(light);
+        }
+    }
 }
 
 pub struct Lyrics {
@@ -77,8 +99,7 @@ pub struct Lyrics {
     options: kinetic::Options,
     hide_after: Option<Duration>,
     active_at: Instant,
-    /// What the player draws over the foot of Simple lyrics.
-    foot: Foot,
+    around: Around,
     /// The player reading the clocks were last given.
     synced: Option<(Duration, Instant, bool)>,
 }
@@ -117,7 +138,7 @@ impl Lyrics {
             options: kinetic::Options::default(),
             hide_after: None,
             active_at: Instant::now(),
-            foot: Foot::default(),
+            around: Around::default(),
             synced: None,
         };
         lyrics.apply_config(config);
@@ -471,10 +492,20 @@ impl Lyrics {
         self.active_at = Instant::now();
     }
 
-    fn set_foot(&mut self, foot: Foot) {
-        self.foot = foot;
+    /// Tells the picture of the lyrics about the app around it, or keeps that for when there is
+    /// one.
+    fn set_around(&mut self, around: Around) {
+        self.around = around;
         if let Some(stage) = &mut self.stage {
-            stage.set_foot(foot);
+            around.tell(stage);
+        }
+    }
+
+    /// Whether there is all it takes to draw a view, be it for the first time.
+    fn can_draw(&self, view: LyricsView) -> bool {
+        match view {
+            LyricsView::Simple => self.stage.is_some() || self.parts.is_some(),
+            LyricsView::Dynamic => self.kinetic.is_some() || self.backstage.is_some(),
         }
     }
 
@@ -555,7 +586,7 @@ impl Lyrics {
                     };
                     let mut stage = Stage::new(parts, w, h, scale);
                     stage.set_text_style(self.text_scale, self.center);
-                    stage.set_foot(self.foot);
+                    self.around.tell(&mut stage);
                     stage.set_offset_ms(self.offset_ms);
                     stage.set_track(self.info());
                     if let Some(payload) = &self.payload {
@@ -701,9 +732,14 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
     let native = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
     let sleeve = effective == LyricsView::Simple
         && psst_lyrics::wide(screen.width() * ppp, screen.height() * ppp, native);
-    app.lyrics.set_foot(Foot {
-        beside: player_bar::ROW * ppp,
-        whole: player_bar::WHOLE * ppp,
+    let track = app.player.now_track();
+    app.lyrics.set_around(Around {
+        foot: Foot {
+            beside: player_bar::ROW * ppp,
+            whole: player_bar::WHOLE * ppp,
+        },
+        light: Some(app.playing_look.light()),
+        liked: track.map(|track| app.lib.is_liked(&track.id)),
     });
 
     // The lyrics themselves take clicks, hovers and the wheel where no control sits. The click
@@ -712,9 +748,6 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
     let settled = !app.lyrics_just_turned();
     if let Some(stage) = &mut app.lyrics.stage {
         stage.set_controls_visible(active && effective == LyricsView::Simple);
-        stage.set_light(app.playing_look.light());
-        let track = app.player.now_track();
-        stage.set_liked(track.map(|track| app.lib.is_liked(&track.id)));
     }
     match effective {
         LyricsView::Simple => simple_input(app, ui, &background, pointer, scroll, ppp, settled),
@@ -729,12 +762,15 @@ pub fn takeover(app: &mut App, ui: &mut Ui) {
         app.fill_screen(!fullscreen);
     }
 
-    // Nothing drawn yet: a quiet placeholder rather than a black window.
-    let drawing = match effective {
-        LyricsView::Simple => app.lyrics.stage.is_some(),
-        LyricsView::Dynamic => app.lyrics.kinetic.is_some(),
-    };
-    if !drawing {
+    // Opened from a dark page, the lights come on.
+    let dark = app.room.dark();
+    if dark > 0.0 {
+        ui.painter()
+            .rect_filled(screen, CornerRadius::ZERO, theme::fade(theme::BG, dark));
+    }
+
+    // Nothing to draw with yet: a quiet placeholder rather than a black window.
+    if !app.lyrics.can_draw(effective) {
         let painter = ui.painter();
         painter.rect_filled(screen, CornerRadius::ZERO, theme::BG);
         widgets::paint_cover(

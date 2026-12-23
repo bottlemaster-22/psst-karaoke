@@ -48,6 +48,8 @@ pub enum Icon {
     Link,
     Wave,
     Radio,
+    Moon,
+    MoonFilled,
 }
 
 /// Maps the 24-unit icon grid into `rect`.
@@ -312,7 +314,55 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 line(&[(x, 12.0 - h * 0.5), (x, 12.0 + h * 0.5)]);
             }
         }
+        Icon::Moon | Icon::MoonFilled => {
+            let (disc, bite) = moon(&g);
+            if icon == Icon::MoonFilled {
+                let mut mesh = Mesh::default();
+                for p in disc.iter().zip(&bite).flat_map(|(a, b)| [a, b]) {
+                    mesh.colored_vertex(*p, color);
+                }
+                for i in (0..disc.len() as u32 * 2 - 2).step_by(2) {
+                    mesh.add_triangle(i, i + 1, i + 2);
+                    mesh.add_triangle(i + 1, i + 3, i + 2);
+                }
+                painter.add(Shape::mesh(mesh));
+            }
+            let back = bite.iter().rev().skip(1).take(bite.len() - 2);
+            let edge: Vec<Pos2> = disc.iter().chain(back).copied().collect();
+            outline(painter, &edge, w, color);
+        }
     }
+}
+
+/// A crescent: the round of the moon clockwise from its upper tip to its lower one, and the
+/// round bitten out of it, the same way.
+fn moon(g: &Grid) -> (Vec<Pos2>, Vec<Pos2>) {
+    const STEPS: usize = 22;
+    // Both rounds stand on a line that runs up to the right, this far apart.
+    let (r, bite, apart) = (7.7_f32, 6.5_f32, 6.0_f32);
+    let (x, y) = (11.3, 12.7);
+    let axis = -PI * 0.25;
+    // How far off that line they meet, seen from the middle of each.
+    let a = ((apart * apart + r * r - bite * bite) / (2.0 * apart * r)).acos();
+    let b = ((apart * apart + bite * bite - r * r) / (2.0 * apart * bite)).acos();
+    let along = |x: f32, y: f32, r: f32, from: f32, to: f32| {
+        (0..=STEPS)
+            .map(|i| {
+                let at = from + (to - from) * i as f32 / STEPS as f32;
+                g.p(x + r * at.cos(), y + r * at.sin())
+            })
+            .collect()
+    };
+    (
+        along(x, y, r, axis + a, axis + TAU - a),
+        along(
+            x + apart * axis.cos(),
+            y + apart * axis.sin(),
+            bite,
+            axis + PI - b,
+            axis + PI + b,
+        ),
+    )
 }
 
 fn arc(painter: &Painter, g: &Grid, c: (f32, f32), r: f32, from: f32, to: f32, stroke: Stroke) {

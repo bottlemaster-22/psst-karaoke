@@ -165,11 +165,31 @@ fn bar(app: &mut App, ui: &mut Ui, show_nav: bool) {
         }
     }
 
+    // Dark mode, beside it.
+    let moon = gear.translate(vec2(-36.0, 0.0));
+    let response = ui.interact(moon, Id::unique("dark-button"), Sense::click());
+    let dark = app.config.dark;
+    widgets::paint_icon_button(
+        ui,
+        moon,
+        &response,
+        if dark { Icon::MoonFilled } else { Icon::Moon },
+        dark.then_some(theme::TEXT),
+        true,
+    );
+    if response
+        .on_hover_text(if dark { "Turn dark mode off" } else { "Dark mode" })
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+    {
+        app.set_dark(!dark);
+    }
+
     // Search, centred in the window when there is room.
-    let width = 400.0_f32.min((gear.left() - tabs_end - 40.0).max(160.0));
+    let width = 400.0_f32.min((moon.left() - tabs_end - 40.0).max(140.0));
     let centre = rect.center().x.clamp(
         tabs_end + 20.0 + width * 0.5,
-        (gear.left() - 16.0 - width * 0.5).max(tabs_end + 20.0 + width * 0.5),
+        (moon.left() - 16.0 - width * 0.5).max(tabs_end + 20.0 + width * 0.5),
     );
     let search = Rect::from_center_size(pos2(centre, rect.center().y), vec2(width, 36.0));
     search_box(app, ui, search);
@@ -230,12 +250,15 @@ fn search_box(app: &mut App, ui: &mut Ui, rect: Rect) {
     let icon = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(15.0, 15.0));
     icons::paint(ui.painter(), icon, Icon::Search, theme::TEXT_FAINT);
 
+    // In a narrow window the field needs its room for the words.
+    let keys = app.search_input.is_empty() && !focused && rect.width() > 230.0;
+    let end = if keys || !app.search_input.is_empty() { 44.0 } else { 14.0 };
     let inner = Rect::from_min_max(
         pos2(rect.left() + 36.0, rect.top()),
-        pos2(rect.right() - 44.0, rect.bottom()),
+        pos2(rect.right() - end, rect.bottom()),
     );
     let before = app.search_input.clone();
-    let hint = "Search songs, artists, albums";
+    let hint = if rect.width() > 230.0 { "Search songs, artists, albums" } else { "Search" };
     let response = widgets::typed(ui, inner, id, &mut app.search_input, hint, false);
     if app.focus_search {
         app.focus_search = false;
@@ -245,7 +268,7 @@ fn search_box(app: &mut App, ui: &mut Ui, rect: Rect) {
     // Shortcut hint, or a clear button.
     let end = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(20.0, 20.0));
     if app.search_input.is_empty() {
-        if !focused {
+        if keys {
             ui.painter().text(
                 pos2(rect.right() - 14.0, rect.center().y),
                 Align2::RIGHT_CENTER,

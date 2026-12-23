@@ -273,17 +273,9 @@ fn top_result(
     let hover = ui
         .ctx()
         .animate_bool(response.id.with("h"), response.hovered());
-    let look = image
-        .as_deref()
-        .and_then(|url| app.images.impression(url))
-        .map_or(app.look, |i| i.look);
-    let light = 0.03 * hover;
-    ui.painter().add(super::blend_rounded(
-        rect,
-        16.0,
-        room::shade(look.accent, 0.5 + light, 0.85),
-        room::shade(look.second, 0.27 + light, 0.7),
-    ));
+    let look = app.look_of(image.as_deref()).unwrap_or(app.look);
+    let [a, b] = room::poster(look, hover);
+    ui.painter().add(super::blend_rounded(rect, 16.0, a, b));
     let low = size.y < size.x * 0.5;
     let edge = if low { 18.0 } else { 22.0 };
     let side = if low { size.y - edge * 2.0 } else { size.min_elem() * 0.5 };

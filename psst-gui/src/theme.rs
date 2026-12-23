@@ -15,8 +15,10 @@ const fn glass(alpha: u8) -> Color32 {
     Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
 }
 
-/// Ink on light fills, and the window before anything is drawn.
+/// Ink on light fills, the window before anything is drawn, and its pages in dark mode.
 pub const BG: Color32 = Color32::from_rgb(0x0B, 0x0A, 0x0C);
+/// Menus and the player in dark mode.
+const PANEL: Color32 = Color32::from_rgb(0x19, 0x18, 0x1B);
 pub const SURFACE: Color32 = glass(9);
 pub const SURFACE_HI: Color32 = glass(19);
 pub const SURFACE_TOP: Color32 = glass(34);
@@ -60,6 +62,8 @@ pub struct Look {
     pub panel: Color32,
     /// What the room falls off to.
     pub deep: Color32,
+    /// How far the lights are out, 0..1: see [`Look::dimmed`].
+    pub dark: f32,
 }
 
 /// With no picture to go by: ember over a violet night.
@@ -70,6 +74,7 @@ impl Default for Look {
             second: oklch(0.62, 0.21, 338.0),
             panel: oklch(0.24, 0.055, 312.0),
             deep: oklch(0.15, 0.045, 300.0),
+            dark: 0.0,
         }
     }
 }
@@ -89,6 +94,7 @@ impl Look {
             second,
             panel: oklch(0.24, (c * 0.34).min(0.052), light::dim_hue(h, 0.2)),
             deep: oklch(0.15, (c * 0.26).min(0.04), light::dim_hue(h, 0.0)),
+            dark: 0.0,
         }
     }
 
@@ -102,8 +108,25 @@ impl Look {
                 second: oklch(0.76, 0.012, 250.0),
                 panel: oklch(0.235, 0.008, 275.0),
                 deep: oklch(0.145, 0.01, 275.0),
+                dark: 0.0,
             },
         }
+    }
+
+    /// The look in dark mode, `dark` of the way there: what is large turns near-black, and
+    /// the colours stay with what is small.
+    pub fn dimmed(self, dark: f32) -> Self {
+        Self {
+            panel: mix(self.panel, PANEL, dark),
+            deep: mix(self.deep, BG, dark),
+            dark,
+            ..self
+        }
+    }
+
+    /// The light a cover throws on the wall behind it.
+    pub fn glow(&self, strength: f32) -> Color32 {
+        self.accent.gamma_multiply(strength * (1.0 - 0.5 * self.dark))
     }
 
     /// The light it throws, for the lyrics.

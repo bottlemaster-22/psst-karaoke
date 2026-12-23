@@ -64,7 +64,7 @@ fn playing(app: &mut App, ui: &mut Ui, cover: Rect, track: &Arc<Track>) {
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Lyrics");
     ui.painter()
-        .add(widgets::halo(cover, 14.0, 90, 22, app.accent.gamma_multiply(0.36)));
+        .add(widgets::halo(cover, 14.0, 90, 22, app.look.glow(0.36)));
     ui.painter()
         .add(widgets::halo(cover, 14.0, 30, 12, Color32::from_black_alpha(110)));
     let url = track.album.as_ref().and_then(|a| a.image(640.0, 640.0));

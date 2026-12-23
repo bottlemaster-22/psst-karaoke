@@ -573,7 +573,7 @@ pub fn header(app: &mut App, ui: &mut Ui, header: Header) {
     let cover = Rect::from_min_size(rect.min, Vec2::splat(art));
     let radius = if header.round { art * 0.5 } else { 14.0 };
     let painter = ui.painter();
-    painter.add(widgets::halo(cover, radius, 90, 22, app.accent.gamma_multiply(0.34)));
+    painter.add(widgets::halo(cover, radius, 90, 22, app.look.glow(0.34)));
     painter.add(widgets::halo(cover, radius, 34, 14, Color32::from_black_alpha(130)));
     if header.liked {
         liked_tile(ui, cover, app.look.accent, app.look.second);

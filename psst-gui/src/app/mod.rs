@@ -116,6 +116,8 @@ pub struct App {
     pub accent: Color32,
     playing_look: Look,
     page_look: Look,
+    /// What menus and tooltips wear.
+    styled: Look,
     /// The light the window stands in.
     pub room: room::Room,
     /// The playing song's cover, whose colours the window takes.
@@ -172,6 +174,7 @@ impl App {
             ctx,
             player: playback::Player::new(&config),
             lyrics: lyrics::Lyrics::new(&config, gpu.clone()),
+            room: room::Room::new(config.dark),
             config,
             save_at: None,
             jobs,
@@ -200,7 +203,7 @@ impl App {
             accent: Look::default().accent,
             playing_look: Look::default(),
             page_look: Look::default(),
-            room: room::Room::default(),
+            styled: Look::default(),
             artwork_url: None,
             page: pages::PageState::default(),
             home: pages::HomeState::default(),
@@ -726,7 +729,7 @@ impl App {
 
     /// Takes up the colours and the animation setting, after either was changed in Settings.
     pub fn apply_accent(&mut self) {
-        let mut style = theme::style(self.page_look);
+        let mut style = theme::style(self.styled);
         if !self.config.animations {
             style.animation_time = 0.0;
         }
@@ -752,7 +755,7 @@ impl App {
         if let Some(look) = self.chosen_look() {
             self.playing_look = look;
             self.room.light_plain(&self.ctx, look, animate);
-            self.set_page_look(look);
+            self.page_look = look;
             return;
         }
         let playing = self.artwork_url.clone().or_else(|| {
@@ -786,62 +789,95 @@ impl App {
                     Some(&impression.thumb),
                     animate,
                 );
-                self.set_page_look(impression.look);
+                self.page_look = impression.look;
             }
             None => {
                 self.room
                     .light_plain(&self.ctx, self.playing_look, animate);
-                self.set_page_look(self.playing_look);
+                self.page_look = self.playing_look;
             }
         }
     }
 
-    fn set_page_look(&mut self, look: Look) {
-        if self.page_look != look {
-            self.page_look = look;
-            self.apply_accent();
+    /// Puts the lights out in dark mode. The lyrics are not a page: they come on for them.
+    fn dim(&mut self) {
+        let out = self.config.dark && self.lyrics.view.is_none();
+        if self.room.dim(&self.ctx, out, self.config.animations) {
+            self.ctx.request_repaint();
         }
     }
 
+    pub fn set_dark(&mut self, dark: bool) {
+        self.config.dark = dark;
+        self.save_soon();
+    }
+
+    /// A look as pages wear it now, with the lights on or out.
+    fn dimmed(&self, look: Look) -> Look {
+        look.dimmed(self.room.dark())
+    }
+
+    /// The look of a picture as pages wear it, once its colours are known.
+    pub fn look_of(&self, url: Option<&str>) -> Option<Look> {
+        Some(self.dimmed(self.images.impression(url?)?.look))
+    }
+
+    /// Puts on the colours for what is drawn next.
     fn wear(&mut self, look: Look) {
         self.look = look;
         self.accent = look.accent;
+    }
+
+    /// Puts them on, on menus and tooltips as well.
+    fn dress(&mut self, look: Look) {
+        self.wear(look);
+        if self.styled != look {
+            self.styled = look;
+            self.apply_accent();
+        }
     }
 
     /// The whole interface for one frame.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.pump();
         self.light();
+        self.dim();
         let now = Instant::now();
         self.toasts.retain(|t| t.until > now);
         self.keyboard(ui);
 
+        let lyrics = self.lyrics.effective();
         // The window is cleared to the background before the interface is drawn.
         let whole = egui::CentralPanel::default().frame(egui::Frame::NONE);
         if !self.signed_in {
-            self.wear(self.page_look);
+            self.dress(self.dimmed(self.page_look));
             whole.show(ui, |ui| {
                 self.room.paint(ui.painter());
                 login::page(self, ui);
             });
             chrome::title_bar(self, ui, false);
         } else if self.lyrics.view.is_some() {
-            self.wear(self.playing_look);
+            self.dress(self.playing_look);
             lyrics::takeover(self, ui);
         } else {
-            self.wear(self.page_look);
+            self.dress(self.dimmed(self.page_look));
             whole.show(ui, |ui| {
                 self.room.paint(ui.painter());
                 pages::page(self, ui);
             });
             chrome::title_bar(self, ui, true);
-            self.wear(self.playing_look);
+            self.wear(self.dimmed(self.playing_look));
             player_bar::dock(self, ui);
         }
         chrome::window_edges(self, ui);
         widgets::toasts(self, ui);
         widgets::frame_cost(self, ui);
         self.images.end_frame();
+        // The lyrics opened, closed or turned to their other side while this was drawn, which
+        // no longer goes with the picture under it: it is drawn anew before anyone sees it.
+        if self.lyrics.effective() != lyrics {
+            ui.ctx().request_discard("the lyrics opened or closed");
+        }
     }
 
     fn keyboard(&mut self, ui: &mut Ui) {
