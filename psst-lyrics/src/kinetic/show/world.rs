@@ -1862,7 +1862,8 @@ fn nave(b: &mut Builder) -> Rig {
     rig.post.grade = [1.1, 1.06, 0.98, 0.65];
     let (lo, hi) = b.extent();
     let mid = (lo.x + hi.x) * 0.5;
-    let w = ((hi.x - lo.x) + 6.0).max(15.0);
+    // The feet of the arches take an eighth of the way across each.
+    let w = ((hi.x - lo.x + 4.0) / 0.76).max(15.0);
     let (from, to) = (hi.z + 10.0, lo.z - 62.0);
     let mut z = from;
     let mut k = 0;

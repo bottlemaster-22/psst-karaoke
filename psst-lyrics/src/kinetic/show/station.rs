@@ -200,6 +200,17 @@ impl Piece {
         [[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]].map(|[x, y]| self.place.transform_point3(Vec3::new(x, y, 0.0)))
     }
 
+    /// Its corners at the largest it gets while it is sung, which the picture has to hold.
+    pub fn reach(&self) -> [Vec3; 4] {
+        let (grow, out) = match self.fx {
+            Fx::Stretch => (Vec2::new(1.27, 1.0), self.deep * 1.5),
+            Fx::Big => (Vec2::splat(1.24), 0.0),
+            _ => return self.corners(),
+        };
+        let half = Vec2::new(self.word.width(), self.word.height()) * self.size * 0.5 * grow;
+        [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[x, y]| self.place.transform_point3(Vec3::new(x * half.x, y * half.y, out)))
+    }
+
     pub fn middle(&self) -> Vec3 {
         self.place.w_axis.truncate()
     }

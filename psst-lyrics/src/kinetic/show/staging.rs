@@ -763,7 +763,7 @@ impl Stager<'_> {
             let place = Mat4::from_rotation_translation(turn, at) * each(spot);
             let piece = self.piece(spot.i, spot.word.clone(), spot.size * k, place, spot.small);
             let a = st.points.len();
-            st.points.extend(piece.corners());
+            st.points.extend(piece.reach());
             let r = &mut rows[spot.row];
             if r.start == r.end {
                 r.start = a;
@@ -1060,8 +1060,10 @@ impl Stager<'_> {
             let m = Mat4::from_translation(Vec3::new(x, y, z));
             let a = st.points.len();
             self.lay(&mut st, &b, m, |_| Mat4::IDENTITY);
-            // The step it stands on, reaching down to the ground.
+            // The step it stands on, reaching down to the ground. It stands at the very edge of
+            // it: seen from below, whatever is in front of its feet hides them.
             let step = 2.0;
+            let edge = z + 0.1;
             let tall = y + 0.5;
             let mut body = self.style.step.body(Mat4::IDENTITY);
             body.fx[3] = k as f32;
@@ -1072,7 +1074,7 @@ impl Stager<'_> {
                 place: Mat4::from_scale_rotation_translation(
                     Vec3::new(b.w + 0.9, tall, step),
                     Quat::IDENTITY,
-                    Vec3::new(x, y - tall * 0.5, z - 0.5),
+                    Vec3::new(x, y - tall * 0.5, edge - step * 0.5),
                 ),
                 on: self.when(phrase) - 0.3,
                 off: f32::MAX,
@@ -1085,7 +1087,7 @@ impl Stager<'_> {
                 mesh: self.kit.cube,
                 how: How::SET,
                 body: self.style.edge.body(Mat4::IDENTITY),
-                place: Mat4::from_translation(Vec3::new(x, y - 0.06, z - 0.5 + step * 0.5 + 0.03)) * Mat4::from_scale(Vec3::new(b.w + 0.9, 0.07, 0.07)),
+                place: Mat4::from_translation(Vec3::new(x, y - 0.06, edge + 0.03)) * Mat4::from_scale(Vec3::new(b.w + 0.9, 0.07, 0.07)),
                 on: self.when(phrase),
                 off: f32::MAX,
                 come: Come::Pop,
@@ -1318,13 +1320,20 @@ impl Stager<'_> {
     fn floor(&mut self, order: &[usize]) -> Station {
         let mut st = self.blank();
         let shape = self.shape();
-        let block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        let mut block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        // Letters as high as these lie over the foot of the row behind them when they are seen
+        // from low down, and rows close up.
+        let (deep, more) = (0.5, 0.45);
+        for s in &mut block.spots {
+            s.at.y += more * (block.rows.max(1) - 1 - s.row) as f32;
+        }
+        block.h += more * (block.rows.max(1) - 1) as f32;
         // Flat on the ground, faces up, the first row farthest away.
         let m = Mat4::from_translation(Vec3::new(0.0, 0.0, block.h * 0.5)) * Mat4::from_rotation_x(-90.0 * DEG);
-        let deep = 0.55;
         let rows = self.lay(&mut st, &block, m, |_| Mat4::from_translation(Vec3::new(0.0, 0.0, deep)));
         for p in &mut st.pieces {
-            p.deep = deep;
+            // One that is held grows upward as it is.
+            p.deep = if p.fx == Fx::Stretch { deep * 0.6 } else { deep };
             p.come = Come::Grow;
         }
         let side = self.side(2);
@@ -1582,7 +1591,7 @@ impl Stager<'_> {
         let mut p = self.piece(self.key, word, size, Mat4::from_translation(at), false);
         p.trail = (7, step);
         p.deep = p.deep.min(0.5);
-        st.points.extend(p.corners());
+        st.points.extend(p.reach());
         self.lay_tails(&mut st, &tails, Vec3::new(right, y, p.deep * 0.2), half * 2.0);
         y += half * 2.0 + 0.4;
         st.pieces.push(p);
@@ -1652,7 +1661,7 @@ impl Stager<'_> {
         let mut p = self.piece(self.key, word, size, Mat4::from_translation(Vec3::new(0.0, foot + h * 0.5, 0.0)), false);
         p.come = Come::Slam;
         p.deep = deep;
-        let key_points = p.corners();
+        let key_points = p.reach();
         st.pieces.push(p);
         self.lay_tails(&mut st, &tails, Vec3::new(w * 0.5, foot, 0.2), h);
         if !before.is_empty() {
