@@ -284,7 +284,8 @@ pub fn cast(film: &Film) -> Cast {
                 a.shots.end = i;
             }
             let hard = scene.energy > 0.5;
-            let enter = if i == 0 {
+            // Whoever watches a house over its cameras only ever switches from one to the next.
+            let enter = if i == 0 || world.haunted() {
                 Trans::Cut
             } else if role == Role::Chorus {
                 rng.weighted(&[(Trans::Zoom, 1.2), (Trans::Wipe, 0.9), (Trans::Whip, 1.0), (Trans::Blinds, 0.7), (Trans::Cut, 0.8)])

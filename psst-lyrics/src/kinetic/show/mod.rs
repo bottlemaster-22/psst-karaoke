@@ -765,7 +765,9 @@ impl Show {
             post.broken[0] += torn * 0.03 + hit * 0.012;
             post.broken[1] = torn * 0.6;
         }
-        wipe(&mut post, acts, film, on, t, motion);
+        if motion > 0.0 {
+            wipe(&mut post, acts, film, on, t, options.no_flashes);
+        }
         if film.theme.is_some() {
             // Another camera: for a moment its picture has not settled.
             let since = t - st.start;
@@ -1055,7 +1057,7 @@ fn turned(acts: &[Act], on: usize, t: f32, motion: f32) -> Turned {
 }
 
 /// Colour crossing the picture as one world gives way to another.
-fn wipe(post: &mut Post, acts: &[Act], film: &Film, on: usize, t: f32, motion: f32) {
+fn wipe(post: &mut Post, acts: &[Act], film: &Film, on: usize, t: f32, no_flashes: bool) {
     let next = acts.get(on + 1).filter(|a| t >= a.start - WIPE * 0.5);
     let act = match next {
         Some(a) => a,
@@ -1075,13 +1077,18 @@ fn wipe(post: &mut Post, acts: &[Act], film: &Film, on: usize, t: f32, motion: f
         }
         Trans::Cut => return,
     };
-    if motion <= 0.0 {
-        return;
-    }
     let tones = tones(act.world, film, &film.shots[act.shots.start], None);
-    let a = encoded(tones.pop);
-    // Nobody wants a white sheet in the eyes in the middle of a dark song.
-    let b = encoded(if act.world.flat() || film.mood.dark() { mix(tones.ground, tones.air, 0.12) } else { tones.ink });
+    let shade = mix(tones.ground, tones.air, 0.12);
+    let pop = encoded(if no_flashes { mix(shade, tones.pop, 0.3) } else { tones.pop });
+    // Nobody wants a white sheet in the eyes: where white goes with the colour, it is the edge
+    // of a sheet at most, and the sheet has the colour.
+    let (a, b) = if act.world.flat() || film.mood.dark() || no_flashes {
+        (pop, encoded(shade))
+    } else if kind == 1.0 {
+        (encoded(tones.ink), pop)
+    } else {
+        (pop, encoded(tones.ink))
+    };
     // Blocks now and then instead of slats.
     let kind = if kind == 2.0 && act.seed % 2 == 0 { 4.0 } else { kind };
     let angle = [0.0, 0.5, -0.5, std::f32::consts::FRAC_PI_2, 2.6][(act.seed / 7 % 5) as usize];
