@@ -871,6 +871,10 @@ pub fn lineup(engine: &mut Engine, who: Option<usize>, night: bool) -> (List, Gl
 pub mod tests {
     use super::*;
 
+    /// How high the tallest of them stands, and how far it reaches to each side of its middle.
+    const TALL: f32 = 3.5;
+    const WIDE: f32 = 1.15;
+
     impl Crew {
         /// Meshes that are only numbers.
         pub fn numbered(from: u32) -> Self {
