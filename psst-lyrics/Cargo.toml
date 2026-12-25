@@ -3,7 +3,7 @@ name = "psst-lyrics"
 version = "0.1.0"
 edition = "2021"
 description = "GPU-rendered karaoke lyrics window for Psst"
-license = "MIT"
+license-file = "../LICENSE.md"
 
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }

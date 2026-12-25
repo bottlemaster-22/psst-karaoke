@@ -202,3 +202,9 @@ This project would not exist without the following:
 - [BudouX](https://github.com/google/budoux), whose models (Apache License 2.0, in `psst-lyrics/assets/budoux`) tell where a line of Japanese, Chinese or Thai may be broken.
 - [`ncspot`](https://github.com/hrkfdn/ncspot) cross-platform ncurses Spotify client written in Rust, using `librespot`.
 - ...and of course other libraries and projects.
+
+## License
+
+Free for anyone to use, change and share, for any purpose. The one thing nobody may do is sell it.
+
+What this project adds to psst is under the MIT License with the [Commons Clause](https://commonsclause.com). psst itself stays under the MIT License of Jan Pochyla and contributors. The full terms are in [LICENSE.md](./LICENSE.md).

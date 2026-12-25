@@ -1950,10 +1950,11 @@ fn about(app: &mut App, ui: &mut Ui) {
     ui.add_space(12.0);
     ui.label(
         egui::RichText::new(
-            "A fast Spotify player. Built on psst by Jan Pochyla and contributors, under the MIT \
-             license. Fonts: Inter, Sofia Sans, and those of Dynamic Lyrics from Google Fonts, under \
-             the SIL Open Font License or Apache 2.0. Lines of Japanese, Chinese and Thai are \
-             broken by the models of BudouX, under Apache 2.0.",
+            "A fast Spotify player, free for anyone to use, change and share, but not to sell. Built \
+             on psst by Jan Pochyla and contributors, which is under the MIT license. Fonts: Inter, \
+             Sofia Sans, and those of Dynamic Lyrics from Google Fonts, under the SIL Open Font \
+             License or Apache 2.0. Lines of Japanese, Chinese and Thai are broken by the models of \
+             BudouX, under Apache 2.0.",
         )
         .font(theme::body(13.0))
         .color(theme::TEXT_DIM),
