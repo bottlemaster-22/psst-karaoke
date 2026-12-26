@@ -6,11 +6,14 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
-use super::mesh::{Mesh, Vertex};
+use super::{
+    dolls::{self, Dolls, Figure},
+    mesh::{Mesh, Vertex},
+};
 use crate::{cover::Photo, shaders, upload::Uploads};
 
-const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(super) const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(super) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Steps down for the glow: each half the size of the one before.
 const GLOWS: usize = 5;
 /// What comes nearer the lens than this is not drawn.
@@ -537,6 +540,7 @@ pub struct Engine {
     globals_group: wgpu::BindGroup,
     post: wgpu::Buffer,
     post_layout: wgpu::BindGroupLayout,
+    globals_layout: wgpu::BindGroupLayout,
     world_layout: wgpu::BindGroupLayout,
     mirror_layout: wgpu::BindGroupLayout,
     world_group: Option<wgpu::BindGroup>,
@@ -569,6 +573,9 @@ pub struct Engine {
     uploads: Uploads,
     /// Which of [`DETAILS`] it is drawn at.
     step: usize,
+    /// What draws figures, once a film has had one, and where it comes from while it is made.
+    dolls: Option<Dolls>,
+    making: Option<std::sync::mpsc::Receiver<Dolls>>,
 }
 
 /// How much one pass draws.
@@ -592,6 +599,8 @@ pub struct Frame<'a> {
     pub floor: bool,
     pub set: Option<&'a Baked>,
     pub list: &'a List,
+    /// Those that bend, over all of that.
+    pub dolls: &'a [Figure],
     /// Of a film played as one picture after another: which this is, and how far it has taken
     /// over from the one before.
     pub over: Option<(u32, f32)>,
@@ -1009,12 +1018,45 @@ impl Engine {
             capacity,
             uploads: Uploads::new(&device, WRITES),
             step: 0,
+            dolls: None,
+            making: None,
+            globals_layout,
             post_layout,
             world_layout,
             mirror_layout,
             device,
             queue,
         }
+    }
+
+    /// Has what draws figures made, off to the side: a film with some in it is coming.
+    pub fn call_dolls(&mut self) {
+        if self.dolls.is_some() || self.making.is_some() {
+            return;
+        }
+        let (device, globals, world) = (self.device.clone(), self.globals_layout.clone(), self.world_layout.clone());
+        let (done, making) = std::sync::mpsc::channel();
+        self.making = Some(making);
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let dolls = Dolls::new(&device, &globals, &world);
+            log::info!("Dynamic Lyrics: the singers' shaders ready in {:.0} ms", started.elapsed().as_secs_f32() * 1e3);
+            // Whoever asked may have gone.
+            let _ = done.send(dolls);
+        });
+    }
+
+    /// Whether figures can be drawn yet. `wait` is for who would rather have the whole picture
+    /// late than one without them.
+    pub fn has_dolls(&mut self, wait: bool) -> bool {
+        if let Some(making) = &self.making {
+            let made = if wait { making.recv().ok() } else { making.try_recv().ok() };
+            if made.is_some() {
+                self.dolls = made;
+                self.making = None;
+            }
+        }
+        self.dolls.is_some()
     }
 
     /// Lets go of what only a film being shown needs: its pictures and what it is drawn on.
@@ -1177,6 +1219,17 @@ impl Engine {
         }
     }
 
+    /// The figures there are to see in `view`, each with its number and the cut that does for it.
+    fn figures(&self, frame: &Frame, view: &View, mut each: impl FnMut(usize, &Span)) {
+        for (i, f) in frame.dolls.iter().take(dolls::MOST).enumerate() {
+            if view.sees(f.middle, f.radius) && (f.mesh.0 as usize) < self.spans.len() {
+                // As near as the nearest of it may be.
+                let near = view.eye.map_or(f.middle, |eye| f.middle.move_towards(eye, f.radius * 0.35));
+                each(i, &self.spans[self.cut(f.mesh, view, std::iter::once(near.extend(1.0)))]);
+            }
+        }
+    }
+
     /// The coarsest cut of a mesh that does for bodies standing at `stands`.
     fn cut(&self, mesh: MeshId, view: &View, stands: impl Iterator<Item = Vec4>) -> usize {
         let mut at = mesh.0 as usize;
@@ -1253,12 +1306,19 @@ impl Engine {
             (mirrored, |how| how.mirrored),
             (true, |_| true),
         ];
-        for ((tally, view), (runs, pick)) in out.iter_mut().zip(&views).zip(picks) {
+        for (pass, ((tally, view), (runs, pick))) in out.iter_mut().zip(&views).zip(picks).enumerate() {
             if runs {
                 self.draws(frame, view, pick, |_, span, bodies| {
                     tally.draws += 1;
                     tally.bodies += bodies.len();
                     tally.triangles += span.count as usize / 3 * bodies.len();
+                });
+                // The picture has each figure twice, once for the line round it.
+                let times = if pass == 2 { 2 } else { 1 };
+                self.figures(frame, view, |_, span| {
+                    tally.draws += times;
+                    tally.bodies += 1;
+                    tally.triangles += span.count as usize / 3 * times;
                 });
             }
         }
@@ -1405,6 +1465,12 @@ impl Engine {
             self.bodies = body_buffer(&self.device, self.capacity);
         }
         self.uploads.put(encoder, &self.bodies, 0, bytemuck::cast_slice(bodies));
+        let ready = !frame.dolls.is_empty() && self.has_dolls(false);
+        if let Some(dolls) = self.dolls.as_ref().filter(|_| ready) {
+            for (i, f) in frame.dolls.iter().take(dolls::MOST).enumerate() {
+                self.uploads.put(encoder, &dolls.buffer, i as u64 * dolls::SLOT, bytemuck::bytes_of(&f.doll));
+            }
+        }
         let over = match frame.over {
             Some((picture, k)) => self.turn_over(screen, picture, k),
             None => {
@@ -1482,6 +1548,16 @@ impl Engine {
                 pass.draw_indexed(span.first..span.first + span.count, span.base, bodies);
             });
         };
+        // Figures come after what is solid: each pipeline draws all of them.
+        let cast = self.dolls.as_ref().filter(|_| ready);
+        let act = |pass: &mut wgpu::RenderPass<'_>, view: &View, pipe: &wgpu::RenderPipeline| {
+            let Some(dolls) = cast else { return };
+            pass.set_pipeline(pipe);
+            self.figures(frame, view, |i, span| {
+                pass.set_bind_group(3, &dolls.group, &[(i as u64 * dolls::SLOT) as u32]);
+                pass.draw_indexed(span.first..span.first + span.count, span.base, 0..1);
+            });
+        };
         if shadows {
             let mut pass = begin(encoder, "shadows", None, Some((&self.shadow_map, 1.0, true)), timer);
             pass.set_pipeline(&self.shadow_pipe);
@@ -1489,6 +1565,9 @@ impl Engine {
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             draw(&mut pass, &lamp, |how| how.casts && !how.clear);
+            if let Some(dolls) = cast {
+                act(&mut pass, &lamp, &dolls.dark);
+            }
         }
         if mirrored {
             {
@@ -1500,6 +1579,9 @@ impl Engine {
                 pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_pipeline(&self.coarse.solid);
                 draw(&mut pass, &floor, |how| how.mirrored && !how.clear);
+                if let Some(dolls) = cast {
+                    act(&mut pass, &floor, &dolls.coarse[1]);
+                }
                 pass.set_pipeline(&self.coarse.clear);
                 draw(&mut pass, &floor, |how| how.mirrored && how.clear);
             }
@@ -1522,6 +1604,11 @@ impl Engine {
             pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_pipeline(&pipes.solid);
             draw(&mut pass, &eye, |how| !how.clear);
+            if let Some(dolls) = cast {
+                for pipe in if t.samples > 1 { &dolls.fine } else { &dolls.coarse } {
+                    act(&mut pass, &eye, pipe);
+                }
+            }
             if frame.floor {
                 pass.set_pipeline(&pipes.floor);
                 pass.set_bind_group(2, &t.mirrors, &[]);

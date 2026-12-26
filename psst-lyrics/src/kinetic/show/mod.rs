@@ -18,6 +18,7 @@ mod night;
 mod places;
 mod play;
 mod sight;
+pub mod singers;
 mod staging;
 mod station;
 mod still;
@@ -901,6 +902,7 @@ impl Show {
             floor: still.floor,
             set: self.act(still.act).filter(|_| !still.apart).map(|b| &b.set),
             list: &self.list,
+            dolls: &[],
             over: still.over,
         })
     }

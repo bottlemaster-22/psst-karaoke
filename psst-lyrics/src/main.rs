@@ -49,6 +49,7 @@ fn run() -> Result<(), String> {
     let mut film_bench: Option<usize> = None;
     let mut film_load = false;
     let mut crew: Option<PathBuf> = None;
+    let mut singer: Option<PathBuf> = None;
     let mut film_cost: Option<usize> = None;
     let mut audit = false;
     let mut film_shot = FilmShot::default();
@@ -94,6 +95,7 @@ fn run() -> Result<(), String> {
             "--film" => film = Some(PathBuf::from(value("--film")?)),
             "--film-load" => film_load = true,
             "--crew" => crew = Some(PathBuf::from(value("--crew")?)),
+            "--singer" => singer = Some(PathBuf::from(value("--singer")?)),
             "--film-cost" => {
                 film_cost = Some(
                     value("--film-cost")?
@@ -213,6 +215,9 @@ fn run() -> Result<(), String> {
     }
     if let Some(out) = film {
         return psst_lyrics::film_sheet(&film_shot, &out);
+    }
+    if let Some(out) = singer {
+        return psst_lyrics::singer_sheet(&film_shot, &out);
     }
     if let Some(out) = crew {
         return psst_lyrics::crew_sheet(&film_shot, &out);

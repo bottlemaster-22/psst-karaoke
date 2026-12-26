@@ -63,6 +63,7 @@ mod tests {
             include_str!("shaders/shape.wgsl"),
             include_str!("shaders/glyph.wgsl"),
             include_str!("shaders/space.wgsl"),
+            include_str!("shaders/doll.wgsl"),
             include_str!("shaders/post.wgsl"),
         ];
         let mut loops = 0;

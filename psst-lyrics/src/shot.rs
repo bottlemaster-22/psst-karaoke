@@ -997,13 +997,82 @@ pub fn crew_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         let beat = t * 1.6;
         globals.beat = [t, beat, (-beat.fract() * 5.0).exp(), (-(beat * 0.25).fract() * 8.0).exp()];
         globals.song = [0.8, 0.0, if t > 0.0 { 1.0 } else { 0.0 }, 0.0];
-        let frame = Frame { camera, before: camera, globals, post, dust: 0, floor: true, set: None, list: &list, over: None };
+        let frame = Frame { camera, before: camera, globals, post, dust: 0, floor: true, set: None, list: &list, dolls: &[], over: None };
         submit(&device, &queue, |encoder| engine.render(encoder, &view, (shot.width, shot.height), &frame, None));
         let picture = read_back(&device, &queue, &texture, shot.width, shot.height)?;
         let (x, y) = (k as u32 % columns * shot.width, k as u32 / columns * shot.height);
         image::imageops::replace(&mut sheet, &picture, x as i64, y as i64);
     }
     sheet.save(out).map_err(|err| format!("cannot save {}: {err}", out.display()))
+}
+
+/// The singers by themselves, to judge them. `PSST_SINGER` says from where, one view after
+/// another: `who,yaw,pitch,distance,height,beat,dance`, with a beat below 0 for how they were
+/// modelled. With `--clip FROM,TO,FPS` the beats run on and `out` is a folder of frames.
+pub fn singer_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
+    use crate::space::{Camera, Engine, Frame};
+    let views = std::env::var("PSST_SINGER").unwrap_or("0,0,0,4.2,0.95,-1,0".into());
+    let mut views: Vec<Vec<f32>> = views.split(';').map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect()).collect();
+    let (device, queue) = gpu()?;
+    let mut engine = Engine::new(device.clone(), queue.clone(), FORMAT);
+    let (texture, view) = target(&device, shot.width, shot.height);
+    if let Some((from, to, fps)) = shot.clip {
+        std::fs::create_dir_all(out).map_err(|err| format!("cannot make {}: {err}", out.display()))?;
+        let one = views.first().cloned().unwrap_or_default();
+        let frames = ((to - from) * fps).ceil().max(1.0) as usize;
+        // A cut every few beats: yaw, pitch, distance and height, from one to the other.
+        const SHOTS: [([f32; 4], [f32; 4], f32); 6] = [
+            ([-14.0, -4.0, 4.6, 1.02], [6.0, -4.0, 4.2, 1.02], 8.0),
+            ([16.0, -3.0, 2.5, 1.32], [4.0, -2.0, 2.2, 1.36], 4.0),
+            ([-26.0, -2.0, 1.45, 1.52], [-12.0, -1.0, 1.3, 1.53], 4.0),
+            ([24.0, -6.0, 4.4, 1.05], [-10.0, -4.0, 4.0, 1.05], 8.0),
+            ([4.0, -3.0, 2.4, 1.34], [-8.0, -2.0, 2.2, 1.36], 4.0),
+            ([-10.0, -9.0, 5.4, 1.05], [10.0, -5.0, 4.4, 1.05], 8.0),
+        ];
+        let pace = 2.1;
+        let whole: f32 = SHOTS.iter().map(|s| s.2).sum();
+        views = (0..frames)
+            .map(|i| {
+                let beat = (from + i as f32 / fps) * pace;
+                let mut at = beat.rem_euclid(whole);
+                let shot = SHOTS.iter().find(|s| { let here = at < s.2; if !here { at -= s.2; } here }).unwrap_or(&SHOTS[0]);
+                let k = (at / shot.2).clamp(0.0, 1.0);
+                let n = |j: usize| shot.0[j] + (shot.1[j] - shot.0[j]) * k;
+                vec![one[0], n(0), n(1), n(2), n(3), beat, one[6]]
+            })
+            .collect();
+    }
+    let columns = shot.columns.clamp(1, views.len() as u32);
+    let mut sheet = (shot.clip.is_none()).then(|| image::RgbaImage::new(shot.width * columns, shot.height * (views.len() as u32).div_ceil(columns)));
+    for (k, v) in views.iter().enumerate() {
+        let &[who, yaw, pitch, far, high, beat, number] = v.as_slice() else { return Err("a view has seven numbers".into()) };
+        let start = engine.next_mesh();
+        let (list, dolls, mut globals, post) = kinetic::alone(&mut engine, who as usize, beat, number as usize, shot.clip.is_some());
+        let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+        let mut camera = Camera { eye: glam::Vec3::ZERO, yaw, pitch, roll: 0.0, spread: 0.3 };
+        camera.eye = glam::Vec3::new(0.0, high, 0.0) - camera.axes()[2] * far;
+        let b = beat.max(0.0);
+        globals.beat = [b / 2.1, b, (-b.fract() * 5.0).exp(), (-(b * 0.25).fract() * 8.0).exp()];
+        globals.song = [0.8, 0.0, 1.0, 0.0];
+        let frame = Frame { camera, before: camera, globals, post, dust: if shot.clip.is_some() { 160 } else { 0 }, floor: true, set: None, list: &list, dolls: &dolls, over: None };
+        submit(&device, &queue, |encoder| engine.render(encoder, &view, (shot.width, shot.height), &frame, None));
+        if k == 0 {
+            println!("{:?}", engine.tally(&frame, (shot.width, shot.height)));
+        }
+        let picture = read_back(&device, &queue, &texture, shot.width, shot.height)?;
+        match &mut sheet {
+            Some(sheet) => {
+                let (x, y) = (k as u32 % columns * shot.width, k as u32 / columns * shot.height);
+                image::imageops::replace(sheet, &picture, x as i64, y as i64);
+            }
+            None => {
+                let path = out.join(format!("f{k:05}.png"));
+                picture.save(&path).map_err(|err| format!("cannot save {}: {err}", path.display()))?;
+            }
+        }
+        engine.forget_from(start);
+    }
+    sheet.map_or(Ok(()), |s| s.save(out).map_err(|err| format!("cannot save {}: {err}", out.display())))
 }
 
 /// How well the words of a film can be read, moment by moment.
