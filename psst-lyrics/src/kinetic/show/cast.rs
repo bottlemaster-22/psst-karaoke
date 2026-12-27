@@ -52,10 +52,13 @@ pub enum World {
     Showtime,
     Passage,
     Office,
+    /// For those who are only a voice: a hall full of sticks of light, and a world made of notes.
+    Arena,
+    Roll,
 }
 
 impl World {
-    pub const ALL: [World; 18] = [
+    pub const ALL: [World; 20] = [
         World::Studio,
         World::City,
         World::Tunnel,
@@ -74,6 +77,8 @@ impl World {
         World::Showtime,
         World::Passage,
         World::Office,
+        World::Arena,
+        World::Roll,
     ];
 
     /// Whether the page's own colour fills it, rather than the dark.
@@ -162,6 +167,9 @@ fn worlds(film: &Film, rng: &mut Rng) -> [World; 5] {
     if let Some(Theme::NightShift) = film.theme {
         return [Parlour, Showtime, Passage, Office, Office];
     }
+    if !film.voices.is_empty() {
+        return halls(film, rng);
+    }
     let energy = if film.music.energy.is_empty() {
         0.5
     } else {
@@ -234,6 +242,28 @@ fn worlds(film: &Film, rng: &mut Rng) -> [World; 5] {
     let last = take(1, &mut fit);
     let third = take(0, &mut fit);
     [verse, chorus, other, last, third]
+}
+
+/// Where those play who are only a voice: the choruses in their own hall, the rest among notes
+/// and wherever else there is room for them.
+fn halls(film: &Film, rng: &mut Rng) -> [World; 5] {
+    use World::*;
+    let bright = film.schemes.iter().chain([&film.scheme]).filter(|s| !s.dark()).count() * 2 > film.schemes.len() + 1;
+    let light = if bright { 1.0 } else { 0.45 };
+    let mut fit = match film.mood {
+        Mood::Bleak => vec![(Roll, 1.0), (City, 1.1), (Water, 1.3), (Sky, 0.7 * light), (Room, 0.5)],
+        Mood::Grim => vec![(Roll, 1.0), (City, 1.3), (Screens, 0.9), (Tunnel, 0.7), (Water, 0.8)],
+        _ => vec![(Roll, 1.5), (Studio, 1.2 * light), (Blocks, 1.0), (City, 0.8), (Screens, 0.6), (Sky, 0.8 * light)],
+    };
+    let mut take = || {
+        let world = rng.weighted(&fit);
+        fit.retain(|f| f.0 != world);
+        world
+    };
+    let (verse, other, last) = (take(), take(), take());
+    // The notes are never far off.
+    let seen = [verse, other, last].contains(&Roll);
+    [verse, Arena, other, if seen { last } else { Roll }, if seen { Arena } else { last }]
 }
 
 /// Plans the whole film.
@@ -345,7 +375,7 @@ pub fn cast(film: &Film) -> Cast {
             Page::Spell => Some(Staging::Spell),
             Page::Heavy => Some(Staging::Heavy),
             _ if shot.words.is_empty() => Some(Staging::Vista),
-            Page::Portrait if !matches!(world, World::Tunnel | World::Nave) && film.theme.is_none() => Some(Staging::Portrait),
+            Page::Portrait if !matches!(world, World::Tunnel | World::Nave) && film.theme.is_none() && film.voices.is_empty() => Some(Staging::Portrait),
             Page::Quiet => Some(Staging::Quiet),
             _ => None,
         };
@@ -444,7 +474,7 @@ pub fn cast(film: &Film) -> Cast {
             staging,
             seed,
             cut,
-            key: if staging == Staging::Vista {
+            key: if matches!(staging, Staging::Vista | Staging::Solo) {
                 way += 1;
                 way
             } else {
@@ -493,6 +523,16 @@ fn pounces(cast: &mut Cast, film: &Film) {
 fn take(film: &Film, world: World, len: f32, first: bool, on: bool, before: &[Staging], rng: &mut Rng) -> Staging {
     use Staging::*;
     let soft = matches!(film.look, Look::Dream | Look::Editorial | Look::Film) || film.mood == Mood::Bleak;
+    if !film.voices.is_empty() {
+        // Whoever sings dances it, now and then with something else between.
+        let run = before.iter().rev().take_while(|s| **s == Solo).count();
+        let other = if on && run > 0 { [0.0, 0.5, 1.6][run.min(2)] } else { 0.0 };
+        let mut fit = vec![(Solo, 2.0), (Vista, 0.7 * other), (Break, if len > 2.4 && !title_near(before) { 0.5 * other } else { 0.0 })];
+        if !first {
+            fit.extend([(Faces, if film.photos() == 0 { 0.0 } else { 0.5 * other }), (Rings, if soft { 0.0 } else { 0.5 * other }), (Banner, if soft { 0.1 } else { 0.7 } * other)]);
+        }
+        return rng.weighted(&fit);
+    }
     let mut fit = vec![
         // A bare wall or room holds the eye for less long.
         (Vista, if matches!(world, World::Room | World::Studio) { 1.0 } else { 1.7 } * if on { 1.0 } else { 1.5 }),
@@ -549,6 +589,8 @@ fn choose_apart(film: &Film, shot: &Shot, lead: &[&Word], recent: &[Staging], rn
     let step = len / n.max(1) as f32;
     let soft = matches!(film.look, Look::Dream | Look::Editorial | Look::Film);
     let mut fit: Vec<(Staging, f32)> = vec![(Poster, 1.0)];
+    // The camera goes where whoever sings cannot.
+    let alone = if film.voices.is_empty() { 1.0 } else { 0.35 };
     let mut add = |s: Staging, w: f32| fit.push((s, w));
     if (2..=14).contains(&n) && len > 1.0 {
         add(Burst, if soft { 0.3 } else if (0.24..1.1).contains(&step) { 1.7 } else { 0.7 });
@@ -557,7 +599,7 @@ fn choose_apart(film: &Film, shot: &Shot, lead: &[&Word], recent: &[Staging], rn
         add(Tiles, if chant { 3.5 } else if letters <= 15 { 1.5 } else { 0.7 });
     }
     if n >= 3 && len > 1.7 {
-        add(Dive, if soft { 0.9 } else { 1.5 });
+        add(Dive, if soft { 0.9 } else { 1.5 } * alone);
         add(Stairs, if n <= 10 { 0.7 } else { 0.0 });
         add(Tower, if n <= 10 { 0.5 } else { 0.0 });
         add(Align, 0.5);
@@ -604,7 +646,9 @@ pub fn room(world: World, staging: Staging) -> f32 {
         (World::Room, Queue | Corridor | Track | Stairs) => 0.0,
         (World::Room, Ring | Cube | Tower) => 0.6,
         (World::Water, Floor | Cube) => 0.0,
-        (World::Stage | World::Showtime, Queue | Corridor | Track | Stairs | Floor) => 0.0,
+        (World::Stage | World::Showtime | World::Arena, Queue | Corridor | Track | Stairs | Floor) => 0.0,
+        // The notes lie there, and stand at its sides.
+        (World::Roll, Floor | Track | Corridor) => 0.0,
         (World::Screens | World::Office, Queue | Corridor | Stairs | Track) => 0.0,
         // Nothing as large as a wall between the reader and who is there.
         (World::Parlour | World::Showtime | World::Passage | World::Office, Track | Ring | Cube | Stairs) => 0.0,
@@ -629,19 +673,20 @@ fn choose(film: &Film, shot: &Shot, lead: &[&Word], world: World, recent: &[Stag
     let letters: usize = lead.iter().map(|w| tongue::length(&w.text)).sum();
     let strong = lead.iter().filter(|w| !w.small).count();
     let mut fit: Vec<(Staging, f32)> = vec![(Poster, 1.0)];
+    let alone = if film.voices.is_empty() { 1.0 } else { 0.35 };
     let mut add = |s: Staging, w: f32| fit.push((s, w));
     if n >= 3 {
         add(Align, if len > 1.6 { 0.9 } else { 0.0 });
-        add(Floor, 0.8);
+        add(Floor, 0.8 * alone);
         add(Stairs, if len > 1.8 && n <= 12 { 0.9 } else { 0.0 });
         add(Tower, if n <= 12 { 0.7 } else { 0.0 });
     }
     if (2..=12).contains(&n) && len > 1.1 {
-        add(Queue, if pace < 3.6 { 0.7 + 0.5 * loud } else { 0.3 });
+        add(Queue, if pace < 3.6 { 0.7 + 0.5 * loud } else { 0.3 } * alone);
     }
     if (4..=14).contains(&n) && len > 1.8 {
-        add(Track, 0.9);
-        add(Corridor, 0.7);
+        add(Track, 0.9 * alone);
+        add(Corridor, 0.7 * alone);
         add(Ring, if letters < 60 { 0.75 } else { 0.0 });
         add(Cube, 0.8);
     }

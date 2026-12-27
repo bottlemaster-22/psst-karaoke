@@ -86,10 +86,12 @@ pub enum Staging {
     Rings,
     /// The song's name in rows, sliding past each other.
     Banner,
+    /// Nobody sings, and whoever does otherwise dances.
+    Solo,
 }
 
 impl Staging {
-    pub const ALL: [Staging; 26] = [
+    pub const ALL: [Staging; 27] = [
         Staging::Poster,
         Staging::Align,
         Staging::Stairs,
@@ -116,6 +118,7 @@ impl Staging {
         Staging::Record,
         Staging::Rings,
         Staging::Banner,
+        Staging::Solo,
     ];
 
     /// Whether it follows from what the line is rather than from taste.
@@ -126,7 +129,7 @@ impl Staging {
     /// Whether nothing is sung in it.
     pub fn wordless(self) -> bool {
         use Staging::*;
-        matches!(self, Title | Break | Outro | Vista | Faces | Record | Rings | Banner)
+        matches!(self, Title | Break | Outro | Vista | Faces | Record | Rings | Banner | Solo)
     }
 
     /// Whether it only works on a ground of its own.
@@ -272,7 +275,7 @@ impl Stager<'_> {
     pub(super) fn blank(&self) -> Station {
         // Lower down there are the heads of those before the stage.
         let mut safe: [f32; 4] = match self.world {
-            World::Stage => [-0.84, -0.6, 0.84, 0.84],
+            World::Stage | World::Arena => [-0.84, -0.6, 0.84, 0.84],
             // Over them the band looks on.
             World::Showtime => [-0.84, -0.7, 0.84, 0.36],
             _ => [-0.84, -0.7, 0.84, 0.78],
@@ -833,6 +836,7 @@ impl Stager<'_> {
             Staging::Record => self.record(),
             Staging::Rings => self.rings(),
             Staging::Banner => self.banner(),
+            Staging::Solo => self.solo(),
             _ if order.is_empty() => self.pause(),
             Staging::Poster => self.poster(&order),
             Staging::Align => self.align(&order),
@@ -856,7 +860,7 @@ impl Stager<'_> {
         if self.calm && staging.wordless() {
             self.hold(&mut st, staging);
         }
-        if self.world == World::Stage && self.apart.is_none() {
+        if matches!(self.world, World::Stage | World::Arena) && self.apart.is_none() {
             use Staging::*;
             if matches!(staging, Poster | Echo | Align | Quiet | Heavy | Tower | Portrait) {
                 // From among those before the stage, up at it.

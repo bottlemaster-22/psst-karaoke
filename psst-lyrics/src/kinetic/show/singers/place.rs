@@ -350,7 +350,15 @@ fn holds(st: &Station, leaves: f32, cut: bool) -> Vec<Hold> {
 /// for the next line and `cut` whether it cuts there; `was` is where the ones of the line before
 /// stand, in the same world and without a cut in between.
 pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, cut: bool, was: &mut [Place]) {
-    let Some(share) = st.share else { return };
+    let Some(share) = st.share else {
+        // Whoever is there has the picture to themselves.
+        let from = st.travel.there(st.start);
+        let fade = [if st.travel == Travel::Cut { 0.0 } else { COMES }, if cut { 0.0 } else { GOES }];
+        for p in &mut st.places {
+            (p.from, p.to, p.fade) = (from, leaves, fade);
+        }
+        return;
+    };
     st.places.clear();
     let all = holds(st, leaves, cut);
     let floor = (st.ground > -1e3).then_some(st.ground);

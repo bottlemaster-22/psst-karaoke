@@ -5,6 +5,7 @@
 use glam::{Mat4, Quat, Vec3};
 
 use super::{
+    arena,
     cast::World,
     folk,
     kit::Kit,
@@ -498,6 +499,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         deep: 0.42,
         shade: match world {
             World::Tunnel | World::Screens | World::Office => 0.72,
+            World::Arena | World::Roll => 0.5,
             World::Stage | World::Rave | World::Den | World::Parlour | World::Showtime | World::Passage => 0.6,
             World::City | World::Blocks | World::Nave => 0.42,
             _ => 0.0,
@@ -561,7 +563,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             s.come = pick(&[Come::Rise, Come::Fade, Come::Rise]);
             s.key_come = hard(&[Come::Drop, Come::Rise, Come::Slam], Come::Rise);
         }
-        World::Stage => {
+        World::Stage | World::Arena | World::Roll => {
             s.word = night(t.ink, mul(t.pop2, 0.25));
             s.key = lit(t.pop, 1.6);
             s.come = pick(&[Come::Drop, Come::Swing, Come::Pop]);
@@ -739,6 +741,8 @@ fn place(world: World, b: &mut Builder) -> Rig {
         World::Showtime => night::showtime(b),
         World::Passage => night::corridor(b),
         World::Office => night::office(b),
+        World::Arena => arena::arena(b),
+        World::Roll => arena::roll(b),
     }
 }
 

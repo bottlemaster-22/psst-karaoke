@@ -465,6 +465,10 @@ impl Station {
         }
         self.safe = [-self.safe[2], self.safe[1], -self.safe[0], self.safe[3]];
         self.share = self.share.map(|s| s.mirrored());
+        for p in &mut self.places {
+            p.spot.foot.x = -p.spot.foot.x;
+            p.spot.yaw = -p.spot.yaw;
+        }
     }
 
     /// The camera at song time `t`, on this line alone.
@@ -635,6 +639,10 @@ impl Station {
         }
         for k in &mut self.knocks {
             k.place = m.transform_point3(k.place);
+        }
+        for p in &mut self.places {
+            p.spot.foot = m.transform_point3(p.spot.foot);
+            p.spot.yaw += yaw;
         }
         for a in &mut self.angle {
             a.yaw += yaw;

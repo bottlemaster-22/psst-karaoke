@@ -10,6 +10,7 @@ use super::{
     kit::HOLE,
     letters::Make,
     motion::{either, lerp, rand},
+    singers::{self, Place},
     staging::{angle, crop, title_words, Stager, DEG},
     station::{Come, Go, Look, Piece, Prop, Station},
     world::{luma, mix, mul},
@@ -135,6 +136,16 @@ fn ways(world: World) -> &'static [Way] {
             ([0.0, 2.4, 0.0], 2.6, [-4.0, 4.0, 5.0], [4.0, 9.0, -4.0], [0.4, 1.0], [0.0, 0.0, 0.0]),
             ([0.0, 2.4, 0.0], 2.8, [88.0, 2.0, 0.0], [62.0, 6.0, -4.0], [0.8, 0.8], [0.0, 0.0, 0.0]),
         ],
+        World::Arena => ways![
+            ([0.0, 3.4, 0.0], 3.4, [-24.0, 4.0, -5.0], [14.0, 2.0, 3.0], [0.95, 0.95], [0.8, 0.0, -0.8]),
+            ([0.0, 5.4, 0.0], 5.4, [18.0, -10.0, 4.0], [-12.0, -3.0, -3.0], [0.9, 0.9], [0.0, -0.5, -1.2]),
+            ([0.0, 6.0, 0.0], 5.0, [-10.0, 14.0, -8.0], [12.0, 10.0, 6.0], [0.95, 0.95], [0.0, 0.0, -0.6]),
+        ],
+        World::Roll => ways![
+            ([0.0, 1.9, 0.0], 1.9, [-9.0, 2.0, -7.0], [8.0, 0.0, 6.0], [1.0, 1.0], [0.0, 0.0, -7.0]),
+            ([0.0, 4.6, 0.0], 4.4, [20.0, -20.0, 5.0], [-8.0, -5.0, -3.0], [0.85, 0.85], [0.0, -0.8, -4.0]),
+            ([0.0, 3.4, 0.0], 3.2, [48.0, 2.0, 3.0], [26.0, 3.0, -3.0], [0.9, 0.9], [0.0, 0.0, -5.0]),
+        ],
         World::Screens => ways![
             ([0.0, 2.2, 0.0], 1.8, [52.0, 2.0, 0.0], [38.0, 4.0, 3.0], [0.85, 0.85], [-4.0, 0.0, 0.0]),
             ([0.0, 3.0, 0.0], 4.4, [-14.0, 8.0, -5.0], [10.0, 2.0, 4.0], [0.75, 0.75], [0.0, 0.0, -1.2]),
@@ -228,6 +239,68 @@ impl Stager<'_> {
             st.push = 0.0;
         }
         st.looks.push(Look::new(st.start, 0.0, points));
+        st
+    }
+
+    /// Whoever sings, dancing while nobody does: all of them, closer, their face, and the place
+    /// with them in it, cut from one to the next on the beat.
+    pub fn solo(&mut self) -> Station {
+        const SIZE: f32 = 2.2;
+        /// How far to either side of the middle two of them stand.
+        const OFF: f32 = 0.62 * SIZE;
+        let mut st = self.blank();
+        let who = &self.film.voices;
+        if who.is_empty() {
+            return self.vista();
+        }
+        let side = self.side(741);
+        let both = who.len() > 1 && self.aspect > 1.05;
+        let row: Vec<(singers::Who, f32)> = if both { vec![(who[0], -side * OFF), (who[1], side * OFF)] } else { vec![(who[self.key % who.len()], 0.0)] };
+        let floats = matches!(self.world, World::Sky | World::Wall);
+        st.places = row
+            .iter()
+            .map(|&(who, x)| Place {
+                who,
+                spot: singers::Spot { foot: Vec3::new(x, 0.0, 0.0), yaw: -0.12 * x.signum() * f32::from(u8::from(both)), size: SIZE },
+                from: st.start,
+                to: st.end,
+                fade: [0.0; 2],
+                floats,
+            })
+            .collect();
+        // In a wide picture she is not always in the middle of it.
+        let room = ((self.aspect - 1.2) * 0.5).clamp(0.0, 0.4);
+        let of = |k: usize| row[k % row.len()].1;
+        let take = |st: &mut Station, kind: usize, k: usize| -> Look {
+            let way = either(self.seed, 750 + k as u32).signum();
+            let much = rand(self.seed, 760 + k as u32);
+            let (at, half, turn, roll, lens) = match kind {
+                // All of them.
+                0 => (Vec3::new(0.0, 0.86, 0.0), Vec2::new(0.55 + st.places.len() as f32 * 0.2 - 0.2, 0.92), [lerp(6.0, 20.0, much) * way, 1.0], 0.0, 0.95),
+                // From the waist up.
+                1 => (Vec3::new(of(k) / SIZE + way * room * 0.9, 1.26, 0.0), Vec2::new(0.4, 0.45), [lerp(8.0, 26.0, much) * way, 1.0], way * 2.0, 0.8),
+                // The face.
+                2 => (Vec3::new(of(k) / SIZE - way * room * 0.5, 1.4, 0.0), Vec2::new(0.27, 0.29), [lerp(5.0, 20.0, much) * way, 0.0], way * -3.0, 0.62),
+                // The place with them in it, over everybody's heads.
+                3 => (Vec3::new(0.0, 1.62, 0.0), Vec2::new(1.5, 1.72), [lerp(10.0, 26.0, much) * way, -7.0], 0.0, 1.0),
+                // From the side.
+                _ => (Vec3::new(of(k) / SIZE + way * room * 0.7, 1.1, 0.0), Vec2::new(0.45, 0.62), [lerp(40.0, 56.0, much) * way, 0.0], way * 3.0, 0.85),
+            };
+            let points = Self::at_box(st, at * SIZE, half * SIZE);
+            Look { turn: turn.map(|a| a * DEG), roll: roll * DEG, lens, tight: true, ..Look::new(0.0, 0.0, points) }
+        };
+        // Which follows which: never two alike running, one take or the next.
+        const ORDERS: [[usize; 5]; 4] = [[3, 1, 0, 2, 4], [0, 2, 3, 1, 0], [1, 0, 4, 2, 3], [0, 4, 2, 0, 1]];
+        let order = ORDERS[self.key % ORDERS.len()];
+        let gap = lerp(2.5, 1.5, self.shot.energy);
+        let cuts = self.inner_cuts(gap);
+        for (k, at) in [st.start].into_iter().chain(cuts).enumerate() {
+            let look = take(&mut st, order[k % order.len()], k);
+            st.looks.push(Look { at, cut: k > 0, ..look });
+        }
+        st.angle = [angle(side * -5.0, 0.5, 0.0, 0.48), angle(side * 6.0, -1.5, 0.0, 0.48)];
+        st.safe = [-0.92, -0.85, 0.92, 0.86];
+        st.push = 0.14;
         st
     }
 

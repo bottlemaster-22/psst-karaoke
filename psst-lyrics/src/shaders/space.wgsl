@@ -252,6 +252,11 @@ fn crew(in: VIn) -> Posed {
     return Posed(about_z(p, rock), about_z(q, rock));
 }
 
+// How much of a note is left: the beat runs past it, and is back after so many beats.
+fn played(at: f32, round: f32) -> f32 {
+    return exp(-fract((g.beat.y + at) / round) * round * 1.1);
+}
+
 fn place(in: VIn) -> Placed {
     var p = in.pos;
     var n = in.nrm.xyz;
@@ -297,6 +302,14 @@ fn place(in: VIn) -> Placed {
             let s = sin(a);
             p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
             n = vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+        } else if (kind > 13.5) {
+            // Held at its foot and leaned from side to side in time.
+            let a = sin(3.14159 * (g.beat.y * in.act.w + in.act.y)) * much;
+            p = about_z(p + vec3<f32>(0.0, 0.5, 0.0), a) - vec3<f32>(0.0, 0.5, 0.0);
+            n = about_z(n, a);
+        } else if (kind > 12.5) {
+            // A note: up a little as it is played.
+            shift.y = 0.05 * much * played(in.act.y, in.act.w);
         } else if (kind > 11.5) {
             // The hand of a clock, as far round as the song says.
             let a = -(in.act.y + g.beat.x * in.act.w);
@@ -367,6 +380,9 @@ fn vs_body(in: VIn) -> VOut {
     }
     out.mat = in.mat;
     out.mat.w = in.mat.w * (1.0 + in.fx.y * (g.beat.z - 0.35) * step(in.fx.y, 1.0));
+    if (in.act.x > 12.5 && in.act.x < 13.5) {
+        out.mat.w = out.mat.w * (1.0 + in.act.z * g.song.z * played(in.act.y, in.act.w));
+    }
     out.fx = in.fx;
     out.local = in.pos;
     return out;
@@ -990,6 +1006,20 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         base = base * (0.72 + 0.35 * grain + 0.2 * hash1(b + 3.0));
         base = base * (1.0 - 0.75 * line(0.5 - f, 0.012, px) * fade);
         rough = 0.5;
+    } else if (kind == 9) {
+        // The lanes of a roll, the dark ones where a keyboard has black keys, and a line across
+        // for each beat. The beat runs over them, away from whoever watches.
+        let lane = floor(q.x);
+        let key = lane - 12.0 * floor(lane / 12.0);
+        let black = max(step(abs(abs(key - 2.0) - 1.0), 0.5), step(abs(abs(abs(key - 8.0) - 1.0) - 1.0), 0.5) * step(5.5, key) * step(key, 10.5));
+        base = base * (1.0 - 0.62 * black * fade);
+        let f = abs(fract(q.x) - 0.5);
+        let beats = p.y * 0.25;
+        let across = line(0.5 - abs(fract(beats) - 0.5), 0.008, wide.y * 0.25) * (1.0 - smoothstep(0.1, 0.5, wide.y * 0.25));
+        let since = fract((beats + g.beat.y) * 0.125) * 8.0;
+        let run = max(exp(-since * 2.4), 1.0 - smoothstep(0.0, 0.05, 8.0 - since)) * min(g.song.z, 1.0);
+        glow = g.ground_b.rgb * g.ground_b.w * (line(0.5 - f, 0.018, px) * fade * 0.22 + across * 0.35 + run * 0.32);
+        rough = 0.22;
     } else if (kind == 8) {
         // A road through open land, lines on it; past them the land, or a grid of light.
         let x = abs(p.x);

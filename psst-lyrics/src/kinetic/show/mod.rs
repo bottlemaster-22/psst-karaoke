@@ -4,6 +4,7 @@
 //! anywhere and paused anywhere.
 
 mod apart;
+mod arena;
 mod asides;
 mod camera;
 mod cast;

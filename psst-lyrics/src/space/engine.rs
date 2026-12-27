@@ -117,6 +117,11 @@ pub enum Act {
     Crew = 11,
     /// The hand of a clock: where it stands at the song's start, and how fast it goes.
     Hand = 12,
+    /// A note: lit as the beat runs past it, by so much, and again after so many beats.
+    Play = 13,
+    /// Held at its foot and leaned from side to side: how much later than others, how far, and
+    /// how much of the way there and back in a beat.
+    Lean = 14,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

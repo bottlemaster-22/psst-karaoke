@@ -313,6 +313,8 @@ impl Night {
             Some(G::Jazz | G::Soul | G::Score) => (&[0, 1, 5, 2, 0], 0.07, 0.0, 0.0, 0.08),
             _ => (&[0, 1, 2, 3, 5, 4], 0.2, 0.0, 0.0, 0.14),
         };
+        // Nearly everybody has one for those who are only a voice.
+        let (heads, hands, horns, sticks, phones): (&[usize], f32, f32, f32, f32) = if b.film.voices.is_empty() { (heads, hands, horns, sticks, phones) } else { (&[0, 1, 2, 1, 3], 0.03, 0.0, 0.86, 0.02) };
         let more = if lively { 1.15 } else { 0.7 };
         let tempo = b.film.music.tempo;
         let beat = if tempo > 40.0 { 60.0 / tempo } else { 0.55 };
@@ -462,12 +464,19 @@ pub fn crowd(b: &mut Builder, stage: Option<(f32, f32, f32)>) {
             let camera = s.pose(t, aspect).camera();
             let depths = || s.points.iter().map(|p| camera.project(*p, aspect).2);
             let far = if s.points.is_empty() { [12.0; 2] } else { [depths().fold(f32::MAX, f32::min), depths().fold(f32::MIN, f32::max)] };
-            let words = if plain {
+            let mut words: Vec<([f32; 4], f32)> = if plain {
                 let there = |p: &&Piece| p.on < t + 0.4 && s.until(p) > t - 0.3;
                 s.pieces.iter().filter(there).filter_map(|p| Some((p.seen(&camera, aspect)?, camera.project(p.middle(), aspect).2))).collect()
             } else {
                 vec![([-1.0, -0.7, 1.0, 1.0], f32::MAX)]
             };
+            // Whoever sings is seen from the knees up.
+            words.extend(s.places.iter().filter(|p| p.gone(t).is_some()).filter_map(|p| {
+                let (x, knee, far) = camera.project(p.spot.foot + Vec3::Y * 0.42 * p.spot.size, aspect);
+                let top = camera.project(p.spot.foot + Vec3::Y * 1.7 * p.spot.size, aspect).1;
+                let half = 0.3 * p.spot.size / (far.max(0.3) * camera.spread * aspect);
+                (far > 0.3).then_some(([x - half, knee, x + half, top], far))
+            }));
             views.push(View { camera, words, far });
         }
     }
@@ -500,7 +509,8 @@ pub fn crowd(b: &mut Builder, stage: Option<(f32, f32, f32)>) {
     // Where there is no room for an arm in the air there may be for a head.
     let still = Night { hands: 0.0, horns: 0.0, sticks: 0.0, phones: 0.0, ..night };
     for (s, middle) in stations.iter().filter(|s| s.apart.is_none()).zip(middles) {
-        if !s.levels.is_empty() || s.points.is_empty() {
+        // Its looks have next to nothing in common.
+        if !s.levels.is_empty() || s.points.is_empty() || s.staging == super::staging::Staging::Solo {
             continue;
         }
         let view = &views[middle];

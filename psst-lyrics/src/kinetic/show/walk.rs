@@ -111,9 +111,10 @@ fn moves(world: World) -> &'static [(Move, f32)] {
         World::Road => &[(Through, 3.0), (Up, 0.7), (Down, 1.2), (Here, 0.9), (Right, 0.5), (Left, 0.5)],
         World::Tunnel => &[(Through, 3.0), (Here, 1.0)],
         World::Rave | World::Passage => &[(Through, 3.0), (Down, 1.0), (Here, 1.2)],
+        World::Roll => &[(Through, 2.6), (Up, 0.5), (Down, 1.2), (Here, 1.0), (Right, 0.6), (Left, 0.6)],
         World::Nave => &[(Through, 3.0), (Up, 0.6), (Down, 1.4), (Here, 0.9)],
         World::Room | World::Den | World::Parlour => &[(TurnLeft, 1.6), (TurnRight, 1.6), (Here, 0.8), (Right, 0.5), (Left, 0.5)],
-        World::Stage | World::Showtime => &[(Here, 1.2), (Right, 1.0), (Left, 1.0), (Up, 0.3), (Down, 1.4)],
+        World::Stage | World::Showtime | World::Arena => &[(Here, 1.2), (Right, 1.0), (Left, 1.0), (Up, 0.3), (Down, 1.4)],
         World::Screens | World::Office => &[(Right, 1.2), (Left, 1.2), (Here, 1.2), (Up, 0.6), (Down, 1.4)],
         World::Wall => &[(Right, 1.0), (Left, 1.0), (Up, 1.0), (Down, 1.0)],
     }
@@ -133,7 +134,8 @@ fn bounds(world: World) -> (f32, f32, f32) {
         World::Room | World::Den => (11.0, 1.5, 11.0),
         World::Parlour => (8.0, 1.5, 8.0),
         // On its boards and near the front, with the crowd before them.
-        World::Stage => (13.0, 0.7, 0.5),
+        World::Stage | World::Arena => (13.0, 0.7, 0.5),
+        World::Roll => (6.0, 4.0, f32::MAX),
         World::Screens => (40.0, 3.0, 3.0),
         // Never far from the band.
         World::Showtime => (5.5, 0.9, 0.5),
@@ -151,13 +153,15 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
     let level = match world {
         World::Tunnel => 1.2,
         World::Blocks => 0.6,
-        World::Stage | World::Showtime => 0.3,
+        World::Stage | World::Showtime | World::Arena => 0.3,
+        // On the notes.
+        World::Roll => 0.16,
         World::Sky | World::Wall => 0.0,
         _ => 0.02,
     };
     // What floats has no ground to keep to.
     let floats = matches!(world, World::Sky | World::Wall);
-    let straight = matches!(world, World::Wall | World::Stage | World::Screens | World::Tunnel | World::Nave | World::City | World::Rave | World::Road | World::Showtime | World::Passage | World::Office);
+    let straight = matches!(world, World::Wall | World::Stage | World::Screens | World::Tunnel | World::Nave | World::City | World::Rave | World::Road | World::Showtime | World::Passage | World::Office | World::Arena | World::Roll);
     let mut out: Vec<Keep> = Vec::new();
     let mut placed: Vec<(Vec3, f32)> = Vec::new();
     let mut last: [Option<Move>; 2] = [None; 2];
@@ -259,7 +263,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
                 }
                 let mut far = 0.0;
                 if at.x.abs() > wide || at.y > high || at.y < -high || at.z.abs() > long {
-                    if matches!(world, World::City | World::Tunnel | World::Nave | World::Stage | World::Room | World::Rave | World::Den | World::Road) || world.haunted() {
+                    if matches!(world, World::City | World::Tunnel | World::Nave | World::Stage | World::Room | World::Rave | World::Den | World::Road | World::Arena | World::Roll) || world.haunted() {
                         at.x = at.x.clamp(-wide, wide);
                         at.y = at.y.min(high);
                         if long < f32::MAX {
@@ -326,7 +330,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
             let over = match (world, way) {
                 (World::Tunnel, Move::Through) => 0.34,
                 (World::Rave, Move::Through) => 0.2,
-                (World::City | World::Nave | World::Studio | World::Water | World::Sky | World::Blocks | World::Road, Move::Through) => 0.13,
+                (World::City | World::Nave | World::Studio | World::Water | World::Sky | World::Blocks | World::Road | World::Roll, Move::Through) => 0.13,
                 _ => 0.0,
             } * energy;
             let rolls = if there - from > 0.42 && rng.chance(over) { if rng.chance(0.5) { 1.0 } else { -1.0 } } else { 0.0 };
