@@ -1,14 +1,17 @@
-//! The skeleton our singers hang on: where its joints are when nothing is asked of it, what a
+//! The skeleton a singer hangs on: where its joints are when nothing is asked of it, what a
 //! stance asks, and where that puts every bone. Lengths are in metres, the figure faces +z and
 //! its left hand is toward +x.
+//!
+//! Stances are told for a figure of one size and fitted to whoever takes them.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec3};
 
-use super::sculpt::v;
+use super::{loose::Chain, model::Hangs};
 use crate::kinetic::show::motion::{sat, smooth};
 
-pub const BONES: usize = 64;
+/// The bones every one of them has. What hangs comes after them.
+pub const CORE: usize = 57;
 
 pub const HIPS: u8 = 0;
 pub const SPINE: u8 = 1;
@@ -25,27 +28,18 @@ pub const THIGH: u8 = 15;
 pub const SHIN: u8 = 17;
 pub const FOOT: u8 = 19;
 pub const TOE: u8 = 21;
-/// Five fingers of two bones for the left hand, thumb first, then those of the right.
+/// Five fingers of three bones for the left hand, thumb first, then those of the right.
 pub const FINGER: u8 = 23;
-/// Two lengths of cloth that hang from somewhere, of [`LINKS`] bones each.
-pub const TRAIL: u8 = 43;
-pub const LINKS: usize = 6;
-/// Hair on the left, on the right, over the brow and at the back.
-pub const LOCK: u8 = 55;
-/// What floats behind the head.
-pub const HALO: u8 = 59;
+/// The lower half of the upper arm, which turns about itself with the elbow.
+pub const ROLL: u8 = 53;
+pub const EYE: u8 = 55;
 
-/// How long the arm and the leg are, joint to joint.
-pub const ARM_LONG: [f32; 2] = [0.262, 0.238];
-/// How far down the arms hang at rest: half way.
-const SLOPE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// How far out the shoulders are and how long the arm is of the figure stances are told for.
+const SHOULDER: f32 = 0.15;
+const REACH: f32 = 0.5;
 
 pub fn finger(side: usize, which: usize, joint: usize) -> u8 {
-    FINGER + (side * 10 + which * 2 + joint) as u8
-}
-
-pub fn trail(which: usize, link: usize) -> u8 {
-    TRAIL + (which * LINKS + link) as u8
+    FINGER + (side * 15 + which * 3 + joint) as u8
 }
 
 /// +1 for the left, −1 for the right.
@@ -57,85 +51,85 @@ pub fn sign(side: usize) -> f32 {
     }
 }
 
-/// Which way an arm goes at rest, which way its palm looks and where its thumb is.
-pub fn arm_axes(side: usize) -> [Vec3; 3] {
-    let s = sign(side);
-    [v(SLOPE * s, -SLOPE, 0.0), v(-SLOPE * s, -SLOPE, 0.0), Vec3::Z]
-}
-
-/// A length of cloth: the bone it is sewn to, and where it runs at rest.
-#[derive(Clone, Copy, Debug)]
-pub struct Trail {
-    pub from: u8,
-    pub points: [Vec3; LINKS + 1],
-    /// Which way its face looks at rest.
-    pub face: Vec3,
-    /// How far each link is behind the one before it, in seconds.
-    pub late: f32,
+fn v(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
 }
 
 #[derive(Clone, Debug)]
 pub struct Skeleton {
-    pub joint: [Vec3; BONES],
-    pub trails: [Trail; 2],
+    /// Where every joint is at rest, those of what hangs too.
+    pub joint: Vec<Vec3>,
+    pub chains: Vec<Chain>,
+    /// At some heights: how far the body and what it wears reach to the side, ahead and back.
+    girth: Vec<[f32; 4]>,
+    /// How long the upper arm is, and the lower.
+    arm: [f32; 2],
+    /// Which way each hand goes at rest and which way its palm looks.
+    hand: [[Vec3; 2]; 2],
+    /// How thick her thighs are: at the top, at each third and at the knee.
+    thigh: [f32; 4],
 }
 
 impl Skeleton {
-    pub fn new(trails: [Trail; 2]) -> Self {
-        let mut joint = [Vec3::ZERO; BONES];
-        let mut put = |bone: u8, at: Vec3| joint[bone as usize] = at;
-        put(HIPS, v(0.0, 0.95, 0.0));
-        put(SPINE, v(0.0, 1.04, 0.0));
-        put(CHEST, v(0.0, 1.17, -0.005));
-        put(NECK, v(0.0, 1.395, -0.012));
-        put(HEAD, v(0.0, 1.475, -0.008));
-        for side in 0..2 {
-            let s = sign(side);
-            let i = side as u8;
-            let [along, palm, thumb] = arm_axes(side);
-            put(CLAV + i, v(0.025 * s, 1.365, 0.0));
-            let shoulder = v(0.15 * s, 1.352, -0.008);
-            let elbow = shoulder + along * ARM_LONG[0];
-            let wrist = elbow + along * ARM_LONG[1];
-            put(ARM + i, shoulder);
-            put(FORE + i, elbow);
-            put(TWIST + i, elbow + along * 0.12);
-            put(HAND + i, wrist);
-            put(THIGH + i, v(0.088 * s, 0.905, 0.0));
-            put(SHIN + i, v(0.094 * s, 0.495, 0.012));
-            put(FOOT + i, v(0.098 * s, 0.1, -0.012));
-            put(TOE + i, v(0.104 * s, 0.032, 0.105));
-            // Knuckles, and the joint after them.
-            let base = wrist + along * 0.026 + thumb * 0.02 + palm * 0.006;
-            put(finger(side, 0, 0), base);
-            put(finger(side, 0, 1), base + (along * 0.74 + thumb * 0.67) * 0.034);
-            for (k, (across, out, long)) in [(0.0235, 0.084, 0.034), (0.0075, 0.088, 0.037), (-0.0085, 0.085, 0.035), (-0.0235, 0.077, 0.028)].into_iter().enumerate() {
-                let knuckle = wrist + along * out + thumb * across;
-                put(finger(side, k + 1, 0), knuckle);
-                put(finger(side, k + 1, 1), knuckle + along * long + thumb * across * 0.12);
-            }
-        }
-        for (k, t) in trails.iter().enumerate() {
-            for link in 0..LINKS {
-                put(trail(k, link), t.points[link]);
-            }
-        }
-        put(LOCK, v(0.066, 1.59, 0.0));
-        put(LOCK + 1, v(-0.066, 1.59, 0.0));
-        put(LOCK + 2, v(0.0, 1.645, 0.05));
-        put(LOCK + 3, v(0.0, 1.6, -0.075));
-        put(HALO, v(0.0, 1.6, -0.15));
-        Self { joint, trails }
+    pub fn new(joint: Vec<Vec3>, hangs: &[Hangs], girth: Vec<[f32; 4]>, thigh: [f32; 4]) -> Self {
+        let at = |bone: u8| joint[bone as usize];
+        let hand = [0, 1].map(|side| {
+            let along = (at(finger(side, 2, 0)) - at(HAND + side as u8)).normalize_or(Vec3::NEG_Y);
+            [along, (along.cross(Vec3::Z) * sign(side)).normalize_or(Vec3::NEG_Y)]
+        });
+        let arm = [at(ARM).distance(at(FORE)), at(FORE).distance(at(HAND))];
+        let chains = hangs.iter().map(|h| Chain::new(h, &joint)).collect();
+        Self { joint, chains, girth, arm, hand, thigh }
     }
 
-    fn at(&self, bone: u8) -> Vec3 {
+    pub fn at(&self, bone: u8) -> Vec3 {
         self.joint[bone as usize]
+    }
+
+    /// How far its arms reach, against those of the figure stances are told for.
+    fn scale(&self) -> f32 {
+        (self.arm[0] + self.arm[1]) / REACH
+    }
+
+    /// How thick a thigh is `k` of the way to the knee.
+    pub fn thigh(&self, k: f32) -> f32 {
+        let x = sat(k) * 3.0;
+        let i = (x as usize).min(2);
+        self.thigh[i] + (self.thigh[i + 1] - self.thigh[i]) * (x - i as f32)
+    }
+
+    /// How far out something `high` up at rest has to be to be clear of the body: to the side,
+    /// and between where ahead and back.
+    fn girth(&self, high: f32) -> [f32; 3] {
+        let g = &self.girth;
+        let i = g.partition_point(|r| r[0] < high).clamp(1, g.len().max(2) - 1);
+        let (Some(a), Some(b)) = (g.get(i - 1), g.get(i)) else { return [0.0; 3] };
+        let k = sat((high - a[0]) / (b[0] - a[0]).max(1e-3));
+        [1, 2, 3].map(|n| a[n] + (b[n] - a[n]) * k)
+    }
+
+    /// `p`, told as at rest, as far out as it has to be to have `room` there.
+    pub fn clear(&self, p: Vec3, room: f32) -> Vec3 {
+        // The hand hangs lower than the wrist.
+        let [a, b] = [self.girth(p.y), self.girth(p.y - 0.07)];
+        let [side, ahead, back] = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2])];
+        let (middle, deep) = ((ahead + back) / 2.0, (ahead - back) / 2.0 + room);
+        let flat = glam::Vec2::new(p.x / (side + room), (p.z - middle) / deep);
+        let far = flat.length();
+        // Over the shoulders there is nothing in the way.
+        let low = 1.0 - smooth((p.y - self.at(ARM).y + 0.02) / 0.1);
+        let need = (1.0 - far).max(0.0) * low;
+        if need <= 0.0 {
+            return p;
+        }
+        let out = flat.normalize_or(glam::Vec2::Y) * (far + need);
+        v(out.x * (side + room), p.y, middle + out.y * deep)
     }
 }
 
 /// How far each finger is bent, thumb first: 0 straight, 1 closed.
 pub type Grip = [f32; 5];
-pub const OPEN: Grip = [0.1, 0.04, 0.05, 0.08, 0.12];
+pub const OPEN: Grip = [-0.12, 0.04, 0.05, 0.08, 0.12];
 pub const EASY: Grip = [0.25, 0.22, 0.3, 0.36, 0.42];
 pub const FIST: Grip = [1.0; 5];
 pub const POINT: Grip = [0.8, 0.0, 1.0, 1.0, 1.0];
@@ -154,9 +148,9 @@ pub struct Stance {
     pub chest: [f32; 3],
     /// The head, against the whole figure: it stays where it looks whatever the rest does.
     pub head: [f32; 3],
-    /// Where the wrists are, from the middle of the chest at the height of the shoulders.
+    /// Where the wrists are, from the middle of the chest at the height of the shoulders; once
+    /// `settled`, how far round its shoulder each is, and how far off.
     pub hands: [[f32; 3]; 2],
-    /// Once `settled`: how far round its shoulder each is, and how far off.
     /// Which way the elbows point; once `settled`, how far round the arm they are from where
     /// they hang by themselves.
     pub elbows: [[f32; 3]; 2],
@@ -205,8 +199,8 @@ impl Stance {
         out.fingers = [[0.0; 3]; 2];
         out.palms = [[0.0; 3]; 2];
         for side in 0..2 {
-            let reach = Vec3::from(self.hands[side]) - v(bones.at(ARM).x, 0.0, 0.0);
-            out.hands[side] = about(reach);
+            let reach = Vec3::from(self.hands[side]) - v(SHOULDER, 0.0, 0.0);
+            out.hands[side] = about(reach * bones.scale());
             let [down, round] = hangs(reach.normalize_or(Vec3::NEG_Y));
             let to = Vec3::from(self.elbows[side]);
             let flat = glam::Vec2::new(to.dot(down), to.dot(round)).normalize_or(glam::Vec2::X);
@@ -221,7 +215,7 @@ impl Stance {
             }
             let mut p = Posed::rest(bones);
             p.arm(bones, &out, side);
-            let [along, palm0, _] = arm_axes(side);
+            let [along, palm0] = bones.hand[side];
             let fore = p.turn[(FORE + i) as usize];
             let mut hand = between(frame(along, palm0), frame(fingers, palm));
             // No wrist bends farther than this.
@@ -284,19 +278,19 @@ pub fn angles(a: [f32; 3]) -> Quat {
 /// Where every bone is and how it is turned.
 #[derive(Clone, Debug)]
 pub struct Posed {
-    pub at: [Vec3; BONES],
-    pub turn: [Quat; BONES],
+    pub at: [Vec3; CORE],
+    pub turn: [Quat; CORE],
 }
 
 /// Two directions as a frame: along the first, and the second as far as it is square to that.
-fn frame(along: Vec3, toward: Vec3) -> Mat3 {
+pub fn frame(along: Vec3, toward: Vec3) -> Mat3 {
     let x = along.normalize_or(Vec3::Y);
     let y = (toward - x * toward.dot(x)).normalize_or(x.any_orthonormal_vector());
     Mat3::from_cols(x, y, x.cross(y))
 }
 
 /// The turn that takes one frame to another.
-fn between(from: Mat3, to: Mat3) -> Quat {
+pub fn between(from: Mat3, to: Mat3) -> Quat {
     Quat::from_mat3(&(to * from.transpose())).normalize()
 }
 
@@ -343,7 +337,7 @@ fn bend(from: Vec3, to: Vec3, long: [f32; 2], pole: Vec3) -> (Vec3, Vec3) {
 impl Posed {
     /// The figure as it was modelled.
     pub fn rest(bones: &Skeleton) -> Self {
-        Self { at: bones.joint, turn: [Quat::IDENTITY; BONES] }
+        Self { at: std::array::from_fn(|i| bones.joint[i]), turn: [Quat::IDENTITY; CORE] }
     }
 
     fn set(&mut self, bone: u8, at: Vec3, turn: Quat) {
@@ -428,14 +422,8 @@ impl Posed {
             p.leg(bones, s, side, base);
             p.arm(bones, s, side);
         }
-        for bone in LOCK..=HALO {
-            p.hang(bones, HEAD, bone, Quat::IDENTITY);
-        }
-        for (k, t) in bones.trails.iter().enumerate() {
-            for link in 0..LINKS {
-                p.hang(bones, t.from, trail(k, link), Quat::IDENTITY);
-            }
-        }
+        p.hang(bones, HEAD, EYE, Quat::IDENTITY);
+        p.hang(bones, HEAD, EYE + 1, Quat::IDENTITY);
         p
     }
 
@@ -466,9 +454,10 @@ impl Posed {
         let i = side as u8;
         let k = sign(side);
         let out = |a: [f32; 3]| v(a[0] * k, a[1], a[2]);
-        let [along0, palm0, _] = arm_axes(side);
-        let shoulder0 = bones.at(ARM + i);
-        let to = out((reached(s.hands[side]) + v(shoulder0.x * k, 0.0, 0.0)).to_array());
+        let [along0, palm0] = bones.hand[side];
+        let (shoulder0, elbow0, wrist0) = (bones.at(ARM + i), bones.at(FORE + i), bones.at(HAND + i));
+        let middle = v(0.0, shoulder0.y, shoulder0.z);
+        let to = bones.clear(middle + out((reached(s.hands[side]) + v(shoulder0.x * k, 0.0, 0.0)).to_array()), 0.035) - middle;
         // The shoulder goes up with an arm that does, and ahead with one that reaches there.
         let reach = to - v(shoulder0.x, 0.0, 0.0);
         let way = reach.normalize_or(Vec3::NEG_Y);
@@ -478,18 +467,22 @@ impl Posed {
         self.hang(bones, CHEST, CLAV + i, clav);
         let shoulder = self.carry(bones, CLAV + i, shoulder0);
         let chest = self.turn[CHEST as usize];
-        let middle = v(0.0, shoulder0.y, shoulder0.z);
         let target = self.carry(bones, CHEST, middle + to);
         let mut way = chest.inverse() * (target - shoulder);
         way.x *= k;
         let [down, round] = hangs(way.normalize_or(Vec3::NEG_Y));
         let pole = chest * out((down * s.elbows[side][0] + round * s.elbows[side][1]).to_array());
-        let (elbow, wrist) = bend(shoulder, target, ARM_LONG, pole);
+        let (elbow, wrist) = bend(shoulder, target, bones.arm, pole);
         let hinge = (wrist - shoulder).cross(pole);
-        let hinge0 = along0.cross(Vec3::NEG_Z);
-        let rest = frame(along0, hinge0);
-        self.set(ARM + i, shoulder, between(rest, frame(elbow - shoulder, hinge)));
-        let fore = between(rest, frame(wrist - elbow, hinge));
+        let hinge0 = (wrist0 - shoulder0).cross(Vec3::NEG_Z);
+        // The shoulder takes little of what the arm turns about itself, the elbow all of it.
+        let held = self.turn[(CLAV + i) as usize];
+        let swung = Quat::from_rotation_arc((held * (elbow0 - shoulder0)).normalize(), (elbow - shoulder).normalize()) * held;
+        let full = between(frame(elbow0 - shoulder0, hinge0), frame(elbow - shoulder, hinge));
+        self.set(ARM + i, shoulder, swung.slerp(full, 0.25));
+        let down = bones.at(ROLL + i) - shoulder0;
+        self.set(ROLL + i, shoulder + full * down, full);
+        let fore = between(frame(wrist0 - elbow0, hinge0), frame(wrist - elbow, hinge));
         self.set(FORE + i, elbow, fore);
         // The hand goes on where the arm ends unless told otherwise.
         let turned = s.fingers[side];
@@ -505,89 +498,25 @@ impl Posed {
         let axis = along0.cross(palm0);
         for which in 0..5 {
             let curl = s.grips[side][which];
-            let (near, far) = (finger(side, which, 0), finger(side, which, 1));
-            let [a, b] = if which == 0 {
-                let thumb = (bones.at(far) - bones.at(near)).normalize();
+            let [near, far, tip] = [0, 1, 2].map(|joint| finger(side, which, joint));
+            let turns = if which == 0 {
+                let thumb = (bones.at(tip) - bones.at(near)).normalize();
                 let shut = (along0 * 0.62 + palm0 * 0.62 - Vec3::Z * 0.3).normalize();
                 let turn = Quat::from_rotation_arc(thumb, shut);
-                [Quat::IDENTITY.slerp(turn, curl * 0.8), Quat::IDENTITY.slerp(turn, curl * 0.7)]
+                [0.3, 0.6, 0.6].map(|k| Quat::IDENTITY.slerp(turn, curl * k))
             } else {
-                [Quat::from_axis_angle(axis, curl * 1.45), Quat::from_axis_angle(axis, curl * 1.75)]
+                [1.35, 1.6, 0.95].map(|k| Quat::from_axis_angle(axis, curl * k))
             };
-            self.hang(bones, HAND + i, near, a);
-            self.hang(bones, near, far, b);
-        }
-    }
-
-    /// Where bone `i` takes a corner of the figure: the rows of its matrix.
-    pub fn rows(&self, bones: &Skeleton, i: usize) -> [[f32; 4]; 3] {
-        let m = Mat3::from_quat(self.turn[i]).transpose();
-        let off = self.at[i] - self.turn[i] * bones.joint[i];
-        [m.x_axis.extend(off.x).to_array(), m.y_axis.extend(off.y).to_array(), m.z_axis.extend(off.z).to_array()]
-    }
-}
-
-/// Where the two lengths of cloth are, from where the figure was a little earlier: `was(s)`
-/// is its trunk `s` seconds ago, and `now` a clock for the air that moves them.
-pub fn drag(p: &mut Posed, bones: &Skeleton, clear: f32, now: f32, was: &dyn Fn(f32) -> Posed) {
-    let past: Vec<Posed> = (0..=LINKS).map(|j| was(j as f32 * bones.trails[0].late)).collect();
-    let facing = |p: &Posed, bone: u8| {
-        let f = p.turn[bone as usize] * Vec3::Z;
-        Quat::from_rotation_y(f.x.atan2(f.z))
-    };
-    for (k, t) in bones.trails.iter().enumerate() {
-        let mut line = [Vec3::ZERO; LINKS + 1];
-        line[0] = p.carry(bones, t.from, t.points[0]);
-        for j in 1..=LINKS {
-            let then = &past[j];
-            let yaw = facing(then, t.from);
-            let from = then.carry(bones, t.from, t.points[0]);
-            // Turning flings it out.
-            let before = facing(&past[j - 1], t.from);
-            let fast = (yaw.angle_between(before) / t.late / 9.0).min(1.0);
-            let mut off = yaw * (t.points[j] - t.points[0]);
-            let down = off.y;
-            let away = (off * v(1.0, 0.0, 1.0)).normalize_or(yaw * Vec3::NEG_Z);
-            off += (away * -down * 0.75 + Vec3::Y * -down * 0.42) * fast;
-            let wave = (now * 2.1 - j as f32 * 0.8 + k as f32 * 1.9).sin() * 0.011 * j as f32;
-            let mut to = from + off + yaw * v(wave, 0.0, wave * 0.8);
-            // Off the back, the hips and the legs.
-            let (hips, chest) = (p.at[HIPS as usize], p.at[CHEST as usize]);
-            let axis = if to.y > hips.y { hips.lerp(chest, sat((to.y - hips.y) / (chest.y - hips.y).max(0.05)) * 1.2) } else { hips };
-            let from_axis = (to - axis) * v(1.0, 0.0, 1.0);
-            if from_axis.length() < clear {
-                to += (from_axis.normalize_or(facing(p, HIPS) * Vec3::NEG_Z)) * (clear - from_axis.length());
+            for ((parent, child), turn) in [(HAND + i, near), (near, far), (far, tip)].into_iter().zip(turns) {
+                self.hang(bones, parent, child, turn);
             }
-            to.y = to.y.max(0.03);
-            let long = t.points[j].distance(t.points[j - 1]);
-            line[j] = line[j - 1] + (to - line[j - 1]).normalize_or(Vec3::NEG_Y) * long;
-        }
-        for j in 0..LINKS {
-            let rest = frame(t.points[j + 1] - t.points[j], t.face);
-            let yaw = facing(&past[j], t.from);
-            p.set(trail(k, j), line[j], between(rest, frame(line[j + 1] - line[j], yaw * t.face)));
         }
     }
 }
 
-/// Hair and what floats behind the head come after the head does.
-pub fn lag(p: &mut Posed, bones: &Skeleton, was: &dyn Fn(f32) -> Posed) {
-    let head = p.turn[HEAD as usize];
-    let near = was(0.07);
-    let far = was(0.16);
-    let behind = |then: &Posed, turned: f32, moved: f32| {
-        let turn = Quat::IDENTITY.slerp(head.inverse() * then.turn[HEAD as usize], turned);
-        // What moves one way leaves its hair on the other.
-        let off = head.inverse() * (then.at[HEAD as usize] - p.at[HEAD as usize]) * moved;
-        turn * Quat::from_rotation_z(off.x.clamp(-0.4, 0.4)) * Quat::from_rotation_x((-off.z).clamp(-0.4, 0.4))
-    };
-    let (side, back) = (behind(&near, 0.55, 2.4), behind(&near, 0.4, 1.8));
-    let halo = behind(&far, 0.8, 0.8);
-    for (bone, turn) in [(LOCK, side), (LOCK + 1, side), (LOCK + 2, back), (LOCK + 3, back), (HALO, halo)] {
-        p.hang(bones, HEAD, bone, turn);
-    }
-    // It floats after the head, not on a stick.
-    let slow = far.carry(bones, HEAD, bones.at(HALO));
-    let i = HALO as usize;
-    p.at[i] = p.at[i].lerp(slow, 0.35);
+/// Where a bone takes a corner of the figure that is at `rest` with it: the rows of its matrix.
+pub fn rows(at: Vec3, turn: Quat, rest: Vec3) -> [[f32; 4]; 3] {
+    let m = Mat3::from_quat(turn).transpose();
+    let off = at - turn * rest;
+    [m.x_axis.extend(off.x).to_array(), m.y_axis.extend(off.y).to_array(), m.z_axis.extend(off.z).to_array()]
 }

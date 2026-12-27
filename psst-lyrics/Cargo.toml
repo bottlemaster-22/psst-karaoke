@@ -6,7 +6,7 @@ description = "GPU-rendered karaoke lyrics window for Psst"
 license-file = "../LICENSE.md"
 
 [dependencies]
-bytemuck = { version = "1.25", features = ["derive"] }
+bytemuck = { version = "1.25", features = ["derive", "min_const_generics"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 log = "0.4"
