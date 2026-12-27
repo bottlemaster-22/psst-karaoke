@@ -405,9 +405,9 @@ const EDGES: [[f32; 2]; 11] = [
     [0.66, 0.96],
 ];
 
-/// Takes away what stands between the camera and a word as it is sung, and what hangs on it.
-/// Of `wholes`, each a ball with one thing in it, all goes when a part of it does.
-pub(super) fn clear_view(list: &mut List, stations: &[Station], ways: &[Way], kit: &Kit, wholes: &[(Vec3, f32)]) -> usize {
+/// Takes away what stands between the camera and a word as it is sung, or whoever sings it, and
+/// what hangs on it. Of `wholes`, each a ball with one thing in it, all goes when a part of it does.
+pub(super) fn clear_view(list: &mut List, stations: &[Station], ways: &[Way], guests: &[(Vec3, Vec3)], kit: &Kit, wholes: &[(Vec3, f32)]) -> usize {
     let mut gone: Vec<Lump> = Vec::new();
     let mut broken = vec![false; wholes.len()];
     let inside = |at: Vec3| wholes.iter().position(|(m, r)| m.distance(at) < *r);
@@ -429,7 +429,7 @@ pub(super) fn clear_view(list: &mut List, stations: &[Station], ways: &[Way], ki
             }
             let p = &stations[w.station].pieces[w.piece];
             POINTS.iter().chain(&EDGES).any(|[x, y]| lump.hides(w.eye, w.spin.transform_point3(point(p, *x, *y, 0.0))))
-        });
+        }) || guests.iter().any(|(eye, at)| lump.hides(*eye, *at));
         if blocks {
             match inside(body.at()) {
                 Some(k) => broken[k] = true,
@@ -464,6 +464,8 @@ pub enum By {
     Prop,
     /// The place itself.
     Set,
+    /// Whoever sings it.
+    Singer,
 }
 
 /// How well one word can be read at one moment.
@@ -621,7 +623,62 @@ fn face(engine: &Engine, mesh: MeshId) -> Vec<Vec3> {
         .collect()
 }
 
+/// Whether the way from `eye` to `at` goes through a rod with round ends.
+fn through(eye: Vec3, at: Vec3, (a, b, r): &(Vec3, Vec3, f32)) -> bool {
+    let (d, e, w) = (at - eye, *b - *a, eye - *a);
+    let (dd, ee, de) = (d.length_squared().max(1e-9), e.length_squared().max(1e-9), d.dot(e));
+    let bottom = dd * ee - de * de;
+    let mut s = if bottom > 1e-9 { ((de * e.dot(w) - ee * d.dot(w)) / bottom).clamp(0.0, 1.0) } else { 0.0 };
+    let t = ((de * s + e.dot(w)) / ee).clamp(0.0, 1.0);
+    s = ((e * t - w).dot(d) / dd).clamp(0.0, 1.0);
+    s < 0.99 && (w + d * s).distance_squared(e * t) < r * r
+}
+
 impl Show {
+    /// How whoever sings can be seen in the frame laid out last: how much of the face, and of the
+    /// whole of them; none when nobody is there.
+    fn guests(&self, engine: &Engine, t: f32) -> Option<(f32, f32, Option<By>)> {
+        let still = self.still.as_ref()?;
+        let built = self.act(still.act)?;
+        let mut room = Room::new(engine);
+        for (mesh, body) in built.solids.iter().filter(|_| !still.apart) {
+            room.add(*mesh, body, 0);
+        }
+        let items: Vec<_> = self.list.items().collect();
+        for m in &self.marks {
+            for (mesh, _, body) in items[m.bodies.clone()].iter().filter(|i| !i.1.clear) {
+                room.add(*mesh, body, if m.piece.is_some() { 1 } else { 2 });
+            }
+        }
+        let places = built.stations.iter().filter(|s| s.start <= t + 1.0).flat_map(|s| &s.places).filter(|p| p.gone(t).is_some_and(|g| g < 0.5));
+        let mut best: Option<(f32, f32, Option<By>)> = None;
+        for p in places {
+            let [right, ..] = still.camera.axes();
+            let (mut seen, mut by) = ([0.0f32; 2], None);
+            let points = [(1.46, 0.0), (1.38, 0.06), (1.38, -0.06), (1.54, 0.0), (1.2, 0.1), (1.2, -0.1), (1.0, 0.0), (0.7, 0.08), (0.7, -0.08), (0.4, 0.0), (0.1, 0.0)];
+            for (i, (high, side)) in points.into_iter().enumerate() {
+                let at = p.spot.foot + (Vec3::Y * high + right * side) * p.spot.size;
+                let (x, y, z) = still.camera.project(at, self.aspect);
+                if z < 0.2 || x.abs() > 0.99 || y.abs() > 0.99 {
+                    continue;
+                }
+                match room.between(still.camera.eye, at, usize::MAX) {
+                    Some(k) => by = Some([By::Set, By::Line, By::Prop][room.solids[k].owner]),
+                    None => {
+                        seen[1] += 1.0 / points.len() as f32;
+                        if i < 4 {
+                            seen[0] += 0.25;
+                        }
+                    }
+                }
+            }
+            if best.is_none_or(|b| seen[0] < b.0) {
+                best = Some((seen[0], seen[1], by));
+            }
+        }
+        best
+    }
+
     /// Keeps what [`Self::sights`] needs of every frame from here on.
     pub fn watch(&mut self) {
         self.watched = true;
@@ -676,6 +733,7 @@ impl Show {
             }
         }
         let shot = built.stations[on].shot;
+        let singers: Vec<_> = self.figures.iter().flat_map(super::singers::lumps).collect();
         let mut out = Vec::new();
         for (k, letters) in words {
             let st = &built.stations[on];
@@ -695,6 +753,11 @@ impl Show {
                     let (x, y, z) = camera.project(at, aspect);
                     if z <= 0.05 || x.abs() > 1.0 || y.abs() > 1.0 {
                         off += 1;
+                        continue;
+                    }
+                    if singers.iter().any(|l| through(camera.eye, at, l)) {
+                        hidden += 1;
+                        *why.entry((By::Singer, self.kit.ball)).or_default() += 1;
                         continue;
                     }
                     match room.between(camera.eye, at, *own) {
@@ -799,6 +862,42 @@ impl Show {
         )];
         out.extend(bad.into_iter().map(|b| b.1));
         out.extend(self.pictures(film, text, engine, size, options));
+        out
+    }
+
+    /// How well whoever sings is seen, a fifth of a second at a time: a line for the whole film,
+    /// and one for each line of it where they are gone or hidden for long.
+    fn company(&mut self, film: &Film, text: &mut TextEngine, engine: &mut Engine, size: [f32; 2], options: &super::Options) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut sum = [0.0f32; 3];
+        for (i, shot) in film.shots.iter().enumerate().filter(|(_, s)| !s.words.is_empty()) {
+            let end = film.shots.get(i + 1).map_or(film.duration, |s| s.start);
+            let mut own = [0.0f32; 3];
+            let mut why: Vec<String> = Vec::new();
+            let mut t = shot.start + 0.1;
+            while t < end - 0.02 {
+                self.compose(film, text, engine, t, size, options);
+                own[0] += 1.0;
+                match self.guests(engine, t) {
+                    None => why.push(format!("{:.1}:gone", t - shot.start)),
+                    Some((face, whole, by)) => {
+                        own[1] += face;
+                        own[2] += whole;
+                        if face < 0.6 {
+                            why.push(format!("{:.1}:{:.0}%{}", t - shot.start, face * 100.0, by.map_or(String::new(), |b| format!(" {b:?}"))));
+                        }
+                    }
+                }
+                t += 0.2;
+            }
+            for (s, o) in sum.iter_mut().zip(own) {
+                *s += o;
+            }
+            if own[1] < 0.75 * own[0] {
+                out.push(format!("  {:7.2} {}: the singer's face is seen {:.0}% of the time ({})", shot.start, self.describe(film, shot.start + 0.01), own[1] * 100.0 / own[0].max(1.0), why.join(" ")));
+            }
+        }
+        out.insert(0, format!("singers: the face is seen {:.0}% of the time words are on, {:.0}% of all of them", sum[1] * 100.0 / sum[0].max(1.0), sum[2] * 100.0 / sum[0].max(1.0)));
         out
     }
 
@@ -923,6 +1022,9 @@ impl Show {
         )];
         for (s, n) in &sums {
             out.push(format!("  {s:?} {:.0} s: {}", n[0] as f32 * STEP, (1..5).map(|k| format!("{:.0}%", share(n[k], n[0]))).collect::<Vec<_>>().join(" ")));
+        }
+        if !film.voices.is_empty() {
+            out.extend(self.company(film, text, engine, size, options));
         }
         gaps.retain(|g| g.1 - g.0 > 0.35);
         out.extend(gaps.into_iter().map(|(a, b, s)| format!("  {a:7.2} to {:7.2} {s:?}: gone before the next line, {:.1} s", b + STEP, b + STEP - a)));

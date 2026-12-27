@@ -160,6 +160,13 @@ impl Kinetic {
         self.dirty = true;
     }
 
+    /// Waits until everything the film shows is there, for whoever takes pictures of it: while it
+    /// plays, singers come in as soon as they are ready.
+    pub fn gather(&mut self) {
+        self.engine.has_dolls(true);
+        self.dirty = true;
+    }
+
     /// Plays every film from here on in one world or one staging, by name, to look at it.
     pub fn rehearse(&mut self, world: &str, staging: &str) {
         self.show.rehearse(world, staging);

@@ -28,7 +28,7 @@ struct Key {
 
 /// Eight beats of dancing.
 #[derive(Clone, Debug)]
-struct Dance {
+pub struct Dance {
     keys: Vec<Key>,
     /// Turns once about, from one beat to another: to the left above 0.
     spin: Option<[f32; 3]>,
@@ -36,9 +36,22 @@ struct Dance {
     leaps: Vec<[f32; 3]>,
     /// How much it gives in the knees on each beat, in metres.
     bounce: f32,
-    /// How much it asks of whoever dances it, 0..1.
-    pub lively: f32,
 }
+
+/// Every dance, with how much it asks of whoever dances it, 0..1.
+pub const DANCES: [(fn() -> Dance, f32); 11] = [
+    (sway, 0.15),
+    (step_clap, 0.5),
+    (point_up, 0.75),
+    (wave, 0.55),
+    (machine, 0.7),
+    (roll, 0.6),
+    (spin, 0.7),
+    (jump, 1.0),
+    (heels, 0.8),
+    (ring, 0.4),
+    (call, 0.6),
+];
 
 const S: Stance = Stance::REST;
 /// Elbows out to the side, as for hands on hips or by the head.
@@ -73,8 +86,8 @@ fn twice(keys: Vec<Key>) -> Vec<Key> {
 }
 
 impl Dance {
-    fn new(keys: Vec<Key>, bounce: f32, lively: f32) -> Self {
-        Self { keys, spin: None, leaps: Vec::new(), bounce, lively }
+    fn new(keys: Vec<Key>, bounce: f32) -> Self {
+        Self { keys, spin: None, leaps: Vec::new(), bounce }
     }
 }
 
@@ -92,7 +105,7 @@ fn sway() -> Dance {
     };
     let tells = Stance { hands: [[0.24, -0.45, 0.04], [0.3, -0.12, 0.35]], elbows: [S.elbows[0], LOW], fingers: [[0.0; 3], [0.5, 0.35, 0.8]], palms: [[0.0; 3], [-0.2, 0.9, -0.2]], grips: [EASY, OPEN], ..left.mirrored() };
     let heart = Stance { hands: [[0.25, -0.45, 0.03], [0.03, -0.13, 0.17]], elbows: [S.elbows[0], [0.8, -0.7, 0.2]], fingers: [[0.0; 3], [-0.9, 0.35, 0.1]], palms: [[0.0; 3], [-0.1, 0.0, -1.0]], grips: [EASY, EASY], head: [-4.0, 5.0, -8.0], ..left.mirrored() };
-    Dance::new(vec![key(0.0, 1.5, left), key(2.0, 1.4, left.mirrored()), key(4.0, 1.3, left), key(5.5, 1.1, heart).glad(0.5), key(7.0, 1.0, tells).glad(0.6)], 0.012, 0.15)
+    Dance::new(vec![key(0.0, 1.5, left), key(2.0, 1.4, left.mirrored()), key(4.0, 1.3, left), key(5.5, 1.1, heart).glad(0.5), key(7.0, 1.0, tells).glad(0.6)], 0.012)
 }
 
 /// To the side and back, a clap on the second beat of each.
@@ -121,7 +134,7 @@ fn step_clap() -> Dance {
         feet: [[0.17, 0.0, 0.0, 16.0, 0.0], [-0.12, 0.03, 0.0, 12.0, 30.0]],
         ..S
     };
-    Dance::new(twice(vec![key(0.0, 0.6, out), key(1.0, 0.42, clap).glad(0.6), key(2.0, 0.6, out.mirrored()), key(3.0, 0.42, clap.mirrored()).glad(0.6)]), 0.026, 0.5)
+    Dance::new(twice(vec![key(0.0, 0.6, out), key(1.0, 0.42, clap).glad(0.6), key(2.0, 0.6, out.mirrored()), key(3.0, 0.42, clap.mirrored()).glad(0.6)]), 0.026)
 }
 
 /// A finger to the roof, down across, and up again, a hip on every beat.
@@ -156,7 +169,7 @@ fn point_up() -> Dance {
         ..up
     };
     let front = Stance { hips: [-0.055, -0.05, 0.0], chest: [-14.0, 0.0, -5.0], head: [0.0, 0.0, -7.0], hands: [HIP, [0.16, 0.0, 0.47]], fingers: [f, [0.0, 0.05, 1.0]], palms: [p, [-0.3, -1.0, 0.0]], ..up };
-    Dance::new(twice(vec![key(0.0, 0.66, up).glad(0.7), key(1.0, 0.64, across), key(2.0, 0.66, up).glad(0.7), key(3.0, 0.56, front).winks(1)]), 0.03, 0.75)
+    Dance::new(twice(vec![key(0.0, 0.66, up).glad(0.7), key(1.0, 0.64, across), key(2.0, 0.66, up).glad(0.7), key(3.0, 0.56, front).winks(1)]), 0.03)
 }
 
 /// Both arms over the head, from side to side, for everyone to do the same.
@@ -176,7 +189,7 @@ fn wave() -> Dance {
         shrug: [0.25; 2],
         ..S
     };
-    Dance::new(vec![key(0.0, 1.1, left).glad(0.8), key(2.0, 1.2, left.mirrored()).glad(0.8), key(4.0, 1.2, left).glad(1.0), key(6.0, 1.2, left.mirrored()).glad(0.8)], 0.024, 0.55)
+    Dance::new(vec![key(0.0, 1.1, left).glad(0.8), key(2.0, 1.2, left.mirrored()).glad(0.8), key(4.0, 1.2, left).glad(1.0), key(6.0, 1.2, left.mirrored()).glad(0.8)], 0.024)
 }
 
 /// Every joint by itself, and all of them dead on the beat.
@@ -209,7 +222,6 @@ fn machine() -> Dance {
     Dance::new(
         vec![key(0.0, 0.42, angle), key(1.0, 0.42, other), key(2.0, 0.4, square), key(2.5, 0.34, tick), key(3.0, 0.36, tick.mirrored()), key(4.0, 0.42, other), key(5.0, 0.42, angle), key(5.5, 0.4, square), key(6.0, 0.36, tick.mirrored()), key(7.0, 0.36, tick).winks(0)],
         0.014,
-        0.7,
     )
 }
 
@@ -232,7 +244,7 @@ fn roll() -> Dance {
     let deep = Stance { hips: [0.0, -0.13, -0.07], turn: [14.0, 13.0, 0.0], waist: [0.0, 9.0, 0.0], chest: [0.0, 13.0, 0.0], head: [6.0, 4.0, 0.0], hands: [[0.24, -0.38, 0.17], [0.24, -0.38, 0.17]], ..tall };
     let through = Stance { hips: [0.0, -0.06, 0.05], turn: [14.0, -9.0, 0.0], waist: [0.0, -8.0, 0.0], chest: [0.0, 9.0, 0.0], head: [6.0, 8.0, 0.0], hands: [[0.27, -0.43, 0.05], [0.27, -0.43, 0.05]], ..tall };
     let flick = Stance { hips: [0.05, -0.03, 0.0], turn: [-16.0, 0.0, 7.0], chest: [-12.0, -6.0, 6.0], head: [-20.0, -5.0, 9.0], hands: [[0.2, -0.4, 0.1], [0.13, 0.2, 0.1]], elbows: [S.elbows[0], [1.0, 0.2, 0.1]], fingers: [[0.0; 3], [-0.6, 0.5, -0.5]], palms: [[0.0; 3], [-0.8, 0.0, 0.3]], feet: [[0.09, 0.05, 0.0, 14.0, 26.0], [0.09, -0.03, 0.0, 14.0, 0.0]], ..tall };
-    Dance::new(twice(vec![key(0.0, 0.7, tall), key(1.0, 0.8, deep), key(2.0, 0.8, through), key(3.0, 0.6, flick).glad(0.6)]), 0.014, 0.6)
+    Dance::new(twice(vec![key(0.0, 0.7, tall), key(1.0, 0.8, deep), key(2.0, 0.8, through), key(3.0, 0.6, flick).glad(0.6)]), 0.014)
 }
 
 /// Wound up, once about, and there she is.
@@ -278,7 +290,7 @@ fn spin() -> Dance {
     };
     let (f, p) = ON_HIP;
     let rest = Stance { hips: [-0.075, -0.035, 0.0], turn: [-10.0, 0.0, 8.0], waist: [0.0, 0.0, -5.0], chest: [6.0, -3.0, -4.0], head: [4.0, 0.0, -8.0], hands: [HIP, [0.22, -0.46, 0.06]], elbows: [WIDE, S.elbows[1]], fingers: [f, [0.0; 3]], palms: [p, [0.0; 3]], grips: [EASY; 2], feet: [[0.14, 0.03, 0.0, 20.0, 18.0], [0.08, 0.0, 0.0, 12.0, 0.0]], ..S };
-    Dance { spin: Some([1.0, 3.0, 1.0]), ..Dance::new(vec![key(0.0, 0.8, wound), key(1.6, 0.7, tight), key(3.0, 0.6, there).glad(1.0), key(5.0, 0.7, rest).winks(1), key(6.0, 0.7, rest.mirrored()), key(7.0, 0.7, rest)], 0.02, 0.7) }
+    Dance { spin: Some([1.0, 3.0, 1.0]), ..Dance::new(vec![key(0.0, 0.8, wound), key(1.6, 0.7, tight), key(3.0, 0.6, there).glad(1.0), key(5.0, 0.7, rest).winks(1), key(6.0, 0.7, rest.mirrored()), key(7.0, 0.7, rest)], 0.02) }
 }
 
 /// Off the floor on every beat, a fist in the air.
@@ -302,7 +314,7 @@ fn jump() -> Dance {
         keys.push(key(i as f32, if i % 4 == 0 { 0.62 } else { 0.4 }, a).glad(0.9));
         keys.push(key(i as f32 + 0.45, 0.4, b).glad(1.0));
     }
-    Dance { leaps: (0..8).map(|i| [i as f32 + 0.2, i as f32 + 0.86, 0.17]).collect(), ..Dance::new(keys, 0.0, 1.0) }
+    Dance { leaps: (0..8).map(|i| [i as f32 + 0.2, i as f32 + 0.86, 0.17]).collect(), ..Dance::new(keys, 0.0) }
 }
 
 /// A heel out in front and the other hand after it.
@@ -330,7 +342,7 @@ fn heels() -> Dance {
         feet: [[0.05, 0.0, 0.0, 12.0, 0.0]; 2],
         ..S
     };
-    Dance::new(twice(vec![key(0.0, 0.42, dig).glad(0.6), key(1.0, 0.42, back), key(2.0, 0.42, dig.mirrored()).glad(0.6), key(3.0, 0.42, back)]), 0.03, 0.8)
+    Dance::new(twice(vec![key(0.0, 0.42, dig).glad(0.6), key(1.0, 0.42, back), key(2.0, 0.42, dig.mirrored()).glad(0.6), key(3.0, 0.42, back)]), 0.03)
 }
 
 /// One hand goes round where the ring of light is.
@@ -357,7 +369,6 @@ fn ring() -> Dance {
             key(3.0, 0.95, at([0.13, 0.49, 0.0], [-0.3, 0.9, 0.1], 5.0, -0.02)).glad(0.8),
         ]),
         0.018,
-        0.4,
     )
 }
 
@@ -379,7 +390,7 @@ fn call() -> Dance {
     };
     let more = Stance { hands: [ear.hands[0], [0.37, -0.11, 0.27]], fingers: [ear.fingers[0], [0.2, 0.85, 0.3]], palms: [ear.palms[0], [-0.1, 0.4, -0.9]], hips: [0.07, -0.025, 0.0], chest: [4.0, -2.0, 8.0], ..ear };
     let fists = Stance { hips: [-0.06, -0.06, 0.0], turn: [-8.0, 0.0, 7.0], chest: [0.0, -5.0, -5.0], head: [0.0, -8.0, -6.0], hands: [[0.27, 0.36, 0.12], [0.2, -0.2, 0.24]], elbows: [[1.0, -0.2, 0.0], LOW], grips: [VEE, FIST], fingers: [[0.15, 0.95, 0.1], [0.0; 3]], palms: [[0.0, 0.0, 1.0], [0.0; 3]], feet: [[0.12, 0.0, 0.0, 14.0, 22.0], [0.1, 0.0, 0.0, 14.0, 0.0]], shrug: [0.2, 0.0], ..S };
-    Dance::new(vec![key(0.0, 0.7, ear), key(1.0, 0.5, more), key(2.0, 0.5, ear), key(3.0, 0.5, more), key(4.0, 0.55, fists).winks(0), key(5.0, 0.5, fists.mirrored()).glad(0.9), key(6.0, 0.5, fists).glad(0.9), key(7.0, 0.5, fists.mirrored()).glad(0.9)], 0.026, 0.6)
+    Dance::new(vec![key(0.0, 0.7, ear), key(1.0, 0.5, more), key(2.0, 0.5, ear), key(3.0, 0.5, more), key(4.0, 0.55, fists).winks(0), key(5.0, 0.5, fists.mirrored()).glad(0.9), key(6.0, 0.5, fists).glad(0.9), key(7.0, 0.5, fists.mirrored()).glad(0.9)], 0.026)
 }
 
 
@@ -433,7 +444,7 @@ pub struct Dancer {
 
 impl Dancer {
     pub fn new(bones: Skeleton, shapes: [Option<u8>; SHAPES.len()]) -> Self {
-        let mut all = vec![sway(), step_clap(), point_up(), wave(), machine(), roll(), spin(), jump(), heels(), ring(), call()];
+        let mut all: Vec<Dance> = DANCES.iter().map(|d| d.0()).collect();
         for key in all.iter_mut().flat_map(|d| &mut d.keys) {
             key.stance = key.stance.settled(&bones);
         }

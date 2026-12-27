@@ -14,6 +14,7 @@ use super::{
     crew::Who,
     letters::{Make, Word},
     motion::{lerp, sat, smooth, smoother},
+    singers::{Place, Share},
     staging::Staging,
     world::{Rig, Tones},
 };
@@ -384,6 +385,11 @@ pub struct Station {
     pub dark: f32,
     /// Who comes at the camera as it ends.
     pub pounce: Option<Who>,
+    /// How it shares the picture with whoever sings it, and where they stand.
+    pub share: Option<Share>,
+    pub places: Vec<Place>,
+    /// The wall behind a line on a ground of its own: nobody stands beyond it.
+    pub wall: Option<f32>,
 }
 
 impl Piece {
@@ -458,6 +464,7 @@ impl Station {
             l.turn = -l.turn;
         }
         self.safe = [-self.safe[2], self.safe[1], -self.safe[0], self.safe[3]];
+        self.share = self.share.map(|s| s.mirrored());
     }
 
     /// The camera at song time `t`, on this line alone.

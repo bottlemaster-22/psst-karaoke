@@ -929,6 +929,7 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
     let only = |name: &str| std::env::var(name).unwrap_or_default();
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
+    player.gather();
     if let Some((from, to, fps)) = shot.clip {
         std::fs::create_dir_all(out).map_err(|err| format!("cannot make {}: {err}", out.display()))?;
         let step = 1.0 / fps.max(0.01) as f64;
@@ -1089,6 +1090,7 @@ pub fn film_audit(shot: &FilmShot) -> Result<String, String> {
     let only = |name: &str| std::env::var(name).unwrap_or_default();
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
+    player.gather();
     Ok(player.audit().join("\n"))
 }
 
@@ -1115,6 +1117,7 @@ pub fn film_cost(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let only = |name: &str| std::env::var(name).unwrap_or_default();
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
+    player.gather();
     // Each moment is drawn a few times and the fastest counts: the rest is noise.
     let mut parts: Vec<(&'static str, f32)> = Vec::new();
     let mut timed = 0usize;
@@ -1165,6 +1168,7 @@ pub fn film_load(shot: &FilmShot) -> Result<String, String> {
     let only = |name: &str| std::env::var(name).unwrap_or_default();
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
     player.set_film(Some(Arc::new(film)), &photos);
+    player.gather();
     let mut frames: Vec<([crate::space::Tally; 3], String, f64)> = Vec::new();
     let mut t = 0.0;
     while t < end {
@@ -1210,6 +1214,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     let start = film.shots.get(1).map_or(0.0, |s| s.start as f64);
     let end = film.duration as f64;
     player.set_film(Some(Arc::new(film)), &photos);
+    player.gather();
     // Played for the first time, everything still to be made: what holds a frame up.
     let mut held: Vec<(f64, f64)> = Vec::new();
     let mut t = 0.0;

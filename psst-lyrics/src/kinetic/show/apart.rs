@@ -448,11 +448,13 @@ impl Stager<'_> {
         body.color = [0.001, 0.001, 0.0015, self.style.shade];
         body.mat = [Air::Glow as u32 as f32, 0.0, 0.0, 0.0];
         let (size, mid) = (hi - lo, (lo + hi) * 0.5);
+        // Not over whoever stands beside them.
+        let wide = if self.share.is_some_and(|s| !s.behind) { size.x * 1.25 + 1.5 } else { size.x * 1.7 + 4.0 };
         st.props.push(Prop {
             mesh: self.kit.quad,
             how: How::CLEAR,
             body,
-            place: Mat4::from_translation(Vec3::new(mid.x, mid.y, lo.z - 1.3)) * Mat4::from_scale(Vec3::new(size.x * 1.7 + 4.0, size.y * 1.8 + 4.0, 1.0)),
+            place: Mat4::from_translation(Vec3::new(mid.x, mid.y, lo.z - 1.3)) * Mat4::from_scale(Vec3::new(wide, size.y * 1.8 + 4.0, 1.0)),
             on: st.first() - 0.3,
             off: f32::MAX,
             come: Come::Fade,
@@ -630,7 +632,15 @@ impl Stager<'_> {
         }
         let mid = if lo.x > hi.x { Vec3::ZERO } else { (lo + hi) * 0.5 };
         // Rows of type are painted on it.
-        let z = back - if staging == Staging::Tiles { 0.03 } else { [0.45, 0.9, 1.5][(self.r(560) * 3.0) as usize % 3] };
+        let z = back
+            - match &self.share {
+                _ if staging == Staging::Tiles => 0.03,
+                // With room before it for whoever sings.
+                Some(share) if share.behind => 7.0,
+                Some(_) => 4.4,
+                None => [0.45, 0.9, 1.5][(self.r(560) * 3.0) as usize % 3],
+            };
+        st.wall = Some(if staging == Staging::Tiles { 0.1 } else { z });
         let shade = shade(p.ground, p.key);
         if matches!(staging, Staging::Poster | Staging::Align | Staging::Heavy) && self.r(564) < 0.6 && !self.calm {
             self.painted(st, 0, z + 0.05, p.ground, self.shot.start);
@@ -751,7 +761,9 @@ impl Stager<'_> {
                 q.off = next.unwrap_or(f32::MAX);
                 q.go = Go::Cut;
             }
-            self.wall(&mut st, Vec3::new(x, b.h * 0.5, -2.6), 0.0, Vec2::new(120.0, 70.0), Stuff::Matte, p.ground, p.ground);
+            let back = self.share.map_or(-2.6, |s| if s.behind { -9.0 } else { -5.6 });
+            self.wall(&mut st, Vec3::new(x, b.h * 0.5, back), 0.0, Vec2::new(120.0, 70.0), Stuff::Matte, p.ground, p.ground);
+            st.wall = Some(back);
             let mut take = (self.r(580 + k as u32) * TAKES.len() as f32) as usize % TAKES.len();
             if take == last {
                 take = (take + 2) % TAKES.len();

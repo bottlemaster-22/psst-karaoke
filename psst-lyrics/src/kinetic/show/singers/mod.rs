@@ -6,26 +6,26 @@ mod bones;
 mod dance;
 mod loose;
 mod model;
+mod part;
+mod place;
+mod voice;
 
 use std::sync::OnceLock;
 
 use glam::{Mat3, Quat, Vec3};
 
-pub use dance::Dancer;
-pub use loose::Whole;
-
-use crate::space::{Doll, Engine, Figure, Globals, List, Post, BONES};
+pub use self::{
+    dance::Dancer,
+    loose::Whole,
+    part::{look, share, Steps},
+    place::{keeps, settle, Place, Share},
+};
+use self::voice::sing;
+pub use crate::kinetic::voices::Singer as Who;
+use crate::space::{Act, Air, Body, Doll, Engine, Figure, Globals, How, List, Post, Stuff, BONES};
 use model::SHAPES;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Who {
-    Miku,
-    Teto,
-}
-
 impl Who {
-    pub const ALL: [Who; 2] = [Who::Miku, Who::Teto];
-
     /// What each can do. The first one to ask waits for it to be read.
     pub fn dancer(self) -> Option<&'static Dancer> {
         static BOTH: [OnceLock<Option<Dancer>>; 2] = [OnceLock::new(), OnceLock::new()];
@@ -35,6 +35,20 @@ impl Who {
                 Some(Dancer::new(bones, rows))
             })
             .as_ref()
+    }
+
+    /// The colours of whatever light is theirs.
+    pub fn colors(self) -> [[f32; 3]; 3] {
+        match self {
+            Who::Miku => [0x1FD8CF, 0x3B6BFF, 0xE0359A],
+            Who::Teto => [0xFF2F55, 0x6A3BFF, 0xFF8A2A],
+        }
+        .map(hex)
+    }
+
+    /// How the light of a stage falls on them.
+    pub fn light(self, gone: f32, glow: f32) -> Light {
+        Light { tint: 0.35, rim: if self == Who::Teto { 1.35 } else { 0.95 }, gone, aura: self.colors()[0], glow }
     }
 }
 
@@ -128,6 +142,57 @@ pub fn figure(who: Who, dancer: &Dancer, whole: &Whole, face: &Face, spot: &Spot
     Figure { model: who as usize, doll, size: spot.size, middle, radius: 1.35 * spot.size }
 }
 
+/// The parts of one of them as they stand in the world, each from one point to another and so
+/// thick: for whoever checks what they hide.
+pub fn lumps(figure: &Figure) -> Vec<(Vec3, Vec3, f32)> {
+    use bones::*;
+    let Some(dancer) = Who::ALL[figure.model].dancer() else { return Vec::new() };
+    let at = |bone: u8| {
+        let (rows, rest) = (&figure.doll.bones[bone as usize], dancer.bones.at(bone).extend(1.0));
+        Vec3::from(rows.map(|r| glam::Vec4::from(r).dot(rest)))
+    };
+    let (chest, head) = (at(CHEST), at(HEAD));
+    let crown = head + (head - at(NECK)).normalize_or(Vec3::Y) * 0.14 * figure.size;
+    let mut out = vec![(at(HIPS), chest, 0.13), (chest, head, 0.1), (crown, crown, 0.13)];
+    for s in 0..2 {
+        out.extend([(ARM, FORE, 0.045), (FORE, HAND, 0.045), (THIGH, SHIN, 0.075), (SHIN, FOOT, 0.055)].map(|(a, b, r)| (at(a + s), at(b + s), r)));
+    }
+    // Whatever hangs, joint after joint.
+    let hair: Vec<Vec3> = (CORE as u8..dancer.bones.joint.len() as u8).map(at).collect();
+    out.extend(hair.windows(2).filter(|w| w[0].distance(w[1]) < 0.3 * figure.size).map(|w| (w[0], w[1], 0.05)));
+    out.into_iter().map(|(a, b, r)| (a, b, r * figure.size)).collect()
+}
+
+/// The light one of them stands on: a ring in their colour with a glow inside, and another that
+/// spreads from it with every beat, `since` which it is that many beats.
+pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, gone: f32, since: f32, hard: f32) {
+    use glam::Mat4;
+    let [own, second, _] = place.who.colors();
+    let size = place.spot.size;
+    let flat = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let foot = place.spot.foot + Vec3::Y * 0.012 * size;
+    let there = 1.0 - gone;
+    let mut put = |mesh, how, wide: f32, up: f32, color: [f32; 3], alpha: f32, mat: [f32; 4], hole: f32| {
+        let size = Vec3::new(wide * size, wide * size, 0.05 * size);
+        let b = list.add(mesh, how, Body::new(Mat4::from_scale_rotation_translation(size, flat, foot + Vec3::Y * up * place.spot.size)));
+        b.color = [color[0], color[1], color[2], alpha];
+        b.side = [color[0], color[1], color[2], 0.0];
+        b.mat = mat;
+        b.fx = [0.0, 0.6, hole, 0.0];
+    };
+    if place.floats {
+        // Nothing else to stand on: a disc of dark glass with the ring round it.
+        put(kit.drum, How::SOLID, 1.16 * there.max(0.02), -0.03, [0.012, 0.012, 0.02], 1.0, [Stuff::Gloss as u32 as f32, 0.0, 0.0, 0.6], 0.0);
+    }
+    put(kit.hoop, How::SET, 1.2 * there.max(0.02), 0.0, own, 1.0, [Stuff::Glow as u32 as f32, 0.0, 0.0, 1.5], 0.0);
+    let air = |air: Air| [air as u32 as f32, 1.0, 0.0, 0.0];
+    put(kit.quad, How::LIGHT, 2.6, 0.006, own, 0.34 * there, air(Air::Glow), 0.0);
+    if hard > 0.02 && since < 1.0 {
+        // Thinner the wider it is.
+        put(kit.quad, How::LIGHT, 1.2 + 1.9 * super::motion::out(since), 0.01, second, 0.9 * hard * (1.0 - since) * there, air(Air::Ring), 0.93 + 0.055 * since);
+    }
+}
+
 /// A colour as a screen has it, as light.
 fn hex(c: u32) -> [f32; 3] {
     [16, 8, 0].map(|s| {
@@ -146,10 +211,6 @@ pub fn alone(engine: &mut Engine, who: usize, beat: f32, number: usize, stage: b
     let who = Who::ALL[who.min(1)];
     call(engine, &[who]);
     engine.has_dolls(true);
-    let colors = match who {
-        Who::Miku => [0x1FD8CF, 0x3B6BFF, 0xE0359A],
-        Who::Teto => [0xFF2F55, 0x6A3BFF, 0xFF8A2A],
-    };
     let figures = who.dancer().map(|dancer| {
         let (whole, face) = if beat < 0.0 {
             let mut face = Face::CALM;
@@ -161,12 +222,12 @@ pub fn alone(engine: &mut Engine, who: usize, beat: f32, number: usize, stage: b
             dancer.show(number, beat)
         };
         let spot = Spot { foot: Vec3::ZERO, yaw: 0.0, size: 1.0 };
-        figure(who, dancer, &whole, &face, &spot, &Light { tint: 0.35, rim: if who == Who::Teto { 1.35 } else { 0.95 }, gone: 0.0, aura: hex(colors[0]), glow: 0.0 })
+        figure(who, dancer, &whole, &face, &spot, &who.light(0.0, 0.0))
     });
     let mut list = List::default();
     let mut rig = super::world::Rig::new();
     if stage {
-        lights(engine, &mut list, colors.map(hex));
+        lights(engine, &mut list, who.colors());
     }
     list.seal();
     let g = &mut rig.globals;
@@ -199,7 +260,6 @@ pub fn alone(engine: &mut Engine, who: usize, beat: f32, number: usize, stage: b
 
 /// A few lamps behind whoever is looked at alone.
 fn lights(engine: &mut Engine, list: &mut List, [own, blue, pink]: [[f32; 3]; 3]) {
-    use crate::space::{Act, Air, Body, How, Stuff};
     use glam::Mat4;
     let kit = super::kit::Kit::new(engine);
     let mut put = |mesh, how, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], alpha: f32, mat: [f32; 4], act: [f32; 4]| {

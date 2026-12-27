@@ -180,7 +180,7 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
                 .collect()
         })
         .collect();
-    let back = b.stations.iter().flat_map(|s| s.points.iter()).map(|p| p.z).fold(f32::MAX, f32::min);
+    let back = b.depths().0;
     let (lo, hi) = b.extent();
     let mid = (lo.x + hi.x) * 0.5;
     // Where there are walls, as far as they stand.

@@ -43,6 +43,7 @@ use self::{
     letters::{Letters, Make},
     motion::{either, into, out, sat, smooth},
     play::Now,
+    singers::Steps,
     staging::{audition, Stager, Staging},
     station::{above, between, flown, Carry, Come, Piece, Prop, Station, Travel},
     world::{luma, mix, mul, Builder, Rig, Tones},
@@ -56,7 +57,7 @@ use super::{
     palette,
 };
 use crate::{
-    space::{Baked, Body, Camera, Engine, Frame, Globals, List, MeshId, Post, Tally},
+    space::{Baked, Body, Camera, Engine, Figure, Frame, Globals, List, MeshId, Post, Tally},
     text::TextEngine,
     GpuTimer,
 };
@@ -176,6 +177,9 @@ pub struct Show {
     /// Whether they are laid out for a reader who wants no flashes.
     steady: bool,
     list: List,
+    /// What the singers of the film dance, and how they are in the frame laid out last.
+    steps: Option<Steps>,
+    figures: Vec<Figure>,
     still: Option<Still>,
     /// Which bodies of the list belong to which word, while somebody checks the staging.
     watched: bool,
@@ -204,6 +208,8 @@ impl Show {
             calm: false,
             steady: false,
             list: List::default(),
+            steps: None,
+            figures: Vec::new(),
             still: None,
             watched: false,
             marks: Vec::new(),
@@ -222,6 +228,9 @@ impl Show {
         self.letters = Letters::default();
         engine.forget_from(self.songs);
         self.kit.crew = film.filter(|f| f.theme.is_some()).map(|_| Crew::new(engine));
+        self.steps = None;
+        self.figures.clear();
+        singers::call(engine, film.map_or(&[], |f| &f.voices));
         self.recast(film);
     }
 
@@ -276,6 +285,7 @@ impl Show {
     /// The beat changed under the film: what is not on yet is built again.
     pub fn set_live(&mut self, live: Option<Arc<Music>>) {
         self.live = live;
+        self.steps = None;
         let on = self.still.as_ref().map(|s| s.act);
         self.built.retain(|b| Some(b.act) == on);
     }
@@ -355,13 +365,14 @@ impl Show {
                 steady: self.steady || self.calm,
                 calm: self.calm,
                 world: act.world,
+                share: singers::share(film, i, part.staging, act.role, part.seed, self.aspect, barred(film, act, index)),
             };
             let until = film.shots.get(i + 1).map_or(film.duration, |s| s.start).max(shot.start + 0.3);
             let (mut st, staging) = audition(&mut stager, part.staging, act.world, until);
-            // Where there is no way round it for the camera it turns on a table, and now and
-            // then where there is.
+            // Where there is no way round it for the camera, or somebody stands beside it, it
+            // turns on a table, and now and then where there is.
             st.table = matches!(staging, Staging::Ring | Staging::Cube)
-                && (st.apart.is_some() || !matches!(act.world, World::Studio | World::Water | World::Sky | World::Blocks) || motion::rand(part.seed, 90) < 0.4);
+                && (st.share.is_some() || st.apart.is_some() || !matches!(act.world, World::Studio | World::Water | World::Sky | World::Blocks) || motion::rand(part.seed, 90) < 0.4);
             st.staging = staging;
             if act.world == World::Wall && st.apart.is_none() {
                 // There is no room behind it: what echoes, echoes close by.
@@ -402,7 +413,8 @@ impl Show {
         }
         let mut stations = here;
         let mut rng = Rng::new(act.seed as u64 ^ (index as u64) << 40);
-        let clear = walk::walk(act.world, &mut stations, &parts_here, self.aspect, act.energy, &mut rng);
+        let mut clear = walk::walk(act.world, &mut stations, &parts_here, self.aspect, act.energy, &mut rng);
+        let guests = if film.voices.is_empty() { Vec::new() } else { self.enter(act, &mut stations, &mut away, &mut clear) };
         let mut b = Builder {
             kit: &self.kit,
             list: List::default(),
@@ -424,7 +436,7 @@ impl Show {
         gear::build(act.world, &mut b, &spots, &ways, act.seed as u64);
         let mut list = b.list;
         let wholes: Vec<(Vec3, f32)> = spots.iter().map(|s| (s.mid, s.r)).collect();
-        sight::clear_view(&mut list, &stations, &ways, &self.kit, &wholes);
+        sight::clear_view(&mut list, &stations, &ways, &guests, &self.kit, &wholes);
         if act.world.flat() && act.world != World::Wall {
             sight::stand_out(&mut list, &stations, &ways, &wholes);
         } else {
@@ -445,6 +457,31 @@ impl Show {
         }
     }
 
+    /// Gives whoever sings the lines of an act their places, those in its world and those `away`
+    /// from it, and says which room they need there and how the camera sees them.
+    fn enter(&self, act: &Act, stations: &mut [Station], away: &mut [(usize, Station)], clear: &mut Vec<walk::Keep>) -> Vec<(Vec3, Vec3)> {
+        let mut order: Vec<(usize, f32, Travel)> = stations.iter().chain(away.iter().map(|a| &a.1)).map(|s| (s.shot, s.start, s.travel)).collect();
+        order.sort_by_key(|o| o.0);
+        // When the camera goes on from a line, and whether that is a cut.
+        let leaves = |shot: usize| order.iter().find(|o| o.0 > shot).map_or((act.end, true), |o| (o.2.sets_off(o.1), o.2 == Travel::Cut));
+        let mut guests = Vec::new();
+        for k in 0..stations.len() {
+            let (before, rest) = stations.split_at_mut(k);
+            let st = &mut rest[0];
+            let (to, cut) = leaves(st.shot);
+            let was = before.last_mut().filter(|b| st.travel != Travel::Cut && b.shot + 1 == st.shot);
+            singers::settle(st, &self.kit, self.aspect, act.seed ^ st.shot as u32 * 31, to, cut, was.map_or(&mut [], |b| &mut b.places));
+            let (room, ways) = singers::keeps(st, self.aspect);
+            clear.extend(room);
+            guests.extend(ways);
+        }
+        for (_, st) in away {
+            let (to, cut) = leaves(st.shot);
+            singers::settle(st, &self.kit, self.aspect, act.seed ^ st.shot as u32 * 31, to, cut, &mut []);
+        }
+        guests
+    }
+
     /// Lays out everything a frame at song time `t` shows.
     #[allow(clippy::too_many_arguments)]
     pub fn compose(&mut self, film: &Film, text: &mut TextEngine, engine: &mut Engine, t: f32, size: [f32; 2], options: &Options) {
@@ -460,6 +497,7 @@ impl Show {
             }
         }
         self.list.clear();
+        self.figures.clear();
         self.marks.clear();
         self.still = None;
         if self.cast.acts.is_empty() {
@@ -650,6 +688,38 @@ impl Show {
                 break;
             }
         }
+        // They are got ready off to the side: until then the words are there without them.
+        if !film.voices.is_empty() && engine.has_dolls(false) {
+            let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, self.music_shift));
+            let beat = steps.beat(music, mt);
+            // Somebody who wants it still has them in one pose a line, one that is reached on a beat.
+            let beat = if calm { beat.round() } else { beat };
+            for (j, s) in built.stations.iter().enumerate().skip(index.saturating_sub(1)).take(3) {
+                if j != index && (calm || apart.is_some() || s.apart.is_some()) {
+                    continue;
+                }
+                let own: Vec<singers::Who> = s.places.iter().map(|p| p.who).collect();
+                for p in &s.places {
+                    let (stirs, next) = p.stirs(t);
+                    if stirs {
+                        busy = busy.max(t + 0.05);
+                    }
+                    soon = soon.min(next);
+                    let (Some(gone), Some(dancer)) = (p.gone(t), p.who.dancer()) else { continue };
+                    let other = film.voices.first() != Some(&p.who);
+                    let (whole, mut face) = dancer.at(&steps.plan(other), &steps.drive(beat, loud, p.sees(camera.eye)));
+                    if !calm {
+                        singers::look(&mut face, film, &film.shots[s.shot], t, p.who, &own);
+                        if steps.lively(beat) {
+                            busy = busy.max(t + 0.1);
+                        }
+                    }
+                    self.figures.push(singers::figure(p.who, dancer, &whole, &face, &p.spot, &p.who.light(gone, 0.2 * pulse)));
+                    let hard = if heard && motion > 0.0 { 0.3 + 0.7 * loud } else { 0.0 };
+                    singers::limelight(&mut self.list, &self.kit, p, gone, beat.rem_euclid(1.0), hard);
+                }
+            }
+        }
         let mut jump = 0.0;
         if let (Some(who), Some(crew), false) = (st.pounce, self.kit.crew, calm || options.no_flashes) {
             let from = st.end - watch::POUNCE;
@@ -788,7 +858,7 @@ impl Show {
                     *v *= 1.0 + k * up * warm;
                 }
             }
-        } else if film.look == Look::Film || (act.role == Role::Intro && on == 0) {
+        } else if barred(film, act, on) {
             post.broken[2] = 0.055;
         }
 
@@ -902,7 +972,7 @@ impl Show {
             floor: still.floor,
             set: self.act(still.act).filter(|_| !still.apart).map(|b| &b.set),
             list: &self.list,
-            dolls: &[],
+            dolls: &self.figures,
             over: still.over,
         })
     }
@@ -1022,6 +1092,11 @@ impl Turned {
         pose.angle.roll += self.roll;
         pose.angle.spread *= 1.0 + self.spread;
     }
+}
+
+/// Whether act `k` is seen with bars above and below, like a film.
+fn barred(film: &Film, act: &Act, k: usize) -> bool {
+    film.theme.is_none() && (film.look == Look::Film || (act.role == Role::Intro && k == 0))
 }
 
 fn turned(acts: &[Act], on: usize, t: f32, motion: f32) -> Turned {
@@ -1460,6 +1535,7 @@ pub(super) mod tests {
                         steady: false,
                         calm: false,
                         world,
+                        share: None,
                     }
                     .build(part.staging);
                     st.shot = i;
@@ -1600,6 +1676,7 @@ pub(super) mod tests {
                             steady: false,
                             calm: false,
                             world,
+                            share: None,
                         };
                         let (st, set) = audition(&mut stager, staging, world, until);
                         let score = sight::judge(&st, &kit, aspect, until);
@@ -1649,6 +1726,7 @@ pub(super) mod tests {
                     steady: true,
                     calm: true,
                     world,
+                    share: None,
                 };
                 let (mut st, set) = audition(&mut stager, part.staging, world, until);
                 st.end = until;

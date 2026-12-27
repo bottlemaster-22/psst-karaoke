@@ -50,6 +50,13 @@ impl Extent {
         if lo.x > hi.x {
             (lo, hi) = (Vec3::ZERO, Vec3::ONE);
         }
+        // Whoever sings it stands beside it.
+        if let Some(share) = st.share.filter(|s| !s.behind) {
+            let [l, _, r, _] = share.words;
+            let whole = (hi.x - lo.x) / (r - l).max(0.2);
+            lo.x -= (l + 0.98) * whole;
+            hi.x += (0.98 - r) * whole;
+        }
         let len = (st.end - st.start).max(0.3);
         let mut times: Vec<f32> = (0..=4).map(|k| st.start + len * k as f32 / 4.0).collect();
         times.extend(st.looks.iter().map(|l| l.at + l.dur));

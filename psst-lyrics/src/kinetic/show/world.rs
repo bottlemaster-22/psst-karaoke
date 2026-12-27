@@ -220,6 +220,13 @@ impl Builder<'_> {
         ways.chain(words).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(p), b.max(p)))
     }
 
+    /// The farthest and the nearest of what stands in the act, words and whoever sings them.
+    pub(super) fn depths(&self) -> (f32, f32) {
+        let there = |s: &Station| s.points.iter().map(|p| p.z).chain(s.places.iter().map(|p| p.spot.foot.z - 0.6 * p.spot.size)).collect::<Vec<f32>>();
+        let near = |s: &Station| s.points.iter().map(|p| p.z).chain(s.places.iter().map(|p| p.spot.foot.z - 0.4)).collect::<Vec<f32>>();
+        (self.stations.iter().flat_map(there).fold(f32::MAX, f32::min), self.stations.iter().flat_map(near).fold(f32::MIN, f32::max))
+    }
+
     /// Rows of the same words over and over on the plane through `m`, painted flat: a wall
     /// of type `w` by `h`. Every other row is moved along.
     #[allow(clippy::too_many_arguments)]
@@ -1379,7 +1386,7 @@ fn stage(b: &mut Builder) -> Rig {
     rig.post.grade = [1.08, 1.06, 1.08, 0.55];
     let (lo, hi) = b.extent();
     let mid = (b.stations.iter().map(|s| s.base).sum::<Vec3>()) / b.stations.len().max(1) as f32;
-    let back = b.stations.iter().flat_map(|s| s.points.iter()).map(|p| p.z).fold(f32::MAX, f32::min) - 4.5;
+    let back = b.depths().0 - 4.5;
     let half = ((hi.x - lo.x) * 0.5 + 4.0).max(15.0);
     let top = (hi.y + 2.0).max(11.0);
     let x0 = mid.x;
@@ -1481,7 +1488,7 @@ fn stage(b: &mut Builder) -> Rig {
         }
     }
     // The stage ends in a lip with a line of light along it, and there they stand.
-    let edge = b.stations.iter().flat_map(|s| s.points.iter()).map(|p| p.z).fold(f32::MIN, f32::max) + 1.6;
+    let edge = b.depths().1 + 1.6;
     rig.globals.low[3] = edge;
     let wide = half * 2.0 + 60.0;
     b.solid(kit.cube, How::SET, Vec3::new(x0, -1.5, edge - 0.2), Quat::IDENTITY, Vec3::new(wide, 3.0, 0.4), [0.01; 3], [0.01; 3], Stuff::Gloss, 0.3);
@@ -2008,8 +2015,7 @@ fn screens(b: &mut Builder) -> Rig {
     rig.post.grade = [1.06, 1.05, 1.02, 0.55];
     rig.post.broken[0] = 0.0025;
     let (lo, hi) = b.extent();
-    let points = b.stations.iter().flat_map(|s| s.points.iter()).map(|p| p.z).fold(f32::MAX, f32::min);
-    let back = points - 4.2;
+    let back = b.depths().0 - 4.2;
     let step = 2.75;
     let (x0, x1) = (lo.x - 13.0, hi.x + 13.0);
     let n = ((x1 - x0) / step) as i32;

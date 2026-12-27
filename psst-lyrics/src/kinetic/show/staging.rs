@@ -16,6 +16,7 @@ use super::{
     letters::{Letters, Word as Cut},
     motion::{either, rand},
     sight::judge,
+    singers::Share,
     station::{Come, Finish, Go, Knock, Look, Piece, Prop, Station, Travel},
     watch,
     world::{luma, Tones},
@@ -201,6 +202,8 @@ pub struct Stager<'a> {
     /// Whether the camera is to keep still.
     pub calm: bool,
     pub world: World,
+    /// How the line shares the picture with whoever sings it.
+    pub share: Option<Share>,
 }
 
 pub(super) const DEG: f32 = std::f32::consts::PI / 180.0;
@@ -279,6 +282,7 @@ impl Stager<'_> {
             safe[1] = safe[1].max(-0.6);
             safe[3] = safe[3].min(0.68);
         }
+        let safe = self.fit(safe);
         Station {
             shot: 0,
             staging: Staging::Poster,
@@ -304,6 +308,25 @@ impl Stager<'_> {
             tones: Default::default(),
             dark: 0.0,
             pounce: None,
+            share: self.share,
+            places: Vec::new(),
+            wall: None,
+        }
+    }
+
+    /// Part of the picture, or where that goes in the part a singer leaves.
+    pub(super) fn fit(&self, safe: [f32; 4]) -> [f32; 4] {
+        self.share.map_or(safe, |s| s.fit(safe))
+    }
+
+    /// How many rows a line may have.
+    fn most(&self) -> usize {
+        if self.tall() {
+            6
+        } else if self.share.is_some() && self.shape() < 1.45 {
+            5
+        } else {
+            4
         }
     }
 
@@ -891,6 +914,17 @@ impl Stager<'_> {
             let again = self.linger(&mut st, staging);
             self.tidy(&mut st, again);
         }
+        if self.share.is_some() {
+            // Whoever sings is not looked up at from the ground.
+            const UP: f32 = 4.0 * DEG;
+            for a in &mut st.angle {
+                a.pitch = a.pitch.min(UP);
+            }
+            let up = st.angle[0].pitch.max(st.angle[1].pitch);
+            for l in &mut st.looks {
+                l.turn[1] = l.turn[1].min(UP - up);
+            }
+        }
         if self.calm {
             // Whatever has been added since is there from the start as well.
             for p in &mut st.props {
@@ -953,13 +987,16 @@ impl Stager<'_> {
 
     /// How wide a block should be for its height, in this window.
     pub(super) fn shape(&self) -> f32 {
+        if let Some(Share { words: [l, b, r, t], .. }) = self.share {
+            return (self.aspect * 0.925 * (r - l) / (t - b)).clamp(0.62, 4.2);
+        }
         (self.aspect * 1.05).clamp(0.62, 2.3)
     }
 
     pub(super) fn poster(&mut self, order: &[usize]) -> Station {
         let mut st = self.blank();
         let shape = self.shape();
-        let block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        let block = self.block(order, 10.0, shape, self.most());
         // How the rows stand to each other: flush, stepped back, or fanned.
         let kind = (self.r(1) * 4.0) as u32;
         let side = self.side(2);
@@ -992,7 +1029,7 @@ impl Stager<'_> {
     fn align(&mut self, order: &[usize]) -> Station {
         let mut st = self.blank();
         let shape = self.shape();
-        let block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        let block = self.block(order, 10.0, shape, self.most());
         let side = self.side(2);
         let end = angle(0.0, 2.0, 0.0, 0.46);
         // The one spot everything lines up from.
@@ -1313,14 +1350,14 @@ impl Stager<'_> {
             seed: 0,
         });
         st.angle = [angle(side * 38.0, 4.0, side * -4.0, 0.58), angle(side * 24.0, 9.0, side * 3.0, 0.56)];
-        st.safe = [-0.92, -0.62, 0.9, 0.66];
+        st.safe = self.fit([-0.92, -0.62, 0.9, 0.66]);
         st
     }
 
     fn floor(&mut self, order: &[usize]) -> Station {
         let mut st = self.blank();
         let shape = self.shape();
-        let mut block = self.block(order, 10.0, shape, if self.tall() { 6 } else { 4 });
+        let mut block = self.block(order, 10.0, shape, self.most());
         // Letters as high as these lie over the foot of the row behind them when they are seen
         // from low down, and rows close up.
         let (deep, more) = (0.5, 0.45);
@@ -1627,10 +1664,7 @@ impl Stager<'_> {
         let all = 0..st.points.len();
         self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
         let side = self.side(2);
-        st.safe = [-0.68, -0.56, 0.68, 0.56];
-        if self.tall() {
-            st.safe = [-0.84, -0.5, 0.84, 0.5];
-        }
+        st.safe = self.fit(if self.tall() { [-0.84, -0.5, 0.84, 0.5] } else if self.share.is_some() { [-0.8, -0.6, 0.8, 0.62] } else { [-0.68, -0.56, 0.68, 0.56] });
         st.angle = [angle(side * -13.0, 3.0, 0.0, 0.34), angle(side * 11.0, 0.0, 0.0, 0.34)];
         st.soft = 0.8;
         st.push = 0.12;
@@ -2112,7 +2146,11 @@ impl Stager<'_> {
         // Off the end of its word that is nearer the edge of the page, in front of it.
         let local = |x: f32, y: f32, z: f32| host.place * Mat4::from_translation(Vec3::new(x, y, z));
         let middle = st.points.iter().copied().sum::<Vec3>() / st.points.len().max(1) as f32;
-        let right = local(w * 0.5, 0.0, 0.0).w_axis.truncate().distance(middle) >= local(-w * 0.5, 0.0, 0.0).w_axis.truncate().distance(middle);
+        let right = match self.share.map(|s| (s.behind, s.own)) {
+            // Away from whoever sings it.
+            Some((false, [Some((_, own)), None])) => own[0] + own[2] < 0.0,
+            _ => local(w * 0.5, 0.0, 0.0).w_axis.truncate().distance(middle) >= local(-w * 0.5, 0.0, 0.0).w_axis.truncate().distance(middle),
+        };
         let s = if right { 1.0 } else { -1.0 };
         let place = local(s * (w * 0.5 + wide * 0.32), h * 0.5 + high * 0.18, 0.55) * Mat4::from_rotation_z(-s * 8.0 * DEG);
         let mut finish = self.style.key;
@@ -2178,6 +2216,7 @@ impl Stager<'_> {
             steady: self.steady,
             calm: self.calm,
             world: self.world,
+            share: self.share,
             key: if key { shot.words.iter().enumerate().max_by_key(|(_, w)| tongue::length(&w.text)).map_or(0, |(i, _)| i) } else { usize::MAX },
         };
         let order: Vec<usize> = (0..shot.words.len()).collect();
@@ -2222,7 +2261,7 @@ impl Stager<'_> {
         self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
         self.round_about(&mut st, from);
         st.angle = [angle(side * -30.0, 12.0, 0.0, 0.5), angle(side * 10.0, 4.0, 0.0, 0.46)];
-        st.safe = [-0.7, -0.62, 0.7, 0.66];
+        st.safe = self.fit([-0.7, -0.62, 0.7, 0.66]);
         st.push = 0.16;
         st
     }
@@ -2280,7 +2319,7 @@ impl Stager<'_> {
         let all = 0..st.points.len();
         self.look(&mut st, self.shot.start, all, 1.0, [0.0; 2]);
         self.round_about(&mut st, from);
-        st.safe = [-0.7, -0.62, 0.7, 0.66];
+        st.safe = self.fit([-0.7, -0.62, 0.7, 0.66]);
         st
     }
 
