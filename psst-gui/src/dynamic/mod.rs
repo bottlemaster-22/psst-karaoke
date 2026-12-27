@@ -478,6 +478,7 @@ fn process(dir: &Path, track: &Track) -> Result<Record, String> {
         about: &about,
         pictures: &pictures,
         look: None,
+        explicit: track.explicit,
     });
 
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;

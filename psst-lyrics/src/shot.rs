@@ -624,6 +624,7 @@ fn song_film(dir: &std::path::Path, shot: &FilmShot) -> Result<(kinetic::Film, V
         about: &shot.about,
         pictures: &pictures,
         look: shot.look,
+        explicit: false,
     };
     Ok((kinetic::direct(&input), photos))
 }
@@ -711,6 +712,7 @@ fn demo_film(shot: &FilmShot) -> Result<(kinetic::Film, Vec<cover::Photo>), Stri
         about: &shot.about,
         pictures: &pictures,
         look: shot.look,
+        explicit: false,
     };
     let mut film = kinetic::direct(&input);
     if shot.all_kinds {

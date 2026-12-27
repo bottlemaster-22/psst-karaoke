@@ -16,6 +16,7 @@ use super::{
     hearing::Hearing,
     music::{self, Analysis, Feel, HeardSection, Music, Source},
     theme::{Hints, Theme},
+    voices::{sit_out, Singer},
 };
 use crate::{
     cover::Cover,
@@ -43,6 +44,8 @@ pub struct FilmInput<'a> {
     pub pictures: &'a [PictureInput],
     /// A look to use instead of the one the song suggests.
     pub look: Option<Look>,
+    /// Whether whoever published it calls its words explicit.
+    pub explicit: bool,
 }
 
 /// A picture handed to the director: what it is, where it is kept, and how it looks.
@@ -410,6 +413,7 @@ pub fn direct(input: &FilmInput) -> Film {
     director.plan(input, &lines, &meanings, &sections, &music, intro_end, duration);
     director.fill_pauses(&music);
 
+    let (theme, voices) = made_about(input, &lines);
     let mut film = Film {
         version: FILM_VERSION,
         track_id: input.track_id.to_string(),
@@ -435,7 +439,8 @@ pub fn direct(input: &FilmInput) -> Film {
         refs: who.refs,
         gear: who.gear,
         tongue,
-        theme: made_about(input, &lines),
+        theme,
+        voices,
     };
     tidy(&mut film);
     attach_adlibs(&mut film, &adlib_lines);
@@ -444,23 +449,36 @@ pub fn direct(input: &FilmInput) -> Film {
     film
 }
 
-/// What the song is made about, when that has a place of its own.
-fn made_about(input: &FilmInput, lines: &[Line]) -> Option<Theme> {
+/// What the song is made about, when that has a place of its own; and who sings it, when that is
+/// somebody who can be on stage for it.
+fn made_about(input: &FilmInput, lines: &[Line]) -> (Option<Theme>, Vec<Singer>) {
     let mut words = String::new();
     for w in lines.iter().flat_map(|l| &l.words) {
         words.push_str(w);
         words.push(' ');
     }
-    let (theme, by) = Theme::of(&Hints {
+    let hints = Hints {
         track_id: input.track_id,
         title: input.title,
         artist: input.artist,
         artists: &input.about.artists,
         album: input.album,
         words: &words,
-    })?;
-    log::info!("Dynamic Lyrics: {} plays in {theme:?}, by {by}", input.title);
-    Some(theme)
+    };
+    if let Some((theme, by)) = Theme::of(&hints) {
+        log::info!("Dynamic Lyrics: {} plays in {theme:?}, by {by}", input.title);
+        return (Some(theme), Vec::new());
+    }
+    let (voices, by) = Singer::of(&hints);
+    if voices.is_empty() {
+        return (None, voices);
+    }
+    if sit_out(&words, input.explicit) {
+        log::info!("Dynamic Lyrics: {voices:?} sit {} out, for its words", input.title);
+        return (None, Vec::new());
+    }
+    log::info!("Dynamic Lyrics: {} is sung by {voices:?}, by {by}", input.title);
+    (None, voices)
 }
 
 /// Who the song is by and what kind of music it is.
@@ -3392,6 +3410,7 @@ mod tests {
             about: &genre::NOBODY,
             pictures: &[],
             look: None,
+            explicit: false,
         }
     }
 

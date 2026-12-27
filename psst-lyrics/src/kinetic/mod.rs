@@ -11,6 +11,7 @@ pub mod music;
 pub mod palette;
 mod show;
 pub mod theme;
+pub mod voices;
 
 use std::{
     sync::Arc,

@@ -1412,6 +1412,7 @@ pub(super) mod tests {
             about: &crate::kinetic::genre::NOBODY,
             pictures: &[],
             look: None,
+            explicit: false,
         });
         let (beats, downbeats) = crate::kinetic::music::grid(0.5, 0.0, 72.0);
         film.music.source = Source::Audio;

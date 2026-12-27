@@ -111,7 +111,7 @@ fn named(text: &str) -> bool {
 }
 
 /// The name of a song without what stands beside it: "(Remix)", "- Acoustic", "feat. ...".
-fn bare(title: &str) -> &str {
+pub(super) fn bare(title: &str) -> &str {
     let lower = title.to_lowercase();
     let ends = ["(", "[", " - ", " feat", " ft."].iter().filter_map(|m| lower.find(m)).filter(|&at| at > 0).min();
     // Where small letters take as much room as capitals, and only there, both have the same places.

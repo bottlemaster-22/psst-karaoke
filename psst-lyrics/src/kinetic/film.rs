@@ -10,11 +10,12 @@ pub use super::music::Music;
 use super::{
     genre::{Genre, Thing},
     theme::Theme,
+    voices::Singer,
 };
 use crate::tongue::Tongue;
 
 /// Bumped whenever the director changes enough that old films should be rebuilt.
-pub const FILM_VERSION: u32 = 17;
+pub const FILM_VERSION: u32 = 18;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Film {
@@ -67,6 +68,9 @@ pub struct Film {
     /// What the song is made about, when that has a place of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<Theme>,
+    /// The virtual singers it is sung by, who are on stage for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voices: Vec<Singer>,
 }
 
 /// The feeling of a song's words, which its colours keep to.
