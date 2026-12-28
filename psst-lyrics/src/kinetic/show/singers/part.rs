@@ -158,7 +158,10 @@ const SOON: f32 = 1.0;
 const EVEN: f32 = 1.6;
 /// How far ahead ways over from dance to dance are looked into while the beat is still being
 /// found: until what comes later is there, all of that has been planned anew.
-const SIGHT: f32 = 20.0;
+const SIGHT: f32 = 6.0;
+/// And how many of those that were never tried before are at once, the nearest first: the
+/// picture waits for it.
+const TRIES: usize = 6;
 /// How far a dance may go from where it stands beside a line, and where there is nothing to read
 /// and the camera goes along.
 const ROOM: [f32; 2] = [0.5, 1.1];
@@ -266,6 +269,7 @@ impl Steps {
         let heard = &music.energy[..known.min(music.energy.len())];
         let (mean, last) = (loudness(heard), loudness(&heard[heard.len().saturating_sub((4.0 / ENERGY_STEP) as usize)..]));
         let seed = crate::kinetic::director::hash(&film.track_id) as u32 ^ 0xDA4C;
+        let mut left = if live && before.is_some() { TRIES } else { usize::MAX };
         let role_of = |s: &Shot| film.scenes.get(film.scene_at(s.start + 0.01)).map_or(Role::Verse, |s| s.role);
         let ends = |i: usize| film.shots.get(i + 1).map_or(film.duration.max(film.shots[i].end), |s| s.start);
         for (i, shot) in film.shots.iter().enumerate() {
@@ -362,7 +366,17 @@ impl Steps {
                 if let Some(last) = goes_on.filter(|_| !live || before.is_none() || at < since + SIGHT) {
                     // No arm is to pass through anything on the way.
                     let first = (piece, skip);
-                    let passes = |to| dancers.iter().all(|d| passes(d, last, to));
+                    let mut passes = |to| {
+                        dancers.iter().all(|d| {
+                            d.ways.known(last, to).unwrap_or_else(|| {
+                                if left == 0 {
+                                    return true;
+                                }
+                                left -= 1;
+                                passes(d, last, to)
+                            })
+                        })
+                    };
                     let mut tries = 0..12;
                     while !passes((piece, skip + into)) {
                         weights[piece] = 0.0;

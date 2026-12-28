@@ -688,10 +688,11 @@ fn models() -> &'static Models {
 }
 
 /// Has the band modelled if a film plays in their house, and the dances of whoever sings it
-/// read, on whatever thread this is.
+/// read and tried in the order they are danced in, on whatever thread this is.
 pub fn wake(film: &Film) {
-    for who in &film.voices {
-        who.dancer();
+    let dancers = super::singers::dancers(film);
+    if !dancers.is_empty() {
+        super::singers::Steps::of(film, &film.music, 0.0, &dancers);
     }
     if film.theme.is_some() {
         models();

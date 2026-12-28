@@ -144,19 +144,31 @@ fn legs(whole: &Whole) -> f32 {
 #[derive(Debug, Default)]
 pub struct Ways(Mutex<HashMap<[i32; 4], bool>>);
 
+impl Ways {
+    fn all(&self) -> std::sync::MutexGuard<'_, HashMap<[i32; 4], bool>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn of(from: (usize, f32), to: (usize, f32)) -> [i32; 4] {
+        let beat = |beat: f32| (beat * 20.0).round() as i32;
+        [from.0 as i32, beat(from.1), to.0 as i32, beat(to.1)]
+    }
+
+    /// What is known of a way over already.
+    pub fn known(&self, from: (usize, f32), to: (usize, f32)) -> Option<bool> {
+        self.all().get(&Ways::of(from, to)).copied()
+    }
+}
+
 /// Whether somebody goes over from one dance to another, each where it is when that begins,
 /// without an arm in a part of the body or in the hair, one leg in the other, or anything
 /// thrown about.
 pub fn passes(dancer: &Dancer, from: (usize, f32), to: (usize, f32)) -> bool {
-    let at = |(which, beat): (usize, f32)| [which as i32, (beat * 20.0).round() as i32];
-    let ([a, b], [c, d]) = (at(from), at(to));
-    let known = || dancer.ways.0.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(does) = known().get(&[a, b, c, d]) {
-        return *does;
-    }
-    let does = tried(dancer, from, to);
-    known().insert([a, b, c, d], does);
-    does
+    dancer.ways.known(from, to).unwrap_or_else(|| {
+        let does = tried(dancer, from, to);
+        dancer.ways.all().insert(Ways::of(from, to), does);
+        does
+    })
 }
 
 /// The same found out by going there.
