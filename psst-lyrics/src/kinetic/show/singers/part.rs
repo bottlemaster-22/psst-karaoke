@@ -121,20 +121,27 @@ impl Steps {
         let seed = crate::kinetic::director::hash(&film.track_id) as u32 ^ 0xDA4C;
         let mut used: Vec<usize> = Vec::new();
         let mut was: Option<(Run, Role, f32)> = None;
+        let role_of = |s: &Shot| film.scenes.get(film.scene_at(s.start + 0.01)).map_or(Role::Verse, |s| s.role);
+        let ends = |i: usize| film.shots.get(i + 1).map_or(film.duration.max(film.shots[i].end), |s| s.start);
         for (i, shot) in film.shots.iter().enumerate() {
             let from = (shot.start - EARLY).max(0.0);
-            let until = film.shots.get(i + 1).map_or(film.duration.max(shot.end), |s| s.start).max(from + 0.1);
-            let role = film.scenes.get(film.scene_at(shot.start + 0.01)).map_or(Role::Verse, |s| s.role);
+            let until = ends(i).max(from + 0.1);
+            let role = role_of(shot);
             let loud = if heard { music.energy_at((from + until) / 2.0 + ahead) } else { 0.3 };
             let lifts = match role {
                 Role::Chorus => 0.22,
-                Role::Break => 0.2,
+                // Nobody sings: this is when they dance.
+                Role::Break => 0.32,
                 Role::Intro | Role::Outro => -0.12,
                 _ => 0.0,
             };
             let want = if heard { ((0.55 + (loud - mean) * 1.2 + lifts) * calm).clamp(0.05, 1.0) } else { 0.3 * calm };
             let room = ROOM[usize::from(shot.words.is_empty())];
             let (mut b, end) = (steps.beat(music, from + ahead), steps.beat(music, until + ahead));
+            // For how long it goes on like this, however often the picture changes: a dance has
+            // its beginning there and is danced to its end.
+            let same = film.shots[i..].iter().take_while(|s| role_of(s) == role && s.words.is_empty() == shot.words.is_empty()).count();
+            let long = steps.beat(music, ends(i + same.max(1) - 1) + ahead);
             // On with what is danced already, for as long as it lasts and the song is the same.
             if let Some((run, before, wanted)) = was {
                 let lasts = pieces[run.piece].beats - (end - run.zero) > -0.25 && pieces[run.piece].roams < room + 0.1;
@@ -144,10 +151,11 @@ impl Steps {
             }
             let mut at = from;
             while b < end - 0.35 {
-                let need = end - b;
+                let need = long.max(end) - b;
                 let k = steps.runs.len() as u32;
-                // Dances begin where the song has a bar; the first one may be a little into its own.
-                let bar = ((b - first) / 4.0).floor() * 4.0 + first;
+                // Dances begin where the song has a bar, the one that is about to come if it is that
+                // near; the first one may be a little into its own.
+                let bar = ((b + 1.0 - first) / 4.0).floor() * 4.0 + first;
                 let into = b - bar;
                 let worth = |p: usize| {
                     let piece = &pieces[p];
@@ -185,6 +193,7 @@ impl Steps {
                 at = steps.time(music, over) - ahead;
             }
         }
+        log::debug!("danced from when on: {:?}", steps.runs.iter().map(|r| (r.from, r.piece)).collect::<Vec<_>>());
         steps
     }
 
