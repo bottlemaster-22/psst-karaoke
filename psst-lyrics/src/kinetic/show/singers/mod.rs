@@ -162,14 +162,14 @@ pub fn lumps(figure: &Figure) -> Vec<(Vec3, Vec3, f32)> {
     out.into_iter().map(|(a, b, r)| (a, b, r * figure.size)).collect()
 }
 
-/// The light one of them stands on: a ring in their colour with a glow inside, and another that
-/// spreads from it with every beat, `since` which it is that many beats.
-pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, gone: f32, since: f32, hard: f32) {
+/// The light one of them stands in, now at `at`: a ring in their colour with a glow inside, and
+/// another that spreads from it with every beat, `since` which it is that many beats.
+pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, at: Vec3, gone: f32, since: f32, hard: f32) {
     use glam::Mat4;
     let [own, second, _] = place.who.colors();
     let size = place.spot.size;
     let flat = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    let foot = place.spot.foot + Vec3::Y * 0.012 * size;
+    let foot = at + Vec3::Y * 0.012 * size;
     let there = 1.0 - gone;
     let mut put = |mesh, how, wide: f32, up: f32, color: [f32; 3], alpha: f32, mat: [f32; 4], hole: f32| {
         let size = Vec3::new(wide * size, wide * size, 0.05 * size);

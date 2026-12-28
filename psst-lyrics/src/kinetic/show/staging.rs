@@ -828,9 +828,9 @@ impl Stager<'_> {
     pub fn build(&mut self, staging: Staging) -> Station {
         let order = self.order();
         let mut st = match staging {
-            Staging::Title => self.title(),
-            Staging::Break => self.pause(),
-            Staging::Outro => self.outro(),
+            Staging::Title => self.billed(true).unwrap_or_else(|| self.title()),
+            Staging::Break => self.billed(false).unwrap_or_else(|| self.pause()),
+            Staging::Outro => self.billed(true).unwrap_or_else(|| self.outro()),
             Staging::Vista => self.vista(),
             Staging::Faces => self.faces(),
             Staging::Record => self.record(),

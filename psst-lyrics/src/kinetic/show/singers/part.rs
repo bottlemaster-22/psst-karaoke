@@ -44,15 +44,16 @@ pub fn share(film: &Film, i: usize, staging: Staging, role: Role, seed: u32, asp
     use Staging::*;
     let mut who = sung_by(film, i, role);
     let shot = &film.shots[i];
-    if staging.wordless() && !matches!(staging, Title | Break | Outro) {
+    if staging.wordless() {
+        // They have the picture to themselves, or with the song's name.
         return None;
     }
     if aspect < BOTH && who.len() > 1 {
         // One of them at a time where there is no room for both.
         who = vec![who[(rand(seed, 61) * 2.0) as usize % 2]];
     }
-    let flat = matches!(staging, Poster | Align | Quiet | Heavy | Echo | Title | Break | Outro | Burst);
-    let most = if staging.wordless() { 1.0 } else if who.len() > 1 { 0.62 } else if shot.heavy { 0.5 } else { BEHIND };
+    let flat = matches!(staging, Poster | Align | Quiet | Heavy | Echo | Burst);
+    let most = if who.len() > 1 { 0.62 } else if shot.heavy { 0.5 } else { BEHIND };
     let set = if flat && rand(seed, 63) < most { Set::Behind } else { Set::Beside };
     let share = Share::new(set, &who, aspect, side(crate::kinetic::director::hash(&film.track_id) as u32, i))?;
     Some(if barred { share.barred() } else { share })

@@ -60,6 +60,7 @@ struct Framed {
     turn: [f32; 2],
     roll: f32,
     lens: f32,
+    /// How near they are for the camera to go along with them; below 0 it stays where it is.
     near: f32,
 }
 
@@ -296,6 +297,7 @@ impl Stager<'_> {
                 to: st.end,
                 fade: [0.0; 2],
                 floats,
+                stays: false,
             })
             .collect();
         // In a wide picture they are not always in the middle of it.
@@ -322,10 +324,7 @@ impl Stager<'_> {
                 Take::Waist => [waist(0.9, lerp(16.0, 28.0, much)), waist(0.7, lerp(6.0, 14.0, much))],
                 Take::Face => [face(0.5, lerp(12.0, 22.0, much)), face(0.45, lerp(5.0, 12.0, much))],
             };
-            [from, to].map(|f| {
-                let points = Self::at_box(st, f.at * SIZE, f.half * SIZE);
-                Look { turn: f.turn.map(|a| a * DEG), roll: f.roll * DEG, lens: f.lens, tight: true, near: Some(f.near), ..Look::new(0.0, 0.0, points) }
-            })
+            [from, to].map(|f| Self::framed(st, f, SIZE))
         };
         let plan = self.filmed();
         for (k, &(take, at)) in plan.iter().enumerate() {
@@ -346,6 +345,121 @@ impl Stager<'_> {
             }
         }
         st
+    }
+
+    /// What is in the picture as a look at it, for somebody `size` large.
+    fn framed(st: &mut Station, f: Framed, size: f32) -> Look {
+        let points = Self::at_box(st, f.at * size, f.half * size);
+        Look { turn: f.turn.map(|a| a * DEG), roll: f.roll * DEG, lens: f.lens, tight: true, near: (f.near >= 0.0).then_some(f.near), ..Look::new(0.0, 0.0, points) }
+    }
+
+    /// The song's name as large as they are, and whoever sings dancing beside it, or below it
+    /// where that is no room: how a song of theirs opens, where it catches its breath and how it
+    /// ends. `by` is whether it says whose song it is. Nothing for a song of nobody's.
+    pub(super) fn billed(&mut self, by: bool) -> Option<Station> {
+        const SIZE: f32 = 2.2;
+        /// How far behind them the name stands, and how much larger that has it be.
+        const DEEP: f32 = 0.75;
+        const MORE: f32 = 1.0 + DEEP / 4.3;
+        let film = self.film;
+        if film.voices.is_empty() || film.theme.is_some() {
+            return None;
+        }
+        let name = title_words(&film.title);
+        let words: Vec<&str> = name.split_whitespace().collect();
+        if words.is_empty() {
+            return Some(self.solo());
+        }
+        let mut st = self.blank();
+        let (start, end) = (self.shot.start, self.shot.end);
+        let side = self.side(741);
+        let both = film.voices.len() > 1 && self.aspect > 1.35;
+        let over = both || self.aspect < 1.3;
+        // All measured by them: the middle and half of the picture's height, and half its width.
+        let (mid, high) = if over { (1.13, 1.15) } else { (0.92, 0.97) };
+        let broad = high / 0.885 * self.aspect;
+        let at = if both { 0.9f32.min(broad - 0.62) } else if over { 0.0 } else { broad - 0.74 };
+        let who = &film.voices;
+        let row: Vec<(singers::Who, f32)> = if both { vec![(who[0], -side * at), (who[1], side * at)] } else { vec![(who[self.key % who.len()], side * at)] };
+        let floats = matches!(self.world, World::Sky | World::Wall);
+        st.places = row
+            .iter()
+            .map(|&(who, x)| Place {
+                who,
+                spot: singers::Spot { foot: Vec3::new(x * SIZE, 0.0, 0.0), yaw: -x / 4.3, size: SIZE },
+                from: start,
+                to: end,
+                fade: [0.0; 2],
+                floats,
+                stays: true,
+            })
+            .collect();
+
+        // The name: from the edge of the picture up to them, or over their heads.
+        let (from, to) = if over { (-0.92 * broad, 0.92 * broad) } else { (-0.93 * broad, at - 0.32) };
+        let most = if over { if by { 0.6 } else { 0.74 } } else if by { 1.25 } else { 1.45 };
+        let wide = (to - from) * MORE * SIZE;
+        let on = start + if by { 0.35 } else { 0.1 };
+        let shape = (to - from) / most;
+        let tall = {
+            let mut draft = self.blank();
+            self.plaque(&mut draft, &words, Mat4::IDENTITY, wide, shape, on, 0.12, true)
+        };
+        let fits = (most * MORE * SIZE / tall.max(0.01)).min(1.0);
+        let x = side * (from + to) * 0.5 * MORE * SIZE;
+        let z = -DEEP * SIZE;
+        let (tall, wide) = (tall * fits, wide * fits);
+        // Whose it is in one row, one name after another.
+        let names = film.artist.split(", ").filter(|n| by && !n.trim().is_empty()).take(3).collect::<Vec<_>>().join(" & ");
+        let artist: Vec<&str> = names.split_whitespace().collect();
+        let broad_by = (0.92 * wide).min(0.105 * SIZE * MORE * names.chars().count() as f32);
+        let small = if artist.is_empty() {
+            0.0
+        } else {
+            let mut draft = self.blank();
+            self.plaque(&mut draft, &artist, Mat4::IDENTITY, broad_by, 60.0, on, 0.08, false) + 0.09 * SIZE
+        };
+        let foot = if over { 1.6 * SIZE } else { (0.95 * SIZE - (tall + small) * 0.5).max(0.1) };
+        if !artist.is_empty() {
+            let y = if over { foot + tall + 0.09 * SIZE } else { foot };
+            self.plaque(&mut st, &artist, Mat4::from_translation(Vec3::new(x, y, z)), broad_by, 60.0, on + 0.7, 0.08, false);
+            for p in &mut st.pieces {
+                p.finish = self.style.minor;
+                p.come = Come::Fade;
+            }
+        }
+        let y = if over { foot } else { foot + small };
+        self.plaque(&mut st, &words, Mat4::from_translation(Vec3::new(x, y, z)), wide, shape, on, 0.12, true);
+
+        // All of it for as long as it takes, and them from close by in between.
+        let bill = |yaw: f32, lens: f32| Framed { at: Vec3::new(0.0, mid, 0.0), half: Vec2::new(0.4, high), turn: [yaw * side, 0.0], roll: 0.0, lens, near: -1.0 };
+        let near = |k: usize, yaw: f32| Framed { at: Vec3::new(row[k % row.len()].1 - side * 0.2, 1.26, 0.0), half: Vec2::new(0.42, 0.48), turn: [yaw * side, 1.0], roll: 0.0, lens: 0.8, near: 0.7 };
+        let mut at = start;
+        for k in 0..8usize {
+            let last = k + 1 == 8 || self.calm || end - at < 4.6;
+            let close = k % 2 == 1;
+            let until = if last && !close { end } else { self.next_beat(at + if close { 1.7 } else { 3.3 }, 0.7) };
+            let until = if end - until < 1.1 { end } else { until };
+            let [a, b] = match (close, k % 4) {
+                (true, _) => [near(k / 2, 16.0), near(k / 2, 6.0)],
+                (_, 0) => [bill(9.0, 1.0), bill(-5.0, 0.97)],
+                _ => [bill(-9.0, 0.96), bill(4.0, 1.0)],
+            };
+            let [a, b] = if self.calm { [bill(2.0, 1.0); 2] } else { [a, b] };
+            let (a, b) = (Self::framed(&mut st, a, SIZE), Self::framed(&mut st, b, SIZE));
+            st.looks.push(Look { at, cut: k > 0, ..a });
+            if !self.calm {
+                st.looks.push(Look { at, dur: until - at, ..b });
+            }
+            at = until;
+            if at >= end {
+                break;
+            }
+        }
+        st.angle = [angle(side * 2.0, 0.5, 0.0, 0.48), angle(side * -2.0, -1.0, 0.0, 0.48)];
+        st.safe = [-0.92, -0.87, 0.92, 0.9];
+        st.push = 0.04;
+        Some(st)
     }
 
     /// How a dance is filmed and from when on each: all of whoever dances for as long as it

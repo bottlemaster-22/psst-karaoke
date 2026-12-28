@@ -518,19 +518,26 @@ impl Station {
     }
 
     /// How the camera goes along with whoever dances here at `t`.
-    pub fn follows(&self, t: f32) -> Option<f32> {
-        let mut near: Option<f32> = None;
+    pub fn follows(&self, t: f32) -> (f32, f32) {
+        let mut now: Option<(f32, f32)> = None;
         for look in &self.looks {
             // The same way the looks themselves follow each other.
-            let k = match near {
+            let k = match now {
                 None => 1.0,
                 Some(_) if t < look.at || (t == look.at && !look.cut) => break,
                 Some(_) if look.cut => 1.0,
                 Some(_) => smoother((t - look.at) / look.dur.max(0.01)),
             };
-            near = Some(lerp(near.unwrap_or(0.0), look.near?, k));
+            let own = look.near.map_or((0.0, 0.0), |near| (1.0, near));
+            now = Some(now.map_or(own, |was| (lerp(was.0, own.0, k), lerp(was.1, own.1, k))));
         }
-        near
+        now.unwrap_or_default()
+    }
+
+    /// When what is seen at `t` without a cut begins and ends.
+    pub fn take(&self, t: f32) -> [f32; 2] {
+        let cuts = || self.looks.iter().skip(1).filter(|l| l.cut).map(|l| l.at);
+        [cuts().filter(|c| *c <= t).fold(self.start, f32::max), cuts().filter(|c| *c > t).fold(self.end, f32::min)]
     }
 
     /// Whether the camera has cut within the line between `t0` and `t`.

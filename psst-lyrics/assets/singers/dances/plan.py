@@ -26,8 +26,9 @@ PLAN=[
  ('gMH_sBM_cAll_d23_mMH5_ch01', 0, 16, False, {'lively': 0.77}),
  ('gJS_sBM_cAll_d03_mJS3_ch06', 0, 16, False, {'lively': 0.70}),
  ('gWA_sBM_cAll_d25_mWA0_ch01', 0, 16, False, {'lively': 0.64}),
- ('gJS_sBM_cAll_d03_mJS3_ch01', 0, 16, False, {'lively': 0.03}),
- ('gJS_sBM_cAll_d01_mJS1_ch01', 0, 16, False, {'lively': 0.03}),
+ ('gPO_sFM_cAll_d10_mPO1_ch02', 0, 16, False, {'lively': 0.27}),
+ ('gPO_sBM_cAll_d11_mPO0_ch02', 0, 16, False, {'lively': 0.22}),
  ('gPO_sBM_cAll_d11_mPO0_ch01', 0, 16, False, {'lively': 0.16}),
  ('gLO_sBM_cAll_d15_mLO2_ch03', 0, 16, False, {'lively': 0.03}),
+ ('gPO_sBM_cAll_d10_mPO1_ch06', 0, 16, False, {'lively': 0.15}),
 ]

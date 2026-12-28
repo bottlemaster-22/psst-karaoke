@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 pub use self::crew::wake;
 use self::{
@@ -559,9 +559,15 @@ impl Show {
         let steps = dancer.map(|d| &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &d.moves.pieces)));
         let along = |index: usize, t: f32| -> Vec3 {
             let st = &built.stations[index];
-            let (Some(steps), Some(near)) = (steps, st.follows(t)) else { return Vec3::ZERO };
-            let all = st.places.iter().filter_map(|p| Some(p.goes(st, p.who.dancer()?, steps, music, t, t + shift, near)));
-            all.sum::<Vec3>() / st.places.len().max(1) as f32
+            let ((much, near), Some(steps)) = (st.follows(t), steps) else { return Vec3::ZERO };
+            if much <= 0.0 {
+                return Vec3::ZERO;
+            }
+            let all = st.places.iter().filter_map(|p| {
+                let dancer = p.who.dancer()?;
+                Some(p.goes(st, dancer, steps, music, t, t + shift, near) - p.strays(st, dancer, steps, music, t, shift))
+            });
+            all.sum::<Vec3>() / st.places.len().max(1) as f32 * much
         };
         pose_now.focus += along(index, t);
         turn(t).apply(&mut pose_now);
@@ -725,9 +731,17 @@ impl Show {
                         singers::look(&mut face, film, &film.shots[s.shot], t, p.who, &own);
                         busy = busy.max(t + 0.1);
                     }
-                    self.figures.push(singers::figure(p.who, dancer, &whole, &face, &p.spot, &p.who.light(gone, 0.2 * pulse)));
+                    // Where they are now: in one pose right over their place.
+                    let (off, light) = if calm {
+                        (Quat::from_rotation_y(p.spot.yaw) * (dancer.moves.way(&dancer.bones, &step)[0] * Vec3::new(1.0, 0.0, 1.0)) * p.spot.size, Vec3::ZERO)
+                    } else {
+                        let off = p.strays(s, dancer, steps, music, t, self.music_shift);
+                        (off, p.lit(s, dancer, steps, music, t, self.music_shift) - off)
+                    };
+                    let spot = singers::Spot { foot: p.spot.foot - off, ..p.spot };
+                    self.figures.push(singers::figure(p.who, dancer, &whole, &face, &spot, &p.who.light(gone, 0.2 * pulse)));
                     let hard = if heard && motion > 0.0 { 0.3 + 0.7 * loud } else { 0.0 };
-                    singers::limelight(&mut self.list, &self.kit, p, gone, beat.rem_euclid(1.0), hard);
+                    singers::limelight(&mut self.list, &self.kit, p, p.spot.foot + light, gone, beat.rem_euclid(1.0), hard);
                 }
             }
         }

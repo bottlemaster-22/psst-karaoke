@@ -117,6 +117,8 @@ pub struct Place {
     pub fade: [f32; 2],
     /// There is no floor for her but the light she stands on.
     pub floats: bool,
+    /// Whatever is danced stays about this place, for a picture that has room for it only there.
+    pub stays: bool,
 }
 
 impl Place {
@@ -147,6 +149,29 @@ impl Place {
         let low = (head.y - dancer.bones.at(HEAD).y) * near;
         let flat = (hips + (head - hips) * near) * Vec3::new(1.0, 0.0, 1.0);
         Quat::from_rotation_y(self.spot.yaw) * (flat + Vec3::Y * low) * self.spot.size
+    }
+
+    /// How far off its place the middle of what is seen at one go at `t` is danced, for one who
+    /// is to stay there; `shift` is how far the music runs before the words.
+    pub fn strays(&self, st: &Station, dancer: &Dancer, steps: &Steps, music: &Music, t: f32, shift: f32) -> Vec3 {
+        if !self.stays {
+            return Vec3::ZERO;
+        }
+        let [from, to] = st.take(t);
+        let mid = (from.max(self.from) + to.min(self.to)) * 0.5;
+        self.goes(st, dancer, steps, music, mid, mid + shift, 0.0)
+    }
+
+    /// Where on the floor the light is that goes along with them.
+    pub fn lit(&self, st: &Station, dancer: &Dancer, steps: &Steps, music: &Music, t: f32, shift: f32) -> Vec3 {
+        let [from, to] = st.take(t);
+        let (from, to) = (from.max(self.from), to.min(self.to) - 0.03);
+        // Not with every sway of the hips.
+        let at = |d: f32| {
+            let t = (t + d).min(to).max(from);
+            self.goes(st, dancer, steps, music, t, t + shift, 0.0)
+        };
+        (at(-0.36) + at(-0.12) + at(0.12) + at(0.36)) * 0.25
     }
 
     pub fn eyes(&self) -> Vec3 {
@@ -418,7 +443,7 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
                 i = n + 1;
                 continue;
             }
-            let place = Place { who: *who, spot, from: a.from, to: b.to, fade: [if a.cut[0] { 0.0 } else { COMES }, if b.cut[1] { 0.0 } else { GOES }], floats };
+            let place = Place { who: *who, spot, from: a.from, to: b.to, fade: [if a.cut[0] { 0.0 } else { COMES }, if b.cut[1] { 0.0 } else { GOES }], floats, stays: false };
             // Where she already is she only stays.
             match (last, out.last_mut()) {
                 (Some(l), Some(o)) if l.spot.foot == spot.foot && !a.cut[0] && o.who == *who => (o.to, o.fade[1]) = (place.to, place.fade[1]),

@@ -2,7 +2,7 @@
 //! each built from the kit. An artist's own come first, then the family's, and a thing a line
 //! names stands by that line.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
     cast::World,
@@ -74,6 +74,12 @@ fn bulk(thing: Thing) -> (f32, f32) {
         Thing::Tree => (2.5, 2.4),
         Thing::Vending => (1.95, 1.65),
     }
+}
+
+/// Whether a thing is a plain box from behind.
+fn has_back(thing: Thing) -> bool {
+    use Thing::*;
+    matches!(thing, Amp | Arcade | Boombox | Cassette | Phone | Photos | Speakers | Television | Vending)
 }
 
 /// Whether a thing can stand in a place without looking lost.
@@ -171,9 +177,11 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
         .stations
         .iter()
         .map(|s| {
-            [0.2, 0.55, 0.9]
-                .into_iter()
-                .map(|k| {
+            // A dance is filmed from more sides than a line.
+            let times: &[f32] = if s.looks.len() > 3 { &[0.08, 0.55, 0.92, 0.24, 0.4, 0.72, 0.84] } else { &[0.2, 0.55, 0.9] };
+            times
+                .iter()
+                .map(|&k| {
                     let camera = s.pose(lerp(s.first().max(s.start), s.end, k), b.aspect).camera();
                     View::new(camera, s, b.aspect)
                 })
@@ -234,7 +242,7 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
                 // say how far off it stands and how high in the picture; what is left is a
                 // place from side to side that the words leave free. Smaller as it goes
                 // without finding room.
-                let view = &views[j][i % 3];
+                let view = &views[j][i % views[j].len()];
                 let r = rng.range(sizes[0], sizes[1]) * stretch;
                 let high = rng.range(0.5, 1.2) * stretch * close * (1.0 - 0.45 * i as f32 / TRIES as f32);
                 let deep = 1.64 * r / (high * view.camera.spread);
@@ -305,6 +313,31 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
             }
         }
     }
+    // A thing shows its front to whoever sees most of it, and nobody gets to see much of its back.
+    out.retain_mut(|s| {
+        let seen: Vec<(Vec2, f32)> = views
+            .iter()
+            .flatten()
+            .filter_map(|v| {
+                let to = (v.camera.eye - s.mid).normalize_or(Vec3::Z);
+                let right = Vec3::Y.cross(to).normalize_or(Vec3::X) * s.r * 0.82;
+                let up = Vec3::Y * s.r * 0.82;
+                let q = boxed([s.mid - right - up, s.mid + right - up, s.mid + right + up, s.mid - right + up], &v.camera, b.aspect)?;
+                let inside = (q[2].min(1.0) - q[0].max(-1.0)).max(0.0) * (q[3].min(1.0) - q[1].max(-1.0)).max(0.0) * 0.25;
+                (inside > 0.004).then(|| (Vec2::new(to.x, to.z).normalize_or(Vec2::Y), inside))
+            })
+            .collect();
+        let all: Vec2 = seen.iter().map(|&(to, much)| to * much).sum();
+        if all.length() > 0.02 {
+            let (now, best) = (Vec2::new(s.yaw.sin(), s.yaw.cos()), all.normalize());
+            // It may still stand a little askew.
+            let off = best.angle_to(now).clamp(-0.35, 0.35);
+            let faces = Vec2::from_angle(off).rotate(best);
+            s.yaw = faces.x.atan2(faces.y);
+        }
+        let front = Vec2::new(s.yaw.sin(), s.yaw.cos());
+        !has_back(s.thing) || seen.iter().all(|&(to, much)| to.dot(front) > -0.05 || much < 0.02)
+    });
     log::debug!("{world:?}: {} things about {} lines: {:?}", out.len(), b.stations.len(), out.iter().map(|s| s.thing).collect::<Vec<_>>());
     for s in &out {
         b.clear.push((s.mid, s.r * 0.9, s.mid, s.r * 0.9));

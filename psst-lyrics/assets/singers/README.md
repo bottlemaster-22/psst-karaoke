@@ -17,7 +17,7 @@ dark shorts.
 
 **The dances.** AIST++ has the moves of street and jazz dancers in three dimensions, worked out from
 the videos of the AIST Dance Video Database (the videos themselves are not used here). The scripts in
-`dances` picked thirty stretches of 16 beats in which nothing went wrong with the tracking and
+`dances` picked thirty-one stretches of 16 beats in which nothing went wrong with the tracking and
 nobody goes to the floor, then fitted them to the two figures: weight, steps and directions as
 danced, lengths as modelled, soles on the floor, hits on the beat, and arms and legs out of the
 body, the hair, the clothes and each other. Hair, skirts, tie and straps hang through all of it by

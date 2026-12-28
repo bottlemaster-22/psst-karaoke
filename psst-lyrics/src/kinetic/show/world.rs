@@ -806,7 +806,10 @@ fn studio(b: &mut Builder) -> Rig {
         if made >= most {
             break;
         }
-        let r = b.rng.range(0.7, 3.6) * if b.rng.chance(0.25) { 1.6 } else { 1.0 };
+        let shape = shapes[b.rng.below(shapes.len())];
+        // A plain box is nice as long as it is small, and nothing is a wall beside somebody who dances.
+        let most_r = if shape == 5 { 1.5 } else if b.film.voices.is_empty() { f32::MAX } else { 2.3 };
+        let r = (b.rng.range(0.7, 3.6) * if b.rng.chance(0.25) { 1.6 } else { 1.0 }).min(most_r);
         let p = Vec3::new(b.rng.range(lo.x - 16.0, hi.x + 16.0), 0.0, b.rng.range(lo.z - 22.0, hi.z + 6.0));
         let up = if b.rng.chance(0.4) { b.rng.range(1.0, 9.0) } else { 0.0 };
         let mid = p + Vec3::Y * (up + r);
@@ -815,12 +818,13 @@ fn studio(b: &mut Builder) -> Rig {
         }
         made += 1;
         let c = colours[b.rng.below(colours.len())];
+        let c = if shape == 5 && near(c, t.ink) { colours[0] } else { c };
         let side = mul(c, 0.72);
         let turn = ry(b.rng.range(0.0, 360.0));
         let hang = up > 0.0;
         let phase = b.rng.f();
         let gloss = if b.rng.chance(0.6) { 0.6 } else { 0.15 };
-        let (mesh, at, turn, size) = match shapes[b.rng.below(shapes.len())] {
+        let (mesh, at, turn, size) = match shape {
             0 | 1 => (kit.ball, mid, turn, Vec3::splat(r * 2.0)),
             2 => (kit.donut, mid, turn * rx(b.rng.range(-40.0, 40.0)), Vec3::splat(r * 1.6)),
             3 => (kit.drum, mid, if hang { turn * rx(60.0) } else { turn }, Vec3::new(r * 1.4, r * 2.0, r * 1.4)),
