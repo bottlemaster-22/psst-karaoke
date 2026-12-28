@@ -1,7 +1,10 @@
 //! Where the lines of an act stand in its world, and the way the camera takes from one to the
 //! next: along, up, down, through, round. Never the same way twice running.
 
-use std::f32::consts::{PI, TAU};
+use std::{
+    collections::HashMap,
+    f32::consts::{PI, TAU},
+};
 
 use glam::{Mat4, Quat, Vec3};
 
@@ -168,13 +171,19 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
     let straight = matches!(world, World::Wall | World::Stage | World::Screens | World::Tunnel | World::Nave | World::City | World::Rave | World::Road | World::Showtime | World::Passage | World::Office | World::Arena | World::Roll | World::OnAir | World::Pads);
     let mut out: Vec<Keep> = Vec::new();
     let mut placed: Vec<(Vec3, f32)> = Vec::new();
+    // Where whoever sings has stood already.
+    let mut homes: HashMap<u16, (Vec3, f32)> = HashMap::new();
     let mut last: [Option<Move>; 2] = [None; 2];
     for i in 0..stations.len() {
         let next = &extents[i];
         // Long lines run down a street rather than across it.
         let along = matches!(world, World::City) && next.hi.x - next.lo.x > 15.0;
         let own_turn = if along { std::f32::consts::FRAC_PI_2 } else { 0.0 };
-        let (base, yaw, way) = if i == 0 {
+        let home = parts[i].home;
+        let known = homes.get(&home).copied().filter(|_| home != 0);
+        let (base, yaw, way) = if let Some((at, turn)) = known {
+            (at, turn, Move::Here)
+        } else if i == 0 {
             (Vec3::Y * level, own_turn, Move::Here)
         } else {
             let (from, turn) = placed[i - 1];
@@ -205,6 +214,8 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
                 let weights: Vec<(Move, f32)> = moves(world)
                     .iter()
                     .map(|&(m, w)| {
+                        // Whoever sings stands on the ground, and not where they stood before.
+                        let w = if home != 0 && !matches!(m, Move::Right | Move::Left | Move::Through) { 0.0 } else { w };
                         let w = if last[0] == Some(m) { w * 0.12 } else if last[1] == Some(m) { w * 0.4 } else { w };
                         // On a cut anything goes, but not standing in the same place.
                         (m, if parts[i].cut && m == Move::Here { w * 0.4 } else { w })
@@ -308,6 +319,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
         st.ground = if floats { -1e4 } else { 0.0 };
         st.stand(base, yaw);
         placed.push((base, yaw));
+        homes.insert(home, (base, yaw));
         if i > 0 {
             last = [Some(way), last[0]];
         }

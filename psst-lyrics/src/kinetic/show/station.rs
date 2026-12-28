@@ -256,6 +256,8 @@ pub struct Look {
     pub tight: bool,
     /// Goes along with whoever dances there: with where they are at 0, with their head at 1.
     pub near: Option<f32>,
+    /// With whom of them, a bit for each of the song's voices; with all of them for none.
+    pub whom: u8,
 }
 
 impl Look {
@@ -272,6 +274,7 @@ impl Look {
             cut: false,
             tight: false,
             near: None,
+            whom: 0,
         }
     }
 }
@@ -391,6 +394,8 @@ pub struct Station {
     /// How it shares the picture with whoever sings it, and where they stand.
     pub share: Option<Share>,
     pub places: Vec<Place>,
+    /// The line is arranged round whoever sings it, each of its pictures for itself.
+    pub home: bool,
     /// The wall behind a line on a ground of its own: nobody stands beyond it.
     pub wall: Option<f32>,
 }
@@ -521,6 +526,11 @@ impl Station {
             true => p.off,
             false => p.off.min(self.looks.get(p.level as usize + 1).map_or(f32::MAX, |l| l.at + 0.06)),
         }
+    }
+
+    /// With whom the camera goes along at `t`, where that is not everybody.
+    pub fn whom(&self, t: f32) -> u8 {
+        self.looks.iter().take_while(|l| l.at <= t).last().map_or(0, |l| l.whom)
     }
 
     /// How the camera goes along with whoever dances here at `t`.

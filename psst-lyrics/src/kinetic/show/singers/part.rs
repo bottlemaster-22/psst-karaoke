@@ -127,7 +127,7 @@ impl Dance<'_> {
 fn cuts<'a>(place: &'a Place, st: &'a Station) -> impl Fn(f32, f32) -> Option<f32> + 'a {
     move |after, before| {
         let within = |c: &f32| *c > after && *c < before;
-        if st.share.is_some() {
+        if st.share.is_some() || place.home {
             place.cut.then_some(place.stay[1]).filter(within)
         } else {
             st.looks.iter().filter(|l| l.cut).map(|l| l.at).find(within)

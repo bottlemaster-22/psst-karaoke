@@ -22,7 +22,11 @@ pub fn along(st: &Station, dance: &Dance, t: f32) -> Vec3 {
     }
     // Each of them where they are then, or will be first.
     let (mut sum, mut of) = (Vec3::ZERO, 0.0);
-    for who in Who::ALL {
+    let whom = st.whom(t);
+    for (k, who) in Who::ALL.into_iter().enumerate() {
+        if whom != 0 && whom & 1 << k == 0 {
+            continue;
+        }
         let mut own = st.places.iter().filter(|p| p.who == who);
         let Some(first) = own.next() else { continue };
         let place = own.take_while(|p| p.from <= t).last().unwrap_or(first);

@@ -127,6 +127,8 @@ pub struct Place {
     pub floats: bool,
     /// Whatever is danced stays about this place, for a picture that has room for it only there.
     pub stays: bool,
+    /// It belongs to a line that is arranged round her: she stays there from cut to cut.
+    pub home: bool,
     /// What of the dance is right here then: the middle of where that takes her while she is
     /// looked at in one go, as the dance counts it.
     pub mid: Vec3,
@@ -214,8 +216,9 @@ impl Place {
 
     /// The middle of where the dance takes her from when she comes until she goes.
     fn middle(&self, st: &Station, dance: &Dance) -> Vec3 {
-        let n = ((self.to - self.from) / 0.15).ceil().clamp(2.0, 80.0);
-        middle((0..=n as usize).map(|k| self.trunk(st, dance, lerp(self.from, self.to, k as f32 / n))[0]))
+        let [from, to] = if self.home { self.stay } else { [self.from, self.to] };
+        let n = ((to - from) / 0.15).ceil().clamp(2.0, 80.0);
+        middle((0..=n as usize).map(|k| self.trunk(st, dance, lerp(from, to, k as f32 / n))[0]))
     }
 
     /// Whether all of her head is in the picture at `t`, and the rest of her not beside it.
@@ -513,6 +516,10 @@ fn holds(st: &Station, leaves: f32, cut: bool) -> Vec<Hold> {
 /// hold still.
 #[allow(clippy::too_many_arguments)]
 pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, cut: bool, before: Option<Before>, dance: Option<&Dance>) {
+    if st.home {
+        homely(st, aspect, leaves, cut, before, dance);
+        return;
+    }
     let Some(share) = st.share else {
         alone(st, aspect, leaves, cut, before, dance);
         return;
@@ -552,7 +559,7 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
                 let (from, to) = (&all[a], &all[b]);
                 let fade = [if from.cut[0] { 0.0 } else { COMES }, if to.cut[1] { 0.0 } else { GOES }];
                 let nowhere = Spot { foot: Vec3::ZERO, yaw: 0.0, size: 1.0 };
-                let draft = Place { who: *who, spot: nowhere, from: from.from, to: to.to, fade, came: None, stay: [from.from, to.to], cut: to.cut[1], floats: false, stays: true, mid: Vec3::ZERO };
+                let draft = Place { who: *who, spot: nowhere, from: from.from, to: to.to, fade, came: None, stay: [from.from, to.to], cut: to.cut[1], floats: false, stays: true, home: false, mid: Vec3::ZERO };
                 let seen = &moments[ends[a]..ends[b + 1]];
                 let goes = |p: &Place| seen.iter().map(|m| dance.map_or([Vec3::ZERO; 2], |dance| p.trunk(st, dance, m.t))).collect::<Vec<Goes>>();
                 let own = goes(&draft);
@@ -743,6 +750,48 @@ fn alone(st: &mut Station, aspect: f32, leaves: f32, cut: bool, before: Option<B
         p.mid = mid(&p, st);
         st.places.push(p);
     }
+}
+
+/// The same for a line that is arranged round whoever sings it: each of its pictures has its own
+/// places, from one cut to the next.
+fn homely(st: &mut Station, aspect: f32, leaves: f32, cut: bool, before: Option<Before>, dance: Option<&Dance>) {
+    let there = st.travel.there(st.start);
+    let fade = [if st.travel == Travel::Cut { 0.0 } else { COMES }, if cut { 0.0 } else { GOES }];
+    let (was, flight) = before.map_or((&mut [][..], Vec::new()), |b| (b.places, b.flight));
+    let first = st.places.iter().map(|p| p.from).fold(f32::MAX, f32::min);
+    // What would only begin once the camera is on its way again never does.
+    st.places.retain(|p| p.from <= first || p.from < leaves - 0.05);
+    let last = st.places.iter().map(|p| p.from).fold(f32::MIN, f32::max);
+    for p in &mut st.places {
+        if p.from <= first {
+            (p.from, p.stay[0], p.fade[0]) = (there, there, fade[0]);
+            if let Some(was) = was.iter_mut().rev().find(|w| w.who == p.who && w.to + 0.1 >= st.travel.sets_off(st.start)) {
+                if was.spot.foot.distance(p.spot.foot) < 0.05 {
+                    // The camera comes round to them, who stay where they are.
+                    (p.from, p.stay[0], p.fade[0], was.fade[1]) = (was.to, was.stay[0], 0.0, 0.0);
+                } else {
+                    let over = Over { from: was.spot, at: was.to, dur: (there - was.to).max(0.01) };
+                    if dance.is_some() && over.dur < FAR && over.seen(&p.spot, &flight, aspect) {
+                        was.fade[1] = 0.0;
+                        (p.came, p.fade[0], p.stay[0]) = (Some(Over { from: was.stands(was.to), ..over }), 0.0, was.stay[0]);
+                    }
+                }
+            }
+        }
+        if p.from >= last || p.to > leaves {
+            (p.to, p.stay[1], p.fade[1], p.cut) = (leaves, leaves, fade[1], cut);
+        }
+    }
+}
+
+/// Has whatever they dance in a line of theirs be right over their places, now that it is known
+/// how long each of those lasts.
+pub fn centred(st: &mut Station, dance: &Dance) {
+    let mut places = std::mem::take(&mut st.places);
+    for p in &mut places {
+        p.mid = p.middle(st, dance);
+    }
+    st.places = places;
 }
 
 /// Now that the beat is known otherwise than it was, something else may be danced later: has

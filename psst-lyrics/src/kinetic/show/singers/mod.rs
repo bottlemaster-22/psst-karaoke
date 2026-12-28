@@ -23,7 +23,7 @@ pub use self::{
     free::{along, freed},
     hues::{before, day, lights, night},
     part::{look, room, share, sung_by, Dance, Steps},
-    place::{anew, keeps, settle, tied, Before, Place, Share},
+    place::{anew, centred, keeps, settle, tied, Before, Place, Share},
 };
 use self::voice::sing;
 pub use crate::kinetic::voices::Singer as Who;

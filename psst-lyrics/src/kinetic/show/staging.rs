@@ -18,6 +18,7 @@ use super::{
     sight::judge,
     singers::Share,
     station::{Come, Finish, Go, Knock, Look, Piece, Prop, Station, Travel},
+    sung::Plan,
     watch,
     world::{luma, Tones},
 };
@@ -88,10 +89,12 @@ pub enum Staging {
     Banner,
     /// Nobody sings, and whoever does otherwise dances.
     Solo,
+    /// Whoever sings, with the words round them.
+    Sung,
 }
 
 impl Staging {
-    pub const ALL: [Staging; 27] = [
+    pub const ALL: [Staging; 28] = [
         Staging::Poster,
         Staging::Align,
         Staging::Stairs,
@@ -119,11 +122,12 @@ impl Staging {
         Staging::Rings,
         Staging::Banner,
         Staging::Solo,
+        Staging::Sung,
     ];
 
     /// Whether it follows from what the line is rather than from taste.
     pub fn fixed(self) -> bool {
-        self == Staging::Spell || self.wordless()
+        matches!(self, Staging::Spell | Staging::Sung) || self.wordless()
     }
 
     /// Whether nothing is sung in it.
@@ -207,6 +211,8 @@ pub struct Stager<'a> {
     pub world: World,
     /// How the line shares the picture with whoever sings it.
     pub share: Option<Share>,
+    /// The pictures of a line they sing.
+    pub plan: Option<Plan>,
 }
 
 pub(super) const DEG: f32 = std::f32::consts::PI / 180.0;
@@ -313,6 +319,7 @@ impl Stager<'_> {
             pounce: None,
             share: self.share,
             places: Vec::new(),
+            home: false,
             wall: None,
         }
     }
@@ -856,7 +863,15 @@ impl Stager<'_> {
             Staging::Burst => self.burst(&order),
             Staging::Tiles => self.tiles(&order),
             Staging::Dive => self.dive(&order),
+            Staging::Sung => self.sung(&order),
         };
+        if st.home {
+            // All of it is made for one another already.
+            if let Some((paint, _)) = self.apart {
+                self.set_apart(&mut st, staging, &paint);
+            }
+            return st;
+        }
         if self.calm && staging.wordless() {
             self.hold(&mut st, staging);
         }
@@ -2221,6 +2236,7 @@ impl Stager<'_> {
             calm: self.calm,
             world: self.world,
             share: self.share,
+            plan: None,
             key: if key { shot.words.iter().enumerate().max_by_key(|(_, w)| tongue::length(&w.text)).map_or(0, |(i, _)| i) } else { usize::MAX },
         };
         let order: Vec<usize> = (0..shot.words.len()).collect();

@@ -12,7 +12,7 @@ use crate::kinetic::{
     lexicon,
     theme::Theme,
 };
-use super::crew::Who;
+use super::{crew::Who, direct::direct, sung::Plan};
 use crate::tongue;
 
 /// The places a film can play in.
@@ -127,6 +127,10 @@ pub struct Part {
     pub covered: bool,
     /// As it ends, one of the band comes at the camera.
     pub pounce: Option<Who>,
+    /// Where whoever sings stands: the same number is the same place, 0 none of theirs.
+    pub home: u16,
+    /// The pictures of a line they sing.
+    pub plan: Option<Plan>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -488,10 +492,14 @@ pub fn cast(film: &Film) -> Cast {
             apart,
             covered,
             pounce: None,
+            home: 0,
+            plan: None,
         });
     }
     if film.theme.is_some() {
         pounces(&mut cast, film);
+    } else if !film.voices.is_empty() {
+        direct(&mut cast, film);
     }
     cast
 }

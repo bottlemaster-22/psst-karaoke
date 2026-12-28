@@ -229,6 +229,11 @@ impl Stager<'_> {
             let foot = if st.share.is_some_and(|s| s.behind) { 0.2 } else { own[1] };
             words.push([[-half, foot], [half, foot], [half, own[3]], [-half, own[3]]].map(|[x, y]| Vec2::new((mid + x) * self.aspect, y)));
         }
+        for p in st.places.iter().filter(|p| st.home && t >= p.from && t < p.to) {
+            if let Some([l, b, r, u]) = p.seen(&camera, self.aspect) {
+                words.push([[l, b], [r, b], [r, u], [l, u]].map(|[x, y]| Vec2::new(x * self.aspect, y)));
+            }
+        }
         Moment { t, camera, carry, words, rest }
     }
 
@@ -623,6 +628,7 @@ mod tests {
                         calm: false,
                         world,
                         share: None,
+                        plan: None,
                     };
                     let (mut st, set) = audition(&mut stager, staging, world, until);
                     stager.throw_in(&mut st, until);

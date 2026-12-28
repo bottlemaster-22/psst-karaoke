@@ -1,0 +1,785 @@
+//! A line with somebody singing it. Whoever sings stands in one spot, always the same size, and
+//! the camera and the words are arranged round them: the words beside them, over their heads,
+//! under their feet, or one huge word behind their head. A line has a few such pictures, cut
+//! from one to the next where a new group of words begins; which ones they are is decided in
+//! `direct`.
+
+use glam::{Mat4, Quat, Vec3};
+
+use super::{
+    camera::Angle,
+    motion::{lerp, rand},
+    singers::{Place, Spot as Foot},
+    staging::{angle, small_word, Block, Stager, DEG},
+    station::{Come, Go, Knock, Look, Prop, Station},
+    cast::World,
+};
+use crate::{
+    kinetic::film::{Fx, Look as Style, Page, Tie},
+    space::{Air, Body, Camera, How},
+    tongue,
+};
+
+/// How large they are: metres to one of their own.
+pub const SIZE: f32 = 2.2;
+/// How far from the middle each of two stands, in their own size.
+const APART: f32 = 0.95;
+/// How high the highest hair is, in their own size.
+const TOP: f32 = 1.72;
+/// How wide the camera sees, unless a take has it otherwise.
+const LENS: f32 = 0.46;
+/// From how wide a window on two fit into it side by side, and words beside one of them.
+pub const BOTH: f32 = 1.35;
+const BESIDE: f32 = 1.15;
+
+/// How a take shows whoever sings, and where its words go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// The words to one side of them, a little behind.
+    Side,
+    /// Their face, and a few big words beside it.
+    Near,
+    /// The words to both sides of them.
+    Split,
+    /// From above: letters standing on the ground before them.
+    Low,
+    /// They stand on the words.
+    Plinth,
+    /// The words over their heads.
+    Above,
+    /// From above: letters lying on the ground before them.
+    Floor,
+    /// One huge word behind their head.
+    Mast,
+    /// Two of them, and the words between.
+    Between,
+    /// Only them, once all has been sung.
+    Bare,
+}
+
+/// How much of them is in the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Crop {
+    Whole,
+    Knees,
+    Waist,
+}
+
+/// One picture of a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Take {
+    /// How many of the line's words have been sung before it.
+    pub first: u8,
+    pub kind: Kind,
+    pub crop: Crop,
+    /// Where in the picture they stand: left at -1, right at 1.
+    pub side: i8,
+    /// Who of them is in it, a bit for each.
+    pub who: u8,
+    pub seed: u32,
+}
+
+/// All pictures of a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plan {
+    pub all: [Take; Plan::MOST],
+    pub n: u8,
+    /// The second of two stands to the left of the first.
+    pub swapped: bool,
+}
+
+impl Plan {
+    pub const MOST: usize = 4;
+
+    /// One picture and no more, of everybody in `who`.
+    pub fn plain(who: u8, side: i8, seed: u32) -> Plan {
+        let kind = if who.count_ones() > 1 { Kind::Between } else { Kind::Side };
+        let take = Take { first: 0, kind, crop: Crop::Whole, side, who, seed };
+        Plan { all: [take; Plan::MOST], n: 1, swapped: false }
+    }
+
+    pub fn takes(&self) -> &[Take] {
+        &self.all[..self.n as usize]
+    }
+}
+
+/// How the camera looks at them, measured by their size: half the picture's height where they
+/// stand, the height its middle is at, where in the picture they are, how it is turned (in
+/// degrees), and its lens.
+#[derive(Clone, Copy, Debug)]
+struct View {
+    half: f32,
+    mid: f32,
+    at: f32,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    spread: f32,
+}
+
+impl View {
+    /// The camera itself, for somebody standing at `foot`, and how far off that is.
+    fn camera(&self, foot: Vec3, aspect: f32) -> (Camera, f32) {
+        let a = self.angle();
+        let cam = Camera { eye: Vec3::ZERO, yaw: a.yaw, pitch: a.pitch, roll: a.roll, spread: a.spread };
+        let far = self.half * SIZE / a.spread;
+        let eye = self.middle(foot, aspect) - cam.axes()[2] * far;
+        (Camera { eye, ..cam }, far)
+    }
+
+    fn angle(&self) -> Angle {
+        angle(self.yaw, self.pitch, self.roll, self.spread)
+    }
+
+    /// What the middle of the picture is on.
+    fn middle(&self, foot: Vec3, aspect: f32) -> Vec3 {
+        let a = self.angle();
+        let right = Vec3::new(a.yaw.cos(), 0.0, -a.yaw.sin());
+        foot + Vec3::Y * self.mid * SIZE - right * self.at * self.half * SIZE * aspect
+    }
+
+    /// Four points that fill the picture from edge to edge.
+    fn edges(&self, foot: Vec3, aspect: f32) -> [Vec3; 4] {
+        let (cam, _) = self.camera(foot, aspect);
+        let [right, up, _] = cam.axes();
+        let mid = self.middle(foot, aspect);
+        let (x, y) = (right * self.half * SIZE * aspect, up * self.half * SIZE);
+        [mid - x - y, mid + x - y, mid + x + y, mid - x + y]
+    }
+}
+
+/// A flat upright place for words: the middle of its foot, and how wide and high it is.
+#[derive(Clone, Copy, Debug)]
+struct Pane {
+    m: Mat4,
+    w: f32,
+    h: f32,
+}
+
+/// The pane that fills the part `rect` of the picture (left, bottom, right, top, each -1..1),
+/// `far` off, turned out of the picture's plane by `lean` degrees, and never under `floor`.
+fn pane(cam: &Camera, aspect: f32, rect: [f32; 4], far: f32, lean: f32, floor: f32) -> Pane {
+    let [right, up, fwd] = cam.axes();
+    let ray = |x: f32, y: f32| fwd + right * x * cam.spread * aspect + up * y * cam.spread;
+    let mid = (rect[0] + rect[2]) * 0.5;
+    let on = cam.eye + ray(mid, 0.0) * far;
+    let turn = cam.yaw + lean * DEG;
+    let (across, out) = (Vec3::new(turn.cos(), 0.0, -turn.sin()), Vec3::new(turn.sin(), 0.0, turn.cos()));
+    let hit = |x: f32, y: f32| {
+        let d = ray(x, y);
+        let p = cam.eye + d * ((on - cam.eye).dot(out) / d.dot(out).min(-1e-3));
+        ((p - on).dot(across), p.y)
+    };
+    let [a, b, c, d] = [hit(rect[0], rect[1]), hit(rect[2], rect[1]), hit(rect[2], rect[3]), hit(rect[0], rect[3])];
+    let (l, r) = (a.0.max(d.0), b.0.min(c.0));
+    let (low, top) = (a.1.max(b.1).max(floor), c.1.min(d.1));
+    let foot = on + across * (l + r) * 0.5;
+    Pane { m: Mat4::from_rotation_translation(Quat::from_rotation_y(turn), Vec3::new(foot.x, low, foot.z)), w: (r - l).max(0.2), h: (top - low).max(0.2) }
+}
+
+/// How far off the ground is where the ray through (`x`, `y`) of the picture meets it.
+fn ground(cam: &Camera, aspect: f32, x: f32, y: f32) -> Option<(f32, Vec3)> {
+    let [right, up, fwd] = cam.axes();
+    let d = fwd + right * x * cam.spread * aspect + up * y * cam.spread;
+    (d.y < -1e-3).then(|| (-cam.eye.y / d.y, cam.eye + d * (-cam.eye.y / d.y)))
+}
+
+/// A take with its words and the time it is on for.
+struct Timed {
+    take: Take,
+    words: Vec<usize>,
+    from: f32,
+    until: f32,
+    /// Its number, and whether it is the last.
+    k: usize,
+    last: bool,
+}
+
+impl Stager<'_> {
+    pub(super) fn sung(&mut self, order: &[usize]) -> Station {
+        if self.film.voices.is_empty() {
+            return self.poster(order);
+        }
+        let mut st = self.blank();
+        st.home = true;
+        st.safe = [-1.0, -1.0, 1.0, 1.0];
+        st.push = 0.0;
+        st.angle = [angle(0.0, 0.0, 0.0, LENS); 2];
+        let every = (1u8 << self.film.voices.len().min(2)) - 1;
+        let mut plan = self.plan.unwrap_or_else(|| Plan::plain(every, if self.r(711) < 0.5 { -1 } else { 1 }, self.seed));
+        if self.calm {
+            // One picture that keeps still.
+            plan = Plan { swapped: plan.swapped, ..Plan::plain(plan.all[0].who, plan.all[0].side, plan.all[0].seed) };
+        }
+        let takes = self.timed(&plan, order);
+        for t in &takes {
+            self.shoot(&mut st, t, plan.swapped);
+        }
+        if self.calm {
+            self.stilled(&mut st);
+        }
+        st
+    }
+
+    /// When each take is on: it is cut to where its first word begins, on a beat between the
+    /// words where there is one, and never before the word before has been read.
+    fn timed(&self, plan: &Plan, order: &[usize]) -> Vec<Timed> {
+        let words = &self.shot.words;
+        let firsts: Vec<usize> = plan.takes().iter().map(|t| (t.first as usize).min(order.len())).collect();
+        let cut = |first: usize| -> f32 {
+            let before = &words[order[first - 1]];
+            let read = before.at + before.hold.clamp(0.2, 0.42);
+            let Some(next) = order.get(first).map(|&i| &words[i]) else {
+                // Nothing more is sung: once the last word has been held.
+                return self.next_beat(before.at + before.hold.clamp(0.6, 1.4), 0.6);
+            };
+            let latest = next.at - 0.03;
+            if latest <= read {
+                return latest.max(before.at + 0.14);
+            }
+            let beats = &self.film.music.beats;
+            let on = beats[..beats.partition_point(|b| *b <= latest)].last().copied();
+            on.filter(|b| *b >= read && latest - b < 0.6).unwrap_or(latest)
+        };
+        let starts: Vec<f32> = firsts.iter().enumerate().map(|(k, &f)| if k == 0 { self.shot.start } else { cut(f) }).collect();
+        plan.takes()
+            .iter()
+            .enumerate()
+            .map(|(k, &take)| Timed {
+                take,
+                words: order[firsts[k]..firsts.get(k + 1).copied().unwrap_or(order.len())].to_vec(),
+                from: starts[k],
+                until: starts.get(k + 1).copied().unwrap_or(self.shot.end),
+                k,
+                last: k + 1 == starts.len(),
+            })
+            .collect()
+    }
+
+    /// Where whoever sings stands, each with which of the voices they are.
+    fn feet(&self, who: u8, swapped: bool) -> Vec<(usize, Vec3)> {
+        let voices = self.film.voices.len().min(2);
+        if voices < 2 {
+            return vec![(0, Vec3::ZERO)];
+        }
+        // In a narrow window only whoever is meant is there at all.
+        let there = |k: usize| self.aspect >= BOTH || who & (1 << k) != 0;
+        (0..2).filter(|&k| there(k)).map(|k| (k, Vec3::X * APART * SIZE * if (k == 1) == swapped { -1.0 } else { 1.0 })).collect()
+    }
+
+    /// One take: whoever sings, the words round them, and the camera on both.
+    fn shoot(&mut self, st: &mut Station, t: &Timed, swapped: bool) {
+        let mut take = t.take;
+        let voices = self.film.voices.len().min(2) as u32;
+        take.who &= (1 << voices) - 1;
+        if take.who == 0 {
+            take.who = 1;
+        }
+        if self.aspect < BOTH && take.who.count_ones() > 1 {
+            // No room for two: one after the other.
+            take.who = 1 << ((take.seed as usize + t.k) % 2);
+        }
+        let feet = self.feet(take.who, swapped);
+        let own: Vec<Vec3> = feet.iter().filter(|(k, _)| take.who & (1 << k) != 0).map(|(_, p)| *p).collect();
+        let both = own.len() > 1;
+        let foot = own.iter().copied().sum::<Vec3>() / own.len().max(1) as f32;
+        if voices > 1 && !both && self.aspect >= BOTH && matches!(take.kind, Kind::Side | Kind::Near) {
+            // The words go on the side where nobody stands.
+            take.side = if foot.x < 0.0 { 1 } else { -1 };
+        }
+        let r = |k: u32| rand(take.seed, 900 + k);
+        let side = take.side as f32;
+        let a = st.pieces.len();
+        let b = st.props.len();
+        // How high the ground is raised for them.
+        let mut lift = 0.0;
+        let tall = self.aspect < BESIDE;
+        let (view, near) = match take.kind {
+            _ if tall && !matches!(take.kind, Kind::Above | Kind::Mast | Kind::Bare) => (self.stacked(st, &take, &t.words, foot, r(0)), 0.0),
+            Kind::Side | Kind::Near => self.beside(st, &take, &t.words, foot, &r),
+            Kind::Split | Kind::Between => self.split(st, &take, &t.words, foot, both, &r),
+            Kind::Low => (self.low(st, &t.words, foot, both, &r), 0.0),
+            Kind::Floor => (self.lying(st, &t.words, foot, both, &r), 0.0),
+            Kind::Plinth => {
+                let (view, high) = self.plinth(st, &t.words, foot, both, &r);
+                lift = high;
+                (view, 0.0)
+            }
+            Kind::Above => (self.above(st, &t.words, foot, both, &r), 0.0),
+            Kind::Mast => self.mast(st, &t.words, foot, both, &r),
+            Kind::Bare => self.bare(&take, both, &r),
+        };
+        let lifted = foot + Vec3::Y * lift;
+        self.hushed(st, a, t);
+        self.on_time(st, a, b, t);
+        // The camera: on its way when it is cut to, and still on it when it is cut away from.
+        let loud = self.shot.energy > 0.5 && !matches!(self.film.look, Style::Dream | Style::Editorial | Style::Film);
+        let arc = match take.kind {
+            Kind::Near | Kind::Mast => lerp(3.0, 6.0, r(20)),
+            _ => lerp(6.0, 14.0, r(20)),
+        } * if r(21) < 0.5 { -1.0 } else { 1.0 };
+        let push = lerp(0.012, 0.05, r(22)) * if r(23) < 0.7 { 1.0 } else { -1.0 };
+        let turned = |k: f32| View { yaw: view.yaw + arc * k, half: view.half * (1.0 - push * k), ..view };
+        let whom = if both { 0 } else { take.who };
+        let len = (t.until - t.from).max(0.3);
+        let mut aim = |view: View, at: f32, dur: f32, cut: bool| {
+            let first = st.points.len();
+            st.points.extend(view.edges(lifted, self.aspect));
+            st.looks.push(Look {
+                turn: [view.yaw * DEG, view.pitch * DEG],
+                roll: view.roll * DEG,
+                lens: view.spread / LENS,
+                cut,
+                tight: true,
+                near: (near > 0.0).then_some(near),
+                whom,
+                ..Look::new(at, dur, first..first + 4)
+            });
+        };
+        let from = turned(-0.5);
+        if loud && t.k > 0 {
+            // It lands on the cut.
+            aim(View { half: from.half * 1.07, roll: from.roll + 1.5 * side, ..from }, t.from, 0.0, true);
+            aim(from, t.from - 0.16, 0.5, false);
+        } else {
+            aim(from, t.from, 0.0, t.k > 0);
+        }
+        let late = if t.last { 0.6 } else { 0.0 };
+        aim(turned(0.5), t.from - 0.3 * len, 1.6 * len + late, false);
+        let floats = matches!(self.world, World::Sky | World::Wall) || self.apart.is_some();
+        for (k, foot) in feet {
+            st.places.push(Place {
+                who: self.film.voices[k],
+                spot: Foot { foot: foot + Vec3::Y * lift, yaw: -foot.x / SIZE * 0.14, size: SIZE },
+                from: t.from,
+                to: t.until,
+                fade: [0.0; 2],
+                came: None,
+                stay: [t.from, t.until],
+                cut: true,
+                floats: floats && lift == 0.0,
+                stays: true,
+                home: true,
+                mid: Vec3::ZERO,
+            });
+        }
+    }
+
+    /// Sets words as large as a pane takes them: against its left edge at -1, its right one at
+    /// 1, on its foot at 0 and under its top at 1, no letter higher than `cap`.
+    #[allow(clippy::too_many_arguments)]
+    fn fill(&mut self, st: &mut Station, words: &[usize], pane: &Pane, rows: usize, across: f32, up: f32, cap: f32) -> [f32; 2] {
+        let quiet = self.shot.page.page == Page::Quiet;
+        let b: Block = if quiet {
+            self.plain(words, pane.w, rows.max(2), cap.min(pane.h * 0.3))
+        } else {
+            self.block(words, pane.w, (pane.w / pane.h).clamp(0.5, 9.0), rows)
+        };
+        if b.spots.is_empty() {
+            return [0.0; 2];
+        }
+        let letter = b.spots.iter().filter(|s| !s.small).map(|s| s.word.height() * s.size).fold(0.0, f32::max);
+        let k = (pane.w / b.w.max(0.01)).min(pane.h / b.h.max(0.01)).min(cap / letter.max(0.01));
+        let (w, h) = (b.w * k, b.h * k);
+        let at = Vec3::new((pane.w - w) * 0.5 * across, (pane.h - h) * up, 0.0);
+        self.lay(st, &b, pane.m * Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(k)), |_| Mat4::IDENTITY);
+        [w, h]
+    }
+
+    /// How many rows words get in a pane of this shape.
+    fn rows(&self, words: &[usize], most: usize) -> usize {
+        let letters: usize = words.iter().map(|&i| tongue::length(&self.shot.words[i].text)).sum();
+        (words.len().min(1 + letters / 5)).clamp(1, most)
+    }
+
+    /// The words to one side of them.
+    fn beside(&mut self, st: &mut Station, take: &Take, words: &[usize], foot: Vec3, r: &impl Fn(u32) -> f32) -> (View, f32) {
+        let side = take.side as f32;
+        let close = take.kind == Kind::Near;
+        // Half the picture's height and its middle; the room they need in it from their own
+        // middle to its edge; and how far from that middle the words begin.
+        let (half, mid, room, gap, low, top, spread, near) = match (close, take.crop) {
+            (true, _) => (0.37, 1.39, 0.27, 0.29, -0.7, 0.76, 0.36, 1.0),
+            (_, Crop::Waist) => (0.47, 1.3, 0.38, 0.38, -0.7, 0.78, 0.4, 0.5),
+            (_, Crop::Knees) => (0.73, 1.1, 0.5, 0.48, -0.66, 0.8, 0.44, 0.0),
+            (_, Crop::Whole) => (0.98, 0.9, 0.7, 0.54, -0.6, 0.8, LENS, 0.0),
+        };
+        let wide = half * self.aspect;
+        let at = (1.0 - room / wide).clamp(0.18, 0.62);
+        let (low, top) = self.barred(low, top);
+        let yaw = lerp(9.0, if close { 24.0 } else { 27.0 }, r(1)) * if close && r(2) < 0.25 { -0.6 } else { 1.0 };
+        let pitch = if close { lerp(-4.0, 3.0, r(3)) } else { lerp(-6.0, 3.0, r(3)) };
+        let view = View { half, mid, at: at * side, yaw: yaw * side, pitch, roll: self.tilt(r(4), side), spread: spread * lerp(0.95, 1.08, r(5)) };
+        let (cam, far) = view.camera(foot, self.aspect);
+        let edge = at - gap / wide;
+        let rect = if side > 0.0 { [-0.93, low, edge, top] } else { [-edge, low, 0.93, top] };
+        let floor = 0.05 * SIZE;
+        // A little behind them, but never under the ground.
+        let behind = far + lerp(0.4, 0.75, r(6)) * SIZE;
+        let behind = ground(&cam, self.aspect, 0.0, low).map_or(behind, |(d, _)| behind.min(d.max(far)));
+        let lean = -side * lerp(4.0, if close { 12.0 } else { 18.0 }, r(7));
+        let pane = pane(&cam, self.aspect, rect, behind, lean, floor);
+        let most = if close { 3 } else { 5 };
+        let rows = self.rows(words, most);
+        let up = lerp(0.35, 0.72, r(8));
+        let cap = SIZE * if close { 0.34 } else { 0.62 };
+        self.fill(st, words, &pane, rows, side * 0.6, up, cap);
+        (view, near)
+    }
+
+    /// Up to where words may go in a picture with bars above and below.
+    fn barred(&self, low: f32, top: f32) -> (f32, f32) {
+        if self.thrown_in() {
+            (low.max(-0.66), top.min(0.7))
+        } else {
+            (low, top)
+        }
+    }
+
+    /// Loud music leans the camera a little.
+    fn tilt(&self, r: f32, side: f32) -> f32 {
+        if self.shot.energy > 0.45 && r < 0.4 {
+            side * lerp(1.0, 4.0, r / 0.4)
+        } else {
+            0.0
+        }
+    }
+
+    /// They stand in the middle and the words to both sides.
+    fn split(&mut self, st: &mut Station, take: &Take, words: &[usize], foot: Vec3, both: bool, r: &impl Fn(u32) -> f32) -> (View, f32) {
+        let (mut half, mid, near) = match take.crop {
+            Crop::Waist => (0.5, 1.28, 0.5),
+            Crop::Knees => (0.74, 1.09, 0.0),
+            Crop::Whole => (0.98, 0.9, 0.0),
+        };
+        let mut mid = mid;
+        if both {
+            half = (1.46 / self.aspect).max(0.86);
+            mid = half * 0.93;
+        }
+        let yaw = lerp(-9.0, 9.0, r(1));
+        let view = View { half, mid, at: 0.0, yaw, pitch: lerp(-5.0, 2.0, r(3)), roll: self.tilt(r(4), yaw.signum()), spread: LENS };
+        let (cam, far) = view.camera(foot, self.aspect);
+        let wide = half * self.aspect;
+        let (low, top) = self.barred(-0.64, 0.8);
+        if both {
+            let inner = (APART - 0.42) / wide;
+            let pane = pane(&cam, self.aspect, [-inner, low, inner, top], far + 0.35 * SIZE, 0.0, 0.05 * SIZE);
+            self.fill(st, words, &pane, words.len().clamp(1, 5), 0.0, 0.55, SIZE * 0.5);
+            return (view, near);
+        }
+        let inner = match take.crop {
+            Crop::Waist => 0.36,
+            _ => 0.44,
+        } / wide;
+        let (first, second) = self.halves(words);
+        let behind = far + 0.5 * SIZE;
+        let lean = lerp(4.0, 16.0, r(7));
+        let cap = SIZE * 0.42;
+        for (words, rect, lean, across) in [(first, [-0.94, low, -inner, top], lean, 0.7), (second, [inner, low, 0.94, top], -lean, -0.7)] {
+            if words.is_empty() {
+                continue;
+            }
+            let pane = pane(&cam, self.aspect, rect, behind, lean, 0.05 * SIZE);
+            let rows = self.rows(&words, 4);
+            self.fill(st, &words, &pane, rows, across, 0.55, cap);
+        }
+        (view, near)
+    }
+
+    /// Words in two groups of about the same length, never parting what belongs together.
+    fn halves(&self, words: &[usize]) -> (Vec<usize>, Vec<usize>) {
+        let own = &self.shot.words;
+        let length = |w: &[usize]| w.iter().map(|&i| tongue::length(&own[i].text) as f32 + 0.6).sum::<f32>();
+        let parts = |k: usize| own[words[k]].tie != Tie::Tail && !super::staging::leads(&own[words[k - 1]]);
+        let k = (1..words.len())
+            .min_by(|&a, &b| {
+                let off = |k: usize| (length(&words[..k]) - length(&words[k..])).abs() + if parts(k) { 0.0 } else { 30.0 };
+                off(a).total_cmp(&off(b))
+            })
+            .unwrap_or(words.len());
+        (words[..k].to_vec(), words[k..].to_vec())
+    }
+
+    /// From above, on letters standing on the ground before them.
+    fn low(&mut self, st: &mut Station, words: &[usize], foot: Vec3, both: bool, r: &impl Fn(u32) -> f32) -> View {
+        let half = if both { (1.5 / self.aspect).max(1.2) } else { 1.2 };
+        let yaw = lerp(-20.0, 20.0, r(1));
+        let view = View { half, mid: 0.62 * half / 1.2, at: 0.0, yaw, pitch: -lerp(17.0, 23.0, r(3)), roll: self.tilt(r(4), yaw.signum()), spread: LENS };
+        let (cam, _) = view.camera(foot, self.aspect);
+        let (_, feet, _) = cam.project(foot, self.aspect);
+        let Some((far, _)) = ground(&cam, self.aspect, 0.0, -0.9) else { return view };
+        let pane = pane(&cam, self.aspect, [-0.92, -0.9, 0.92, feet - 0.05], far, -yaw * 0.4, 0.02);
+        self.fill(st, words, &pane, 1, 0.0, 0.0, SIZE * 0.5);
+        view
+    }
+
+    /// From higher up, on letters lying on the ground before them.
+    fn lying(&mut self, st: &mut Station, words: &[usize], foot: Vec3, both: bool, r: &impl Fn(u32) -> f32) -> View {
+        let half = if both { (1.5 / self.aspect).max(1.24) } else { 1.24 };
+        let yaw = lerp(-16.0, 16.0, r(1));
+        let view = View { half, mid: 0.5 * half / 1.24, at: 0.0, yaw, pitch: -lerp(25.0, 29.0, r(3)), roll: self.tilt(r(4), yaw.signum()), spread: LENS };
+        let (cam, _) = view.camera(foot, self.aspect);
+        let (_, feet, _) = cam.project(foot, self.aspect);
+        let ends = [ground(&cam, self.aspect, 0.0, -0.94), ground(&cam, self.aspect, 0.0, feet - 0.13), ground(&cam, self.aspect, 0.92, -0.94), ground(&cam, self.aspect, -0.92, -0.94)];
+        let [Some((_, near)), Some((_, last)), Some((_, right)), Some((_, left))] = ends else { return view };
+        let long = (last - near).length();
+        let turn = Quat::from_rotation_y(cam.yaw) * Quat::from_rotation_x(-90.0 * DEG);
+        let pane = Pane { m: Mat4::from_rotation_translation(turn, near + Vec3::Y * 0.03), w: (right - left).length(), h: long };
+        let a = st.pieces.len();
+        let rows = self.rows(words, 3);
+        self.fill(st, words, &pane, rows, 0.0, 1.0, SIZE * 0.5);
+        for p in &mut st.pieces[a..] {
+            p.deep = p.deep.min(0.05 * SIZE);
+        }
+        view
+    }
+
+    /// They stand on the words.
+    fn plinth(&mut self, st: &mut Station, words: &[usize], foot: Vec3, both: bool, r: &impl Fn(u32) -> f32) -> (View, f32) {
+        let yaw = lerp(-24.0, 24.0, r(1));
+        // The letters are as high as the width lets them be, and the picture as high as both.
+        let most = 0.66 * SIZE;
+        let aspect = self.aspect;
+        let wide = |high: f32| ((high / SIZE + TOP + 0.2) * 0.5).max(if both { 1.42 / aspect } else { 0.0 });
+        let mut high = most;
+        let slab = 0.07 * SIZE;
+        let a = st.pieces.len();
+        let mut size = [0.0; 2];
+        for round in 0..2 {
+            st.pieces.truncate(a);
+            let pane = Pane { m: Mat4::from_translation(foot + Vec3::Z * 0.34 * SIZE), w: wide(high) * SIZE * self.aspect * 1.72, h: high };
+            size = self.fill(st, words, &pane, 1, 0.0, 0.0, most);
+            if size[1] >= high * 0.98 || round == 1 {
+                break;
+            }
+            high = size[1].max(0.2 * SIZE);
+        }
+        let high = size[1];
+        let deep = 0.68 * SIZE;
+        for p in &mut st.pieces[a..] {
+            p.deep = deep * 0.92;
+            p.come = Come::Light;
+            // What bends or flies would leave nothing to stand on.
+            if !matches!(p.fx, Fx::None) {
+                p.fx = Fx::None;
+            }
+        }
+        let broad = size[0].max(if both { 2.0 * APART * SIZE + 0.7 * SIZE } else { 0.8 * SIZE }) + 0.14 * SIZE;
+        let mut slabs = vec![(high + slab * 0.5, slab, broad, deep * 1.04, self.style.step)];
+        slabs.push((high + slab * 0.5, slab * 0.34, broad * 1.004, deep * 1.05, self.style.edge));
+        for (y, h, w, d, finish) in slabs {
+            st.props.push(Prop {
+                mesh: self.kit.block,
+                how: How::SOLID,
+                body: finish.all_round(),
+                place: Mat4::from_scale_rotation_translation(Vec3::new(w, h, d), Quat::IDENTITY, foot + Vec3::Y * y),
+                on: 0.0,
+                off: f32::MAX,
+                come: Come::Light,
+                go: Go::Cut,
+                from: Vec3::ZERO,
+                seed: 0,
+            });
+        }
+        let lift = high + slab;
+        let half = wide(lift);
+        // The middle of the picture is measured from where they stand.
+        let mid = half - 0.12 - lift / SIZE;
+        let pitch = lerp(-7.0, 2.0, r(3));
+        (View { half, mid, at: 0.0, yaw, pitch, roll: self.tilt(r(4), yaw.signum()), spread: lerp(0.46, 0.54, r(5)) }, lift)
+    }
+
+    /// The words over their heads.
+    fn above(&mut self, st: &mut Station, words: &[usize], foot: Vec3, both: bool, r: &impl Fn(u32) -> f32) -> View {
+        let half = if both { (1.5 / self.aspect).max(1.6) } else if self.aspect < BESIDE { 1.7 } else { 1.6 };
+        let mid = half * 0.96 - 0.28;
+        let yaw = lerp(-16.0, 16.0, r(1));
+        let view = View { half, mid, at: 0.0, yaw, pitch: lerp(-2.0, 3.0, r(3)), roll: self.tilt(r(4), yaw.signum()), spread: lerp(0.46, 0.54, r(5)) };
+        let (cam, far) = view.camera(foot, self.aspect);
+        let head = cam.project(foot + Vec3::Y * TOP * SIZE, self.aspect).1;
+        let (_, top) = self.barred(0.0, 0.93);
+        let pane = pane(&cam, self.aspect, [-0.92, head + 0.05, 0.92, top], far + 0.7 * SIZE, -yaw * 0.6, 0.0);
+        let rows = self.rows(words, 2);
+        let a = st.pieces.len();
+        let [w, h] = self.fill(st, words, &pane, rows, 0.0, 0.3, SIZE * 0.8);
+        if w > 0.0 && self.apart.is_none() && st.pieces.len() > a {
+            // They hang from something.
+            for x in [-0.36, 0.36] {
+                let foot = pane.m.transform_point3(Vec3::new(x * w, (pane.h - h) * 0.3 + h, -0.06 * SIZE));
+                st.props.push(Prop {
+                    mesh: self.kit.cube,
+                    how: How::SOLID,
+                    body: self.style.step.all_round(),
+                    place: Mat4::from_translation(foot + Vec3::Y * 7.0) * Mat4::from_scale(Vec3::new(0.05, 14.0, 0.05)),
+                    on: 0.0,
+                    off: f32::MAX,
+                    come: Come::Light,
+                    go: Go::Cut,
+                    from: Vec3::ZERO,
+                    seed: 0,
+                });
+            }
+        }
+        view
+    }
+
+    /// One huge word behind their head, as the name of a magazine stands behind whoever is on
+    /// its cover.
+    fn mast(&mut self, st: &mut Station, words: &[usize], foot: Vec3, both: bool, r: &impl Fn(u32) -> f32) -> (View, f32) {
+        let tall = self.aspect < BESIDE;
+        let half = if both { (1.4 / self.aspect).max(0.8) } else if tall { 0.8 } else { 0.58 };
+        let mid = if both || tall { 1.72 - half * 0.42 } else { 1.42 };
+        let yaw = lerp(-14.0, 14.0, r(1));
+        let view = View { half, mid, at: 0.0, yaw, pitch: lerp(-3.0, 3.0, r(3)), roll: self.tilt(r(4), yaw.signum()), spread: 0.4 };
+        let (cam, far) = view.camera(foot, self.aspect);
+        let head = cam.project(foot + Vec3::Y * 1.62 * SIZE, self.aspect).1;
+        let (_, top) = self.barred(0.0, 0.94);
+        let pane = pane(&cam, self.aspect, [-0.96, head - 0.24, 0.96, top], far + 0.6 * SIZE, 0.0, 0.0);
+        self.fill(st, words, &pane, 1, 0.0, 0.0, SIZE * 1.2);
+        (view, if both { 0.0 } else { 0.5 })
+    }
+
+    /// Only them.
+    fn bare(&mut self, take: &Take, both: bool, r: &impl Fn(u32) -> f32) -> (View, f32) {
+        let (half, mid, near) = match take.crop {
+            _ if both => ((1.4 / self.aspect).max(0.96), 0.88, 0.0),
+            Crop::Waist => (0.47, 1.3, 0.6),
+            Crop::Knees => (0.73, 1.1, 0.0),
+            Crop::Whole => (0.98, 0.9, 0.0),
+        };
+        let side = take.side as f32;
+        let at = if both { 0.0 } else { side * lerp(0.0, 0.24, r(2)) };
+        (View { half, mid, at, yaw: side * lerp(6.0, 26.0, r(1)), pitch: lerp(-6.0, 3.0, r(3)), roll: self.tilt(r(4), side), spread: LENS }, near)
+    }
+
+    /// In a narrow window: they in the upper part of the picture, the words below.
+    fn stacked(&mut self, st: &mut Station, take: &Take, words: &[usize], foot: Vec3, r: f32) -> View {
+        // From how high up they are in it, and where that is in the picture.
+        let from = match (take.kind, take.crop) {
+            (Kind::Near, _) | (_, Crop::Waist) => 0.86,
+            (_, Crop::Knees) => 0.42,
+            _ => 0.0,
+        };
+        let line = -0.1;
+        let top = 0.93;
+        let half = (TOP - from) / (top - line);
+        let mid = TOP - top * half;
+        let yaw = lerp(-14.0, 14.0, r);
+        let view = View { half, mid, at: 0.0, yaw, pitch: -lerp(2.0, 6.0, rand(take.seed, 903)), roll: 0.0, spread: LENS };
+        let (cam, far) = view.camera(foot, self.aspect);
+        let (low, line) = (-0.9, if from > 0.0 { line - 0.06 } else { line - 0.1 });
+        let near = ground(&cam, self.aspect, 0.0, low).map_or(far * 0.82, |(d, _)| (d * 0.98).min(far * 0.82));
+        let pane = pane(&cam, self.aspect, [-0.92, low, 0.92, line], near, 0.0, 0.0);
+        let rows = self.rows(words, 4);
+        self.fill(st, words, &pane, rows, 0.0, 1.0, SIZE * 0.5);
+        view
+    }
+
+    /// Dark air behind the words of a take, where what is behind them is busy.
+    fn hushed(&self, st: &mut Station, first: usize, t: &Timed) {
+        if self.style.shade <= 0.0 || matches!(t.take.kind, Kind::Low | Kind::Plinth | Kind::Floor) || st.pieces.len() == first || self.apart.is_some() {
+            return;
+        }
+        let mut groups: Vec<std::ops::Range<usize>> = vec![first..st.pieces.len()];
+        if t.take.kind == Kind::Split {
+            // One behind each half.
+            let turn = |k: usize| st.pieces[k].place.z_axis.x;
+            if let Some(k) = (first + 1..st.pieces.len()).find(|&k| (turn(k) - turn(k - 1)).abs() > 0.02) {
+                groups = vec![first..k, k..st.pieces.len()];
+            }
+        }
+        for g in groups {
+            let turn = Quat::from_mat4(&st.pieces[g.start].place);
+            let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+            for c in st.pieces[g].iter().flat_map(|p| p.corners()) {
+                let c = turn.inverse() * c;
+                (lo, hi) = (lo.min(c), hi.max(c));
+            }
+            let (size, mid) = (hi - lo, (lo + hi) * 0.5);
+            let mut body = Body::new(Mat4::IDENTITY);
+            body.color = [0.001, 0.001, 0.0015, self.style.shade];
+            body.mat = [Air::Glow as u32 as f32, 0.0, 0.0, 0.0];
+            st.props.push(Prop {
+                mesh: self.kit.quad,
+                how: How::CLEAR,
+                body,
+                place: Mat4::from_rotation_translation(turn, turn * Vec3::new(mid.x, mid.y, lo.z - 0.5)) * Mat4::from_scale(Vec3::new(size.x * 1.35 + 1.4, size.y * 1.6 + 2.0, 1.0)),
+                on: t.from,
+                off: f32::MAX,
+                come: Come::Light,
+                go: Go::Cut,
+                from: Vec3::ZERO,
+                seed: 0,
+            });
+        }
+    }
+
+    /// Has everything a take brought be there with it and go with it, each word with the voice.
+    fn on_time(&self, st: &mut Station, pieces: usize, props: usize, t: &Timed) {
+        let after = if t.last { f32::MAX } else { t.until };
+        for p in &mut st.props[props..] {
+            p.on = if t.k == 0 { self.shot.start - 2.0 } else { t.from };
+            p.off = after;
+            p.go = if t.last { Go::Stay } else { Go::Cut };
+        }
+        let first = t.words.first().copied();
+        let mut more = Vec::new();
+        for p in &mut st.pieces[pieces..] {
+            let Some(w) = self.shot.words.get(p.of) else { continue };
+            let start = if t.k == 0 { f32::MIN } else { t.from };
+            if p.come == Come::Light {
+                p.on = if t.k == 0 { self.shot.start - 0.3 } else { t.from };
+            } else {
+                p.on = (w.at - p.come.lead(p.word.letters.len())).max(start);
+                if t.k > 0 && first == Some(p.of) && w.at - t.from < 0.16 {
+                    p.come = Come::Hit;
+                    p.on = t.from;
+                }
+                // Where the words that count will stand, from the start: the picture is whole
+                // before all of it has been sung.
+                let seen = t.from.max(self.shot.start - 0.1);
+                if !small_word(w) && w.at - seen > 0.2 && self.shot.page.page != Page::Heavy {
+                    let mut g = p.clone();
+                    g.of = usize::MAX;
+                    g.ghost = 0.2;
+                    g.on = seen;
+                    g.sung = g.on;
+                    g.off = w.at + 0.02;
+                    g.go = Go::Stay;
+                    g.come = if t.k > 0 { Come::Light } else { g.come };
+                    g.trail.0 = 0;
+                    g.fx = Fx::None;
+                    g.strong = false;
+                    more.push(g);
+                }
+            }
+            if after < f32::MAX {
+                p.off = after;
+                p.go = Go::Cut;
+            }
+            if p.strong && self.shot.heavy {
+                st.knocks.push(Knock { at: w.at + 0.03, place: Vec3::ZERO, force: 0.8 });
+            }
+        }
+        for g in &mut more {
+            g.off = g.off.min(after);
+        }
+        st.pieces.extend(more);
+    }
+
+    /// For whoever wants it still: one picture whose words wait in their places.
+    fn stilled(&self, st: &mut Station) {
+        let there = st.start - 2.0;
+        st.knocks.clear();
+        st.pieces.retain(|p| p.ghost <= 0.0);
+        for p in &mut st.props {
+            p.on = there;
+        }
+        for p in &mut st.pieces {
+            (p.come, p.on, p.fx, p.go, p.trail.0) = (Come::Light, there, Fx::None, Go::Stay, p.trail.0.min(7));
+            p.drift = Vec3::ZERO;
+        }
+        st.looks.truncate(1);
+    }
+}

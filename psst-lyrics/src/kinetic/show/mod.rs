@@ -11,6 +11,7 @@ mod cast;
 mod clay;
 pub mod crew;
 mod desk;
+mod direct;
 mod folk;
 mod gear;
 mod kit;
@@ -26,6 +27,7 @@ pub mod singers;
 mod staging;
 mod station;
 mod still;
+mod sung;
 mod takes;
 mod walk;
 mod watch;
@@ -37,7 +39,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 pub use self::crew::wake;
 use self::{
@@ -463,6 +465,7 @@ impl Show {
                 calm: self.calm,
                 world: act.world,
                 share: singers::share(film, i, part.staging, act.role, part.seed, self.aspect, barred(film, act, index)),
+                plan: part.plan,
             };
             let until = film.shots.get(i + 1).map_or(film.duration, |s| s.start).max(shot.start + 0.3);
             let (mut st, staging) = audition(&mut stager, part.staging, act.world, until);
@@ -498,7 +501,7 @@ impl Show {
         let mut theirs = false;
         for (k, mut st) in stations.into_iter().enumerate() {
             // From one of those to the next is a cut: on the way there nobody would be anywhere.
-            let own = !st.places.is_empty();
+            let own = !st.places.is_empty() && !st.home;
             after |= theirs && own;
             theirs = own;
             if st.apart.is_some() {
@@ -525,7 +528,7 @@ impl Show {
             let dance = (!self.calm).then_some(singers::Dance { steps, music, shift });
             guests = enter(film, act, &self.kit, self.aspect, &mut stations, &mut away, &mut clear, dance.as_ref());
             if let Some(dance) = &dance {
-                for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty()) {
+                for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty() && !s.home) {
                     singers::freed(st, dance, self.aspect);
                 }
             }
@@ -663,6 +666,11 @@ impl Show {
         let dancer = film.voices.first().and_then(|who| who.dancer()).filter(|_| motion > 0.0);
         let steps = dancer.map(|_| &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &singers::dancers(film))));
         let along = |index: usize, t: f32| steps.map_or(Vec3::ZERO, |steps| singers::along(&built.stations[index], &singers::Dance { steps, music, shift }, t));
+        // On the way from one of them to the next it lets go of the one as it takes up the other.
+        let along = |index: usize, t: f32| match built.stations[index].travel {
+            Travel::Fly { from, dur, .. } if index > 0 && t < from + dur && built.stations[index].home => along(index - 1, t).lerp(along(index, t), motion::smoother(flown(t, from, dur))),
+            _ => along(index, t),
+        };
         pose_now.focus += along(index, t);
         turn(t).apply(&mut pose_now);
         let camera = eye.held(pose_now, t, &kick);
@@ -724,7 +732,14 @@ impl Show {
                 ground,
                 leave,
             };
-            let carry = s.carry(t, aspect);
+            let mut carry = s.carry(t, aspect);
+            if s.home && t >= s.start {
+                // The words go along with a camera that follows somebody.
+                let gone = along(j, t);
+                if gone != Vec3::ZERO {
+                    carry = Carry::Turned(Mat4::from_translation(gone * 0.85));
+                }
+            }
             if !carry.still() && t >= s.start {
                 busy = busy.max(t + 0.05);
             }
@@ -1406,11 +1421,16 @@ fn enter(film: &Film, act: &Act, kit: &Kit, aspect: f32, stations: &mut [Station
         clear.extend(room);
         guests.extend(ways);
     }
-    for (_, st) in away {
+    for (_, st) in away.iter_mut() {
         let (to, cut) = leaves(st.shot);
         singers::settle(st, kit, aspect, act.seed ^ (st.shot as u32 * 31), to, cut, None, dance);
     }
     singers::tied(stations);
+    if let Some(dance) = dance {
+        for st in stations.iter_mut().chain(away.iter_mut().map(|a| &mut a.1)).filter(|s| s.home) {
+            singers::centred(st, dance);
+        }
+    }
     guests
 }
 
@@ -1733,6 +1753,7 @@ pub(super) mod tests {
                         calm: false,
                         world,
                         share: singers::share(film, i, part.staging, act.role, part.seed, aspect, false),
+                        plan: part.plan,
                     }
                     .build(part.staging);
                     st.shot = i;
@@ -2005,6 +2026,7 @@ pub(super) mod tests {
                             calm: false,
                             world,
                             share: None,
+                            plan: None,
                         };
                         let (st, set) = audition(&mut stager, staging, world, until);
                         let score = sight::judge(&st, &kit, aspect, until);
@@ -2055,6 +2077,7 @@ pub(super) mod tests {
                     calm: true,
                     world,
                     share: None,
+                    plan: None,
                 };
                 let (mut st, set) = audition(&mut stager, part.staging, world, until);
                 st.end = until;
