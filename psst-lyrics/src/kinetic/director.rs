@@ -3415,6 +3415,23 @@ mod tests {
     }
 
     #[test]
+    fn whoever_sings_is_only_seen_where_that_is_for_them() {
+        // Words of mine, no song's.
+        let sweet = payload(&[(8_000, "paper satellites over the harbour"), (12_000, "wave until the morning"), (16_000, "every window is a star")]);
+        let grim = payload(&[(8_000, "murder them all"), (12_000, "slit every throat and dismember the corpse"), (16_000, "behead the king, entrails on the floor")]);
+        let seen = |lyrics: &LyricsPayload, title: &str, artist: &str| {
+            let film = direct(&FilmInput { title, artist, ..input(lyrics, 40.0) });
+            (film.voices, film.theme)
+        };
+        assert_eq!(seen(&sweet, "Paper Satellite", "Somebody, Hatsune Miku"), (vec![Singer::Miku], None));
+        assert_eq!(seen(&sweet, "Paper Satellite", "Hatsune Miku, Kasane Teto"), (vec![Singer::Miku, Singer::Teto], None));
+        assert_eq!(seen(&sweet, "Paper Satellite", "Somebody"), (Vec::new(), None));
+        // Such words are not theirs to sing, and the pizzeria has a band of its own.
+        assert_eq!(seen(&grim, "Paper Satellite", "Somebody, Hatsune Miku"), (Vec::new(), None));
+        assert_eq!(seen(&sweet, "Paper Satellite (FNAF Song)", "Somebody, Hatsune Miku"), (Vec::new(), Some(Theme::NightShift)));
+    }
+
+    #[test]
     fn plans_a_film_with_chorus_title_and_interludes() {
         let lyrics = payload(&[
             (8_000, "I been runnin' through the city lights"),

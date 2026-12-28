@@ -224,9 +224,9 @@ impl Stager<'_> {
             }
         }
         // Whoever sings has her face and her arms free.
-        for (_, own) in self.share.iter().flat_map(|s| s.own.iter().flatten()) {
+        for (_, own) in st.share.iter().flat_map(|s| s.own.iter().flatten()) {
             let (mid, half) = ((own[0] + own[2]) * 0.5, (own[2] - own[0]) * 0.3);
-            let foot = if self.share.is_some_and(|s| s.behind) { 0.2 } else { own[1] };
+            let foot = if st.share.is_some_and(|s| s.behind) { 0.2 } else { own[1] };
             words.push([[-half, foot], [half, foot], [half, own[3]], [-half, own[3]]].map(|[x, y]| Vec2::new((mid + x) * self.aspect, y)));
         }
         Moment { t, camera, carry, words, rest }
