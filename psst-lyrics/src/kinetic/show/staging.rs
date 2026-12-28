@@ -322,6 +322,7 @@ impl Stager<'_> {
             places: Vec::new(),
             home: false,
             gloom: None,
+            print: None,
             wall: None,
         }
     }
@@ -872,9 +873,6 @@ impl Stager<'_> {
             // All of it is made for one another already.
             if self.leftward() && !st.pieces.is_empty() {
                 st.mirror();
-            }
-            if let Some((paint, _)) = self.apart {
-                self.set_apart(&mut st, staging, &paint);
             }
             return st;
         }

@@ -5,6 +5,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use super::{
     motion::{lerp, rand},
+    printed::Shown,
     staging::{title_words, Stager},
     station::{Come, Station},
     sung::{Crop, Kind, Plan, Take, Timed, Way, BOTH, SIZE},
@@ -51,12 +52,14 @@ impl Stager<'_> {
         let own: Vec<f32> = plan.takes().iter().map(|t| t.way.lasts(t.crop)).collect();
         let k = (end - start) / own.iter().sum::<f32>().max(0.1);
         let mut from = start;
+        let mut shown = Vec::new();
         for (i, take) in plan.takes().iter().enumerate() {
             let last = i + 1 == plan.takes().len();
             let until = if last { end } else { self.next_beat(from + own[i] * k - 0.15, 0.6).min(end - 0.6) };
-            self.shoot(&mut st, &Timed { take: *take, words: Vec::new(), from, until, k: i, last }, plan.swapped);
+            shown.push(self.shoot(&mut st, &Timed { take: *take, words: Vec::new(), from, until, k: i, last }, plan.swapped));
             from = until;
         }
+        self.printed(&mut st, &shown);
         if self.calm {
             self.stilled(&mut st);
         }
@@ -119,6 +122,7 @@ impl Stager<'_> {
         let key = words.iter().enumerate().max_by_key(|(_, w)| tongue::length(&w.text)).map_or(0, |w| w.0);
         let mut was: Option<Kind> = None;
         let mut side: i8 = if self.r(741) < 0.5 { -1 } else { 1 };
+        let mut shown = Vec::new();
         for (k, &(card_on, from, until)) in all.iter().enumerate() {
             let r = |i: u32| rand(self.seed ^ 0xCA2D, 16 * k as u32 + i);
             let signed = card_on && card != Card::Rests && !all[..k].iter().any(|a| a.0);
@@ -180,7 +184,8 @@ impl Stager<'_> {
                 key,
             };
             let order: Vec<usize> = if card_on { (0..shot.words.len()).collect() } else { Vec::new() };
-            inner.shoot(&mut st, &Timed { take, words: order, from, until, k, last: k + 1 == all.len() }, swapped);
+            // What stands behind it is not one of the line's own words.
+            shown.push(Shown { word: None, ..inner.shoot(&mut st, &Timed { take, words: order, from, until, k, last: k + 1 == all.len() }, swapped) });
             for p in &mut st.pieces[a..] {
                 p.of = usize::MAX;
             }
@@ -188,6 +193,7 @@ impl Stager<'_> {
                 self.sign(&mut st, a, take.kind == Kind::Above, on + if self.calm { 0.0 } else { 0.6 });
             }
         }
+        self.printed(&mut st, &shown);
         if self.calm {
             self.stilled(&mut st);
         }

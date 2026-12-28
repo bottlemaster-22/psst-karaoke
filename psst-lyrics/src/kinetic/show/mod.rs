@@ -23,6 +23,7 @@ mod onair;
 mod pads;
 mod places;
 mod play;
+mod printed;
 mod sight;
 pub mod singers;
 mod staging;
@@ -197,6 +198,16 @@ struct Still {
     over: Option<(u32, f32)>,
 }
 
+/// What to play everything in, for whoever looks at it: one world, one staging, one kind of
+/// picture with whoever sings, and whether on pages of print.
+#[derive(Clone, Copy, Default)]
+struct Only {
+    world: Option<World>,
+    staging: Option<Staging>,
+    take: Option<(sung::Kind, sung::Crop)>,
+    page: bool,
+}
+
 pub struct Show {
     kit: Kit,
     /// The first mesh that belongs to a song rather than to the kit.
@@ -219,7 +230,7 @@ pub struct Show {
     watched: bool,
     marks: Vec<sight::Mark>,
     /// Play everything in one world or one staging, to look at it.
-    only: (Option<World>, Option<Staging>, Option<(sung::Kind, sung::Crop)>),
+    only: Only,
     pub pace: Pace,
     /// The beat heard as the song plays, for a film made without it, and the one it had when the
     /// last frame was laid out, if it is another.
@@ -250,7 +261,7 @@ impl Show {
             still: None,
             watched: false,
             marks: Vec::new(),
-            only: (None, None, None),
+            only: Only::default(),
             pace: Pace::default(),
             live: None,
             was_live: None,
@@ -284,13 +295,18 @@ impl Show {
         if let (true, Some(film)) = (self.calm, film) {
             still::calmed(&mut self.cast, film);
         }
-        let (world, staging, take) = self.only;
+        let Only { world, staging, take, page } = self.only;
         if let Some(world) = world {
             self.cast.acts.iter_mut().for_each(|a| a.world = world);
         }
         if let Some((kind, crop)) = take {
             for plan in self.cast.parts.iter_mut().filter_map(|p| p.plan.as_mut()) {
                 plan.all.iter_mut().for_each(|t| (t.kind, t.crop) = (kind, crop));
+            }
+        }
+        if page {
+            for (i, p) in self.cast.parts.iter_mut().enumerate().filter(|(_, p)| p.staging == Staging::Sung) {
+                (p.apart, p.cut) = (Some((i % 3) as u8), true);
             }
         }
         if let Some(staging) = staging {
@@ -307,13 +323,15 @@ impl Show {
     }
 
     /// Plays everything in one world, in one staging or in one kind of picture with whoever sings
-    /// (as `Side Knees`), by name, to look at it.
+    /// (as `Side Knees`), by name, to look at it; with ` Page` after it, on pages of print.
     pub fn rehearse(&mut self, world: &str, staging: &str) {
-        self.only = (
-            World::ALL.into_iter().find(|w| format!("{w:?}") == world),
-            Staging::ALL.into_iter().find(|s| format!("{s:?}") == staging),
-            sung::Kind::ALL.into_iter().flat_map(|k| sung::Crop::ALL.map(|c| (k, c))).find(|(k, c)| format!("{k:?} {c:?}") == staging),
-        );
+        let (staging, page) = staging.strip_suffix(" Page").map_or((staging, false), |s| (s, true));
+        self.only = Only {
+            world: World::ALL.into_iter().find(|w| format!("{w:?}") == world),
+            staging: Staging::ALL.into_iter().find(|s| format!("{s:?}") == staging),
+            take: sung::Kind::ALL.into_iter().flat_map(|k| sung::Crop::ALL.map(|c| (k, c))).find(|(k, c)| format!("{k:?} {c:?}") == staging),
+            page,
+        };
     }
 
     /// What plays at `t`, for whoever is looking at frames.
@@ -473,8 +491,8 @@ impl Show {
                 steady: self.steady || self.calm,
                 calm: self.calm,
                 world: act.world,
-                share: singers::share(film, i, part.staging, act.role, part.seed, self.aspect, barred(film, act, index)),
-                plan: part.plan.map(|p| sung::Plan { barred: barred(film, act, index), ..p }),
+                share: singers::share(film, i, part.staging, act.role, part.seed, self.aspect, barred(film, act, index, self.aspect)),
+                plan: part.plan.map(|p| sung::Plan { barred: barred(film, act, index, self.aspect), ..p }),
             };
             let until = film.shots.get(i + 1).map_or(film.duration, |s| s.start).max(shot.start + 0.3);
             let (mut st, staging) = audition(&mut stager, part.staging, act.world, until);
@@ -872,7 +890,7 @@ impl Show {
                     let hard = if heard && motion > 0.0 { 0.3 + 0.7 * loud } else { 0.0 };
                     // One with every beat, and one as they land.
                     let rings = [(beat.rem_euclid(1.0), hard), (p.landed(t) / 0.4, if motion > 0.0 { 1.0 } else { 0.0 })];
-                    singers::limelight(&mut self.list, &self.kit, p, &singers::Spot { foot: light, ..spot }, gone, &rings);
+                    singers::limelight(&mut self.list, &self.kit, p, &singers::Spot { foot: light, ..spot }, gone, &rings, s.print);
                 }
             }
         }
@@ -1015,7 +1033,7 @@ impl Show {
                     *v *= 1.0 + k * up * warm;
                 }
             }
-        } else if barred(film, act, on) {
+        } else if barred(film, act, on, aspect) {
             post.broken[2] = 0.055;
         }
 
@@ -1254,9 +1272,10 @@ impl Turned {
     }
 }
 
-/// Whether act `k` is seen with bars above and below, like a film.
-fn barred(film: &Film, act: &Act, k: usize) -> bool {
-    film.theme.is_none() && (film.look == Look::Film || (act.role == Role::Intro && k == 0))
+/// Whether act `k` is seen with bars above and below, like a film: not in a window that is high
+/// already.
+fn barred(film: &Film, act: &Act, k: usize, aspect: f32) -> bool {
+    aspect >= 1.25 && film.theme.is_none() && (film.look == Look::Film || (act.role == Role::Intro && k == 0))
 }
 
 fn turned(acts: &[Act], on: usize, t: f32, motion: f32) -> Turned {
@@ -1970,7 +1989,7 @@ pub(super) mod tests {
         let steps = Steps::of(&film, &film.music, 0.0, &singers::dancers(&film));
         let same = |a: singers::Spot, b: singers::Spot| a.foot.distance(b.foot) + (a.size - b.size).abs() + (a.over(Vec3::X).distance(b.over(Vec3::X))) < 1e-2;
         let mut ways = 0;
-        for (id, world) in (0..4).flat_map(|id| [World::Arena, World::Roll, World::City].map(|w| (id, w))) {
+        for (id, world) in (0..10).flat_map(|id| [World::Arena, World::Roll, World::City].map(|w| (id, w))) {
             film.track_id = format!("way{id}");
             let dance = singers::Dance { steps: &steps, music: &film.music, shift: 0.0 };
             for (act, (mut stations, _)) in cast(&film).acts.iter().zip(stood(&film, world, None, false, 1.6, &mut text)) {

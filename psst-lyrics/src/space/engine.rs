@@ -83,6 +83,8 @@ pub enum Stuff {
     /// No thing at all but print on the picture: its own colour whatever the light, and sharp
     /// however fast the camera goes.
     Overlay = 15,
+    /// One colour printed over another, thinning out into dots toward its foot.
+    Halftone = 16,
 }
 
 /// Things made of light or air rather than matter.

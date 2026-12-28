@@ -9,7 +9,8 @@ use glam::{Mat4, Quat, Vec3};
 use super::{
     camera::Angle,
     motion::{lerp, rand},
-    singers::{Place, Spot as Foot},
+    printed::{longest, Shown},
+    singers::{Place, Spot as Foot, Who},
     staging::{angle, small_word, Block, Stager, DEG},
     station::{Come, Go, Knock, Look, Prop, Station},
     cast::World,
@@ -254,9 +255,8 @@ impl Stager<'_> {
         let takes = self.timed(&plan, order);
         // What is read from the right is turned round as a whole in the end: they are not.
         let swapped = plan.swapped != self.leftward();
-        for t in &takes {
-            self.shoot(&mut st, t, swapped);
-        }
+        let shown: Vec<Shown> = takes.iter().map(|t| self.shoot(&mut st, t, swapped)).collect();
+        self.printed(&mut st, &shown);
         if self.calm {
             self.stilled(&mut st);
         }
@@ -328,7 +328,7 @@ impl Stager<'_> {
     }
 
     /// One take: whoever sings, the words round them, and the camera on both.
-    pub(super) fn shoot(&mut self, st: &mut Station, t: &Timed, swapped: bool) {
+    pub(super) fn shoot(&mut self, st: &mut Station, t: &Timed, swapped: bool) -> Shown {
         let mut take = t.take;
         let voices = self.film.voices.len().min(2) as u32;
         take.who &= (1 << voices) - 1;
@@ -459,9 +459,23 @@ impl Stager<'_> {
             // Under way when it is cut to, and still when it is cut away from.
             _ => aim(to, near_to, t.from - 0.12 * len, 1.2 * len + late, false),
         }
-        let floats = matches!(self.world, World::Sky | World::Wall) || self.apart.is_some();
+        let floats = matches!(self.world, World::Sky | World::Wall) && self.apart.is_none();
         let had = st.places.len();
+        // Nobody stands cut in half at the edge of a picture of somebody else.
+        let ends = [from, to].map(|v| v.camera(lifted, self.aspect).0);
+        let beside = |foot: Vec3| {
+            ends.iter().all(|cam| {
+                let right = cam.axes()[0];
+                [-0.5, 0.5].iter().all(|x| {
+                    let (x, _, far) = cam.project(foot + (right * *x + Vec3::Y * 1.1) * SIZE, self.aspect);
+                    far > 0.5 && x.abs() < 0.98
+                })
+            })
+        };
         for (k, foot) in feet {
+            if take.who & (1 << k) == 0 && !beside(foot) {
+                continue;
+            }
             st.places.push(Place {
                 who: self.film.voices[k],
                 spot: Foot { foot: foot + Vec3::Y * lift, yaw: -foot.x / SIZE * 0.14, size: SIZE },
@@ -481,6 +495,19 @@ impl Stager<'_> {
             let others: Vec<Place> = st.places.drain(..had).collect();
             self.among(st, t.k as u32, t.from, t.until);
             st.places.splice(0..0, others);
+        }
+        let half = |f: fn(&View) -> f32| (f(&from) + f(&to)) * 0.5;
+        let middle = View { half: half(|v| v.half), mid: half(|v| v.mid), at: half(|v| v.at), yaw: half(|v| v.yaw), pitch: half(|v| v.pitch), ..from };
+        Shown {
+            cam: middle.camera(lifted, self.aspect).0,
+            foot: lifted,
+            side: if both || middle.at.abs() < 0.08 { 0.0 } else { middle.at.signum() },
+            from: t.from,
+            until: t.until,
+            first: t.k == 0,
+            last: t.last,
+            seed: take.seed,
+            word: longest(&t.words, |i| self.shot.words[i].text.clone()),
         }
     }
 
@@ -526,6 +553,9 @@ impl Stager<'_> {
             (_, Crop::Knees) => (0.73, 1.1, 0.5, 0.48, -0.66, 0.8, 0.44, 0.0),
             (_, Crop::Whole) => (0.98, 0.9, 0.7, 0.54, -0.6, 0.8, LENS, 0.0),
         };
+        // Long hair swings out to the sides of them, and there is room for it in a wide picture.
+        let hair = self.hair(take.who);
+        let (room, gap) = (room + hair * 0.5, gap + hair);
         let wide = half * self.aspect;
         let at = (1.0 - room / wide).clamp(0.18, 0.62);
         let (low, top) = self.barred(low, top);
@@ -548,6 +578,13 @@ impl Stager<'_> {
         let cap = SIZE * if close { 0.34 } else { 0.62 };
         self.fill(st, words, &pane, rows, side * 0.6, up, cap);
         (view, near)
+    }
+
+    /// How much room to the side the hair of whoever is in a picture needs besides.
+    fn hair(&self, who: u8) -> f32 {
+        let long = usize::from(who & 1 == 0).min(self.film.voices.len() - 1);
+        let own = if self.film.voices[long] == Who::Miku { 0.07 } else { 0.0 };
+        own + (self.aspect - 1.6).clamp(0.0, 0.8) * 0.1
     }
 
     /// Up to where words may go: not under bars, and what is thrown in needs its room.
@@ -657,9 +694,10 @@ impl Stager<'_> {
             return (view, near);
         }
         let inner = match take.crop {
-            Crop::Waist | Crop::Face => 0.29,
-            _ => 0.36,
-        } / wide;
+            Crop::Waist | Crop::Face => 0.33,
+            _ => 0.42,
+        } + self.hair(take.who);
+        let inner = inner / wide;
         let (first, second) = self.halves(words);
         let behind = far + 0.5 * SIZE;
         let lean = lerp(4.0, 16.0, r(7));

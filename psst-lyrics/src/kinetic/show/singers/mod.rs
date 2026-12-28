@@ -236,8 +236,8 @@ pub fn trail(list: &mut List, kit: &super::kit::Kit, place: &Place, figure: &Fig
 }
 
 /// The light one of them stands in, now at `at`: a ring in their colour with a glow inside, and
-/// others that spread from it, each since so many beats and so strong.
-pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, at: &Spot, gone: f32, rings: &[(f32, f32)]) {
+/// others that spread from it, each since so many beats and so strong. On a page it is `print`.
+pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, at: &Spot, gone: f32, rings: &[(f32, f32)], print: Option<[f32; 3]>) {
     use glam::Mat4;
     let [own, second, _] = place.who.colors();
     let size = at.size;
@@ -256,6 +256,18 @@ pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, at: &Spo
         b.mat = mat;
         b.fx = [0.0, 0.6, hole, 0.0];
     };
+    if let Some(color) = print {
+        // Up on letters there is no room for it.
+        if at.foot.y > 0.1 {
+            return;
+        }
+        let matte = [Stuff::Matte as u32 as f32, 0.0, 1.0, 0.0];
+        put(kit.plate, How::SET, 1.7 * there.max(0.02), 0.0, color, 1.0, matte, 0.0);
+        for (since, _) in rings.iter().copied().filter(|(since, hard)| *hard > 0.02 && (0.0..1.0).contains(since)) {
+            put(kit.hoop, How::SET, 1.7 + 1.1 * super::motion::out(since), 0.0, color, 1.0, matte, 0.0);
+        }
+        return;
+    }
     if place.floats {
         // Nothing else to stand on: a disc of dark glass with the ring round it.
         put(kit.drum, How::SOLID, 1.16 * there.max(0.02), -0.03, [0.012, 0.012, 0.02], 1.0, [Stuff::Gloss as u32 as f32, 0.0, 0.0, 0.6], 0.0);

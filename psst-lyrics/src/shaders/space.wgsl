@@ -665,6 +665,13 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         let q = in.uv.xy * in.fx.z;
         let s = sin(q.x * 3.14159) * sin(q.y * 3.14159);
         base = mix(in.color.rgb, in.side.rgb, smoothstep(-0.02, 0.02, s));
+    } else if (kind == 16) {
+        // Print that thins out into dots toward its foot; too far off to tell them, their mean.
+        let q = vec2<f32>(in.world.x - in.world.y, in.world.x + in.world.y) * 0.7071 * in.fx.z;
+        let px = (wide.x + wide.y) * 0.7071 * abs(in.fx.z);
+        let r = 0.72 * sat((0.0 - in.local.y) * 2.2);
+        let k = 1.0 - smoothstep(r - 0.7 * px, r + 0.7 * px, length(fract(q) - 0.5));
+        base = mix(in.color.rgb, in.side.rgb, mix(k, min(3.1 * r * r, 1.0), smoothstep(0.35, 0.9, px)));
     }
 
     if (kind == 10 || kind == 11) {

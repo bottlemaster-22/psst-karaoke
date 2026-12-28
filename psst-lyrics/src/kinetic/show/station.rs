@@ -400,6 +400,8 @@ pub struct Station {
     pub gloom: Option<[f32; 2]>,
     /// The wall behind a line on a ground of its own: nobody stands beyond it.
     pub wall: Option<f32>,
+    /// On a printed page, the colour of what is printed on it.
+    pub print: Option<[f32; 3]>,
 }
 
 impl Piece {
