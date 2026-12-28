@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 use glam::{Quat, Vec3};
 
 use super::{
+    desk::{Group, Worked},
     folk,
     motion::{lerp, rand},
     singers,
@@ -80,7 +81,7 @@ pub fn arena(b: &mut Builder) -> Rig {
     // The sun: rings, and the sound standing off them all the way round.
     let mid = Vec3::new(x0, 8.4, back);
     for (r, color, much, beat) in [(4.4, first, 1.5, 0.9), (5.9, second, 1.0, 0.5), (8.0, first, 1.9, 0.7)] {
-        b.lamp(kit.hoop, mid, Quat::IDENTITY, Vec3::new(r * 2.0, r * 2.0, r * 1.2), color, much, beat);
+        b.lamp(kit.hoop, mid, Quat::IDENTITY, Vec3::new(r * 2.0, r * 2.0, r * 1.2), color, much, beat).on(Group::Back);
     }
     let n = 84;
     for k in 0..n {
@@ -94,10 +95,10 @@ pub fn arena(b: &mut Builder) -> Rig {
         let c = mix(first, second, (a.sin() * 0.5 + 0.5) * 0.8);
         // The same on both sides.
         let id = i32::abs(k * 2 - n + 1);
-        b.lamp(kit.cube, root + out * len * 0.5, Quat::from_rotation_z(-a), Vec3::new(0.2, len, 0.12), c, 1.15, 0.5).act = [Moves::Bar as u32 as f32, id as f32, 0.8, 0.0];
+        b.lamp(kit.cube, root + out * len * 0.5, Quat::from_rotation_z(-a), Vec3::new(0.2, len, 0.12), c, 1.15, 0.5).on(Group::Back).act = [Moves::Bar as u32 as f32, id as f32, 0.8, 0.0];
     }
-    b.air(Air::Glow, kit.quad, How::LIGHT, mid - Vec3::Z * 0.6, Quat::IDENTITY, Vec3::new(34.0, 30.0, 1.0), first, 0.2, 1.0);
-    b.air(Air::Glow, kit.quad, How::LIGHT, mid - Vec3::Z * 0.4, Quat::IDENTITY, Vec3::splat(10.0), mix(first, [1.0; 3], 0.4), 0.16, 1.0);
+    b.air(Air::Glow, kit.quad, How::LIGHT, mid - Vec3::Z * 0.6, Quat::IDENTITY, Vec3::new(34.0, 30.0, 1.0), first, 0.2, 1.0).on(Group::Back);
+    b.air(Air::Glow, kit.quad, How::LIGHT, mid - Vec3::Z * 0.4, Quat::IDENTITY, Vec3::splat(10.0), mix(first, [1.0; 3], 0.4), 0.16, 1.0).on(Group::Back);
 
     // Towers of light, lower the farther out they stand.
     for s in [-1.0f32, 1.0] {
@@ -109,7 +110,7 @@ pub fn arena(b: &mut Builder) -> Rig {
             b.solid(kit.block, How::SET, Vec3::new(x, high * 0.5, z - 0.3), Quat::IDENTITY, Vec3::new(1.3, high + 0.5, 0.4), [0.01; 3], [0.01; 3], Stuff::Gloss, 0.5);
             for (dx, id) in [(-0.3, 0), (0.3, 1)] {
                 let body = b.lamp(kit.cube, Vec3::new(x + dx, high * 0.5, z), Quat::IDENTITY, Vec3::new(0.34, high - 0.3, 0.1), c, 0.85, 0.5);
-                body.act = [Moves::Bar as u32 as f32, (k * 2 + id) as f32, 0.7, 0.0];
+                body.on(Group::Sides).act = [Moves::Bar as u32 as f32, (k * 2 + id) as f32, 0.7, 0.0];
             }
         }
         // Thin beams standing up in a fan, and the lamps they come from.
@@ -118,9 +119,9 @@ pub fn arena(b: &mut Builder) -> Rig {
             let lean = s * (-34.0 + 15.0 * k as f32);
             let c = [first, second, own[0], third, first][k];
             let act = [Moves::Sweep as u32 as f32, k as f32 * 0.55 + if s > 0.0 { PI } else { 0.0 }, 0.16, 0.8 + 0.4 * b.energy];
-            b.air(Air::Beam, kit.ray, How::LIGHT, foot, rz(180.0 + lean), Vec3::new(0.9, 24.0, 0.9), c, 0.32, 1.0).act = act;
+            b.air(Air::Beam, kit.ray, How::LIGHT, foot, rz(180.0 + lean), Vec3::new(0.9, 24.0, 0.9), c, 0.32, 1.0).on(Group::High).act = act;
             b.solid(kit.drum, How::SET, foot - Vec3::Y * 0.12, Quat::IDENTITY, Vec3::new(0.42, 0.26, 0.42), [0.02; 3], [0.02; 3], Stuff::Gloss, 0.5);
-            b.air(Air::Glow, kit.quad, How::LIGHT, foot, Quat::IDENTITY, Vec3::splat(1.5), c, 0.8, 1.0);
+            b.air(Air::Glow, kit.quad, How::LIGHT, foot, Quat::IDENTITY, Vec3::splat(1.5), c, 0.8, 1.0).on(Group::High);
         }
     }
     // The lamps overhead, on a ring.
@@ -133,8 +134,8 @@ pub fn arena(b: &mut Builder) -> Rig {
         let c = [first, mix(first, [1.0; 3], 0.7), second, own[k % 2]][k % 4];
         let act = [Moves::Sweep as u32 as f32, k as f32 * 0.8, 0.42, 0.6 + 0.5 * b.energy];
         b.solid(kit.drum, How::SET, head, Quat::IDENTITY, Vec3::new(0.55, 0.65, 0.55), [0.02; 3], [0.02; 3], Stuff::Gloss, 0.5).act = act;
-        b.air(Air::Glow, kit.quad, How::LIGHT, head - Vec3::Y * 0.4, Quat::IDENTITY, Vec3::splat(1.9), c, 0.9, 1.0);
-        b.air(Air::Beam, kit.ray, How::LIGHT, head, Quat::IDENTITY, Vec3::new(2.9, top + 5.0, 2.6), c, 0.27, 1.0).act = act;
+        b.air(Air::Glow, kit.quad, How::LIGHT, head - Vec3::Y * 0.4, Quat::IDENTITY, Vec3::splat(1.9), c, 0.9, 1.0).on(Group::Beams);
+        b.air(Air::Beam, kit.ray, How::LIGHT, head, Quat::IDENTITY, Vec3::new(2.9, top + 5.0, 2.6), c, 0.27, 1.0).on(Group::Beams).act = act;
     }
 
     // Everybody. Round the back they sit in rows, one above the other, and only their sticks can
@@ -152,7 +153,7 @@ pub fn arena(b: &mut Builder) -> Rig {
         body.side = four(c, 0.0);
         body.mat = [Stuff::Glow as u32 as f32, 0.0, 0.0, 1.35];
         body.fx[1] = 0.35;
-        body.act = [Moves::Lean as u32 as f32, late, 0.62, pace];
+        body.on(Group::Crowd).act = [Moves::Lean as u32 as f32, late, 0.62, pace];
     };
     let seats = Vec3::new(x0, 0.0, back + 10.0);
     for row in 0..11 {
@@ -174,7 +175,7 @@ pub fn arena(b: &mut Builder) -> Rig {
     rig.globals.low[3] = edge;
     let wide = half * 2.0 + 60.0;
     b.solid(kit.cube, How::SET, Vec3::new(x0, -1.5, edge - 0.2), Quat::IDENTITY, Vec3::new(wide, 3.0, 0.4), [0.01; 3], [0.01; 3], Stuff::Gloss, 0.3);
-    b.lamp(kit.cube, Vec3::new(x0, -0.1, edge + 0.01), Quat::IDENTITY, Vec3::new(wide, 0.06, 0.05), own[0], 1.9, 0.6);
+    b.lamp(kit.cube, Vec3::new(x0, -0.1, edge + 0.01), Quat::IDENTITY, Vec3::new(wide, 0.06, 0.05), own[0], 1.9, 0.6).on(Group::Floor);
     folk::crowd(b, Some((x0, half, edge)));
     // Farther back only what they hold up.
     for row in 0..14 {

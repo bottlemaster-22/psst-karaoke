@@ -35,6 +35,8 @@ struct Globals {
     dust: vec4<f32>,      // what is in the air: kind, size, speed, reach
     dust_col: vec4<f32>,
     waves: array<vec4<f32>, 4>, // where something hit the floor (x, z), when, and how hard
+    cues: array<vec4<f32>, 3>,  // how far up each group of lights is
+    hung: vec4<f32>,            // how far down what hangs over the stage is
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -302,6 +304,9 @@ fn place(in: VIn) -> Placed {
             let s = sin(a);
             p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
             n = vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+        } else if (kind > 14.5) {
+            // Drawn up out of the way until its part of the song.
+            shift.y = in.act.z * (1.0 - g.hung[i32(in.act.y + 0.5)]);
         } else if (kind > 13.5) {
             // Held at its foot and leaned from side to side in time.
             let a = sin(3.14159 * (g.beat.y * in.act.w + in.act.y)) * much;
@@ -379,11 +384,20 @@ fn vs_body(in: VIn) -> VOut {
         out.uv = vec3<f32>(0.0, in.uv.y, 1.0);
     }
     out.mat = in.mat;
-    out.mat.w = in.mat.w * (1.0 + in.fx.y * (g.beat.z - 0.35) * step(in.fx.y, 1.0));
+    out.fx = in.fx;
+    // Below zero it is one of a group of lights, and follows the beat besides.
+    if (in.fx.y < 0.0) {
+        let k = i32(-in.fx.y) - 1;
+        let up = g.cues[k / 4][k % 4];
+        out.fx.y = fract(-in.fx.y) / 0.99;
+        out.mat.w = in.mat.w * up;
+        // What isn't lit is dark glass.
+        out.color = vec4<f32>(out.color.rgb * mix(0.2, 1.0, sat(up)), out.color.a * up);
+    }
+    out.mat.w = out.mat.w * (1.0 + out.fx.y * (g.beat.z - 0.35) * step(out.fx.y, 1.0));
     if (in.act.x > 12.5 && in.act.x < 13.5) {
         out.mat.w = out.mat.w * (1.0 + in.act.z * g.song.z * played(in.act.y, in.act.w));
     }
-    out.fx = in.fx;
     out.local = in.pos;
     return out;
 }

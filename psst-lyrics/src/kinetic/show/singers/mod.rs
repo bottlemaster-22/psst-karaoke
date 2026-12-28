@@ -22,7 +22,7 @@ pub use self::{
     dance::Dancer,
     free::{along, freed},
     hues::{before, day, lights, night},
-    part::{look, room, share, Dance, Steps},
+    part::{look, room, share, sung_by, Dance, Steps},
     place::{anew, keeps, settle, tied, Before, Place, Share},
 };
 use self::voice::sing;

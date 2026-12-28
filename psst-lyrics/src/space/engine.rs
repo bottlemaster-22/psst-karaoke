@@ -122,6 +122,9 @@ pub enum Act {
     /// Held at its foot and leaned from side to side: how much later than others, how far, and
     /// how much of the way there and back in a beat.
     Lean = 14,
+    /// Hangs over the stage and comes down for a part of the song: which of the four that do
+    /// (`Globals::hung`), and how far up it is before.
+    Lower = 15,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -328,6 +331,9 @@ pub struct Globals {
     pub dust: [f32; 4],
     pub dust_col: [f32; 4],
     pub waves: [[f32; 4]; 4],
+    /// How far up each group of lights is, and how far down what hangs over the stage.
+    pub cues: [[f32; 4]; 3],
+    pub hung: [f32; 4],
 }
 
 #[repr(C)]

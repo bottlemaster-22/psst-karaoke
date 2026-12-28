@@ -10,6 +10,7 @@ mod camera;
 mod cast;
 mod clay;
 pub mod crew;
+mod desk;
 mod folk;
 mod gear;
 mod kit;
@@ -910,6 +911,7 @@ impl Show {
             g.pool = [focus.x, focus.z, g.pool[2].max(9.0), g.pool[3]];
         }
         g.beat = [air, beats, pulse, bar];
+        (g.cues, g.hung) = desk::Now { film, music, t, mt, heard, hit: hit * motion.min(1.0), calm, steady: options.no_flashes }.levels();
         g.song = [loud, hit, motion.min(1.2) * if heard { 1.0 } else { 0.55 }, (act.seed % 97) as f32];
         let mut waves = 0;
         for s in built.stations[..=index].iter().rev().take(if apart.is_some() { 1 } else { 3 }).filter(|s| s.apart.is_some() == apart.is_some()) {
