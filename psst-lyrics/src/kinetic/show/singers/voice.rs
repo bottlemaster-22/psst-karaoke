@@ -53,10 +53,12 @@ fn vowels(text: &str) -> Vec<u8> {
             }
             '\u{ac00}'..='\u{d7a3}' => out.push(HANGUL[(c as usize - 0xac00) / 28 % 21]),
             // What is written without saying how it sounds has some vowel all the same.
-            c if c.is_alphabetic() && !c.is_ascii() && !matches!(c, '\u{400}'..='\u{52f}' | '\u{c0}'..='\u{24f}') => {
-                if c as u32 >= 0x3400 || i % 2 == 1 {
-                    out.push(b"aiueoao"[c as usize * 7 % 7]);
-                }
+            c if c.is_alphabetic()
+                && !c.is_ascii()
+                && !matches!(c, '\u{400}'..='\u{52f}' | '\u{c0}'..='\u{24f}')
+                && (c as u32 >= 0x3400 || i % 2 == 1) =>
+            {
+                out.push(b"aiueoao"[c as usize % 7]);
             }
             _ => {}
         }
@@ -162,6 +164,9 @@ mod tests {
             assert!(same, "{word}: {heard}, not {told}");
         }
         assert_eq!(vowels("世界").len(), 2);
+        // They are not all the same one.
+        let some: std::collections::HashSet<u8> = vowels("夜空星光電車海風").into_iter().collect();
+        assert!(some.len() > 2, "{some:?}");
     }
 
     #[test]

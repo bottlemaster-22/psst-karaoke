@@ -294,9 +294,9 @@ fn halved(of: &[u8], (w, h): (u32, u32)) -> Vec<u8> {
     for (y, row) in out.chunks_exact_mut(across * 4).enumerate() {
         let (a, b) = (&of[y * 2 * w * 4..][..w * 4], &of[(y * 2 + 1) * w * 4..][..w * 4]);
         for (x, to) in row.chunks_exact_mut(4).enumerate() {
-            for c in 0..4 {
+            for (c, to) in to.iter_mut().enumerate() {
                 let i = x * 8 + c;
-                to[c] = ((a[i] as u32 + a[i + 4] as u32 + b[i] as u32 + b[i + 4] as u32 + 2) / 4) as u8;
+                *to = ((a[i] as u32 + a[i + 4] as u32 + b[i] as u32 + b[i + 4] as u32 + 2) / 4) as u8;
             }
         }
     }

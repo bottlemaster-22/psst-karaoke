@@ -124,7 +124,7 @@ pub fn arena(b: &mut Builder) -> Rig {
         }
         let c = mix(first, second, (a.sin() * 0.5 + 0.5) * 0.8);
         // The same on both sides.
-        let id = (k as i32 * 2 - n + 1).abs();
+        let id = i32::abs(k * 2 - n + 1);
         b.lamp(kit.cube, root + out * len * 0.5, Quat::from_rotation_z(-a), Vec3::new(0.2, len, 0.12), c, 1.15, 0.5).act = [Moves::Bar as u32 as f32, id as f32, 0.8, 0.0];
     }
     b.air(Air::Glow, kit.quad, How::LIGHT, mid - Vec3::Z * 0.6, Quat::IDENTITY, Vec3::new(34.0, 30.0, 1.0), first, 0.2, 1.0);
@@ -306,7 +306,7 @@ pub fn roll(b: &mut Builder) -> Rig {
                 b.lamp(kit.cube, Vec3::new(x, foot + 1.9, z), Quat::IDENTITY, Vec3::new(0.05, 3.85, 0.05), mix(second, [1.0; 3], 0.35), 0.5, 0.25).act = play(z, 1.4);
                 z -= STEP * 4.0;
             }
-            let own = seed ^ (floor * 2 + u32::from(s > 0.0)) * 7919;
+            let own = seed ^ ((floor * 2 + u32::from(s > 0.0)) * 7919);
             let mut z = from - 1.0;
             let mut k = 0;
             while z > to {

@@ -551,14 +551,14 @@ impl Show {
             let st = &mut rest[0];
             let (to, cut) = leaves(st.shot);
             let was = before.last_mut().filter(|b| st.travel != Travel::Cut && b.shot + 1 == st.shot);
-            singers::settle(st, &self.kit, self.aspect, act.seed ^ st.shot as u32 * 31, to, cut, was.map_or(&mut [], |b| &mut b.places));
+            singers::settle(st, &self.kit, self.aspect, act.seed ^ (st.shot as u32 * 31), to, cut, was.map_or(&mut [], |b| &mut b.places));
             let (room, ways) = singers::keeps(st, singers::room(&film.shots[st.shot]), self.aspect);
             clear.extend(room);
             guests.extend(ways);
         }
         for (_, st) in away {
             let (to, cut) = leaves(st.shot);
-            singers::settle(st, &self.kit, self.aspect, act.seed ^ st.shot as u32 * 31, to, cut, &mut []);
+            singers::settle(st, &self.kit, self.aspect, act.seed ^ (st.shot as u32 * 31), to, cut, &mut []);
         }
         guests
     }
