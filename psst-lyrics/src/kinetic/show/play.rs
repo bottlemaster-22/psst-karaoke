@@ -39,9 +39,13 @@ pub struct Now {
 /// How long a word slams for before it lands.
 const SLAM: f32 = 0.13;
 const FALL: f32 = -26.0;
+/// How bright the air is behind a word that is lit along its sides.
+const HALO: f32 = 0.24;
 /// How long a die takes over a quarter turn, and a column to its next side.
 const ROLL: f32 = 0.32;
 const TURN: f32 = 0.46;
+/// How long after its last sound a word is still being read.
+const READ: f32 = 0.24;
 
 /// How far a die of size `high` has rolled `a` after it began, 0..1, and how high that lifts it.
 fn rolled(a: f32, high: f32) -> (f32, f32) {
@@ -62,6 +66,18 @@ fn tumbled(seed: u32, turn: Quat, middle: Vec3, u: f32) -> Mat4 {
 
 fn mix3(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| lerp(a[i], b[i], k))
+}
+
+/// How far round a word that spins has gone at `t`: it swings to the front as it is sung, stays
+/// there for as long as it lasts, and only when it has been read goes round once, with its back
+/// to the reader on the way.
+fn spun(p: &Piece, t: f32) -> f32 {
+    turned_about(t - p.on, t - p.sung - p.hold.clamp(0.2, 2.5) - READ)
+}
+
+/// The same `a` after it set off and `over` after it has been read.
+fn turned_about(a: f32, over: f32) -> f32 {
+    -0.6 * (1.0 - springy(a * 1.1)) + std::f32::consts::TAU * smooth(over / 0.8)
 }
 
 /// Strikes, stutters, and burns steady. Lit from the first frame, so the word is there the
@@ -219,9 +235,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
     let mut frost = 0.0;
     if !still {
         match p.fx {
-            Fx::Spin => {
-                whole *= Mat4::from_rotation_y(std::f32::consts::TAU * (1.0 - out(a / 0.75)));
-            }
+            Fx::Spin => whole *= Mat4::from_rotation_y(spun(p, now.t)),
             Fx::Stretch => {
                 // The held note pulls it wide and drives its body out of the page.
                 let k = smooth(a / p.hold.clamp(0.4, 3.0));
@@ -255,7 +269,8 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
         if p.strong && frost == 0.0 && a > 0.2 {
             let bar = now.bar * move_.min(1.0);
             whole *= Mat4::from_translation(Vec3::Z * h * 0.16 * bar) * Mat4::from_scale(Vec3::splat(1.0 + 0.035 * now.beat * move_.min(1.0) + 0.03 * bar));
-            light *= 1.0 + (0.08 + 0.42 * vivid(p.finish.face)) * bar;
+            // One lit along its sides keeps still, or its gaps close.
+            light *= 1.0 + if p.finish.rimmed() { 0.08 } else { 0.08 + 0.42 * vivid(p.finish.face) } * bar;
         }
     }
     let mut act = Vec3::ZERO;
@@ -331,6 +346,14 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
         if body.fx[0] < 1.0 {
             list.push(kit.cube, how, body);
         }
+    }
+    if p.finish.rimmed() && u <= 0.0 && gone < 1.0 {
+        // The light its sides throw on the air behind it.
+        let size = Vec3::new(w + h * 1.6, h * 2.5, 1.0);
+        let mut halo = Body::new(Mat4::from_translation(slid) * p.place * whole * Mat4::from_translation(Vec3::Z * (-deep - 0.1)) * Mat4::from_scale(size));
+        halo.color = [p.finish.side[0].min(1.0), p.finish.side[1].min(1.0), p.finish.side[2].min(1.0), HALO * (finish.glow / p.finish.glow.max(0.01)).min(1.2) * (1.0 - gone)];
+        halo.mat = [Air::Glow as u32 as f32, 1.0, 0.0, 0.0];
+        list.push(kit.quad, How::CLEAR, halo);
     }
     for (j, l) in p.word.letters.iter().enumerate() {
         let Some(mesh) = letters.mesh(engine, l.glyph, p.make()) else { continue };
@@ -513,7 +536,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
         };
         let m = Mat4::from_translation(slid) * thrown * p.place * whole * moved * letter;
         let mut body = finish.body(m);
-        body.fx = [o.gone, if finish.glow > 0.0 && p.strong { 0.35 * vivid(finish.face) } else { 0.0 }, 0.0, rand(p.seed, k + 60) * 9.0];
+        body.fx = [o.gone, if finish.glow > 0.0 && p.strong && !p.finish.rimmed() { 0.35 * vivid(finish.face) } else { 0.0 }, 0.0, rand(p.seed, k + 60) * 9.0];
         if melt > 0.0 {
             body.fx[0] = 1.0 + melt;
         }
@@ -533,7 +556,7 @@ pub fn piece(p: &Piece, now: &Now, kit: &Kit, letters: &mut Letters, engine: &mu
             let step = p.trail.1 * c as f32 * k + sway;
             let mut copy = finish.body(p.place * Mat4::from_translation(step) * whole * moved * letter * Mat4::from_scale(Vec3::new(1.0, 1.0, 0.5)));
             // Every other one in the colour of the sides, all of them fading back.
-            let own = if c % 2 == 0 { finish.face } else { finish.side };
+            let own = if c % 2 == 0 || p.finish.rimmed() { finish.face } else { finish.side };
             let tone = mix3(own, now.ground, 0.18 + 0.7 * far);
             copy.color = [tone[0], tone[1], tone[2], 1.0];
             copy.side = [tone[0] * 0.6, tone[1] * 0.6, tone[2] * 0.6, 0.0];
@@ -727,6 +750,8 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
         gone = 1.0 - sat(a / 0.3);
     } else {
         match p.come {
+            // Up from as far down as it is told, and no farther than its place.
+            Come::Rise if p.from.y < 0.0 => place = Mat4::from_translation(p.from * (1.0 - out(a / 0.36))) * place,
             Come::Rise | Come::Grow => {
                 let k = past(a / 0.5);
                 place = Mat4::from_translation(Vec3::Y * -(size.y + 0.6) * (1.0 - k)) * place;
@@ -837,8 +862,25 @@ pub fn busy_until(p: &Piece) -> f32 {
         Fx::None => 0.0,
         Fx::Explode => p.hold.clamp(0.55, 1.6) + 1.2,
         Fx::Stretch => p.hold.min(3.0),
+        Fx::Spin => p.sung - p.on + p.hold.clamp(0.2, 2.5) + READ + 0.85,
         Fx::Melt | Fx::Burn | Fx::Wave => p.hold.min(2.5) + 2.0,
         _ => p.hold.min(2.0) + 0.8,
     };
     p.on + f32::max(come, fx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A word that spins faces the reader for as long as it is sung and read, and ends as it was.
+    #[test]
+    fn nothing_turns_its_back_while_it_is_sung() {
+        for k in 0..100 {
+            let a = k as f32 * 0.02;
+            assert!(turned_about(a, a - 2.0).abs() < 0.62);
+        }
+        assert!(turned_about(2.4, 0.4) > 2.5);
+        assert!((turned_about(3.0, 1.0) - std::f32::consts::TAU).abs() < 1e-3);
+    }
 }

@@ -76,6 +76,22 @@ impl Word {
     pub fn mid(&self) -> Vec2 {
         Vec2::new((self.ink[0] + self.ink[2]) * 0.5, (self.ink[1] + self.ink[3]) * 0.5)
     }
+
+    fn shift(&mut self, x: f32) {
+        for l in &mut self.letters {
+            l.at.x += x;
+            l.mid.x += x;
+        }
+        self.ink[0] += x;
+        self.ink[2] += x;
+    }
+
+    /// Goes on with `other`.
+    fn add(&mut self, other: Word) {
+        let (a, b) = (self.ink, other.ink);
+        self.ink = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+        self.letters.extend(other.letters);
+    }
 }
 
 /// What a typeface measures.
@@ -137,7 +153,7 @@ impl Letters {
 
     /// How high the capitals of `face` stand.
     fn latin(&mut self, text: &mut TextEngine, face: Face) -> f32 {
-        self.set(text, face, "H", 1.0, 0.0).map_or(0.7, |w| w.ink[3].max(0.2))
+        self.set(text, face, "H", 1.0, 0.0).map_or(0.7, |w| w.0.ink[3].max(0.2))
     }
 
     /// For a face whose letters fill squares, where those stand from the line and how high
@@ -147,13 +163,16 @@ impl Letters {
             return None;
         }
         let of = if matches!(face, Face::BlackHan | Face::SongMyung) { "한" } else { "国" };
-        let ink = self.set(text, face, of, 1.0, 0.0)?.ink;
+        let ink = self.set(text, face, of, 1.0, 0.0)?.0.ink;
         Some((ink[1], (ink[3] - ink[1]).max(0.2)))
     }
 
     /// `shown` in `face`, or in one like it that has the letters, as large as `face` would
     /// have them.
     fn cut(&mut self, text: &mut TextEngine, face: Face, shown: &str) -> Option<Word> {
+        if let Some(near) = near(face, shown) {
+            return self.patched(text, face, near, shown);
+        }
         let own = face.speaking(shown);
         let square = self.square(text, own).filter(|_| shown.chars().any(tongue::broad));
         let (foot, high) = square.unwrap_or_else(|| (0.0, self.latin(text, own)));
@@ -163,12 +182,44 @@ impl Letters {
             // Capitals among characters are a little lower than those are.
             self.sizes(text, face).cap * if square.is_none() && face.square() { 0.9 } else { 1.0 } / high
         };
-        self.set(text, own, shown, scale, -foot * scale)
+        self.set(text, own, shown, scale, -foot * scale).map(|w| w.0)
     }
 
-    /// `shown` in `face`, `scale` times as large and `up` from the line.
-    fn set(&mut self, text: &mut TextEngine, face: Face, shown: &str, scale: f32, up: f32) -> Option<Word> {
-        let (shaped, _) = text.shape(shown, face.family(), face.italic(), Weight(face.weight()));
+    /// `shown` in `near`, as large as `face` would have it, where that lacks a character or two:
+    /// one it has in another form is written that way, and only what is left then is borrowed.
+    fn patched(&mut self, text: &mut TextEngine, face: Face, near: Face, shown: &str) -> Option<Word> {
+        let high = self.sizes(text, face).cap;
+        let mut runs: Vec<(Face, String)> = Vec::new();
+        for c in shown.chars() {
+            let (own, c) = match written(near, c) {
+                Some(c) => (near, c),
+                None => SQUARE.iter().find_map(|f| Some((*f, written(*f, c)?))).unwrap_or((Face::Han, c)),
+            };
+            match runs.last_mut().filter(|r| r.0 == own) {
+                Some(run) => run.1.push(c),
+                None => runs.push((own, c.to_string())),
+            }
+        }
+        let mut word: Option<Word> = None;
+        let mut x = 0.0;
+        for (own, run) in runs {
+            let (foot, tall) = self.square(text, own).unwrap_or((0.0, 0.8));
+            let scale = high / tall;
+            let Some((mut part, wide)) = self.set(text, own, &run, scale, -foot * scale) else { continue };
+            part.shift(x);
+            x += wide;
+            match &mut word {
+                Some(word) => word.add(part),
+                None => word = Some(part),
+            }
+        }
+        word
+    }
+
+    /// `shown` in `face`, `scale` times as large and `up` from the line, and where what follows
+    /// it would begin.
+    fn set(&mut self, text: &mut TextEngine, face: Face, shown: &str, scale: f32, up: f32) -> Option<(Word, f32)> {
+        let (shaped, wide) = text.shape(shown, face.family(), face.italic(), Weight(face.weight()));
         let scale = (scale * 1000.0).round() / 1000.0;
         let mut word = Word {
             letters: Vec::with_capacity(shaped.len()),
@@ -195,7 +246,7 @@ impl Letters {
                 half: Vec2::new((b[2] - b[0]) * 0.5, (b[3] - b[1]) * 0.5),
             });
         }
-        (!word.letters.is_empty()).then_some(word)
+        (!word.letters.is_empty()).then_some((word, wide * scale))
     }
 
     fn glyph(&mut self, text: &mut TextEngine, face: Face, key: CacheKey, scale: f32) -> Option<u32> {
@@ -326,6 +377,35 @@ impl Letters {
     }
 }
 
+/// The faces that have Chinese characters, the heavy ones first.
+const SQUARE: [Face; 4] = [Face::Dela, Face::Reggae, Face::Kaisei, Face::DotGothic];
+
+/// How `face` can write `c`: as it is, or in its older, newer or simplified form.
+fn written(face: Face, c: char) -> Option<char> {
+    let mut buf = [0u8; 4];
+    let mut has = |c: char| !tongue::broad(c) || !c.is_alphanumeric() || face.covers(c.encode_utf8(&mut buf)) > 0.5;
+    if has(c) {
+        Some(c)
+    } else {
+        tongue::forms(c).find(|c| has(*c))
+    }
+}
+
+/// For a word with characters `face` cannot write as they are, the face it is to be set in all
+/// the same: itself, or the one most like it, as long as that has most of the word.
+fn near(face: Face, shown: &str) -> Option<Face> {
+    if matches!(face, Face::Han | Face::Emoji) || !shown.chars().any(tongue::broad) {
+        return None;
+    }
+    let own = if face.square() { face } else { face.speaking(shown) };
+    if own != Face::Han && own.covers(shown) == 1.0 {
+        return None;
+    }
+    let near = if own == Face::Han { face.speaking("国") } else { own };
+    let (all, has) = shown.chars().filter(|c| tongue::broad(*c)).fold((0, 0), |(all, has), c| (all + 1, has + usize::from(written(near, c).is_some())));
+    (has * 2 >= all).then_some(near)
+}
+
 /// The word as shown: sentence punctuation trimmed from its ends, capitals for faces set in
 /// capitals. Symbols that belong to the word stay: $uicideboy$, #1, 100%, A$AP.
 pub fn shown(face: Face, raw: &str) -> String {
@@ -381,6 +461,23 @@ mod tests {
                 assert!(at.y - r >= ink[1] - 1e-3 && at.y + r <= ink[3] + 1e-3, "{face:?}: {at} {r} in {ink:?}");
             }
         }
+    }
+
+    /// A character a face lacks is written another way, or it alone is borrowed.
+    #[test]
+    fn one_character_missing_changes_no_other() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let mut letters = Letters::default();
+        let mut of = |face, word: &str| letters.word(&mut text, face, word).unwrap().letters.iter().map(|l| l.glyph).collect::<Vec<_>>();
+        for face in SQUARE {
+            assert_eq!(of(face, "电波"), of(face, "電波"), "{face:?}");
+            assert_eq!(of(Face::Anton, "电波"), of(Face::Anton, "電波"));
+        }
+        assert_eq!(of(Face::Kaisei, "淚"), of(Face::Kaisei, "涙"));
+        // Only one of them has the last one here, whichever way it is written.
+        let (whole, borrowed) = (of(Face::Kaisei, "夜空"), of(Face::Kaisei, "夜芮"));
+        assert_eq!((whole[0], borrowed.len()), (borrowed[0], 2));
+        assert_ne!(whole[1], borrowed[1]);
     }
 
     #[test]

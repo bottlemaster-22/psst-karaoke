@@ -224,10 +224,10 @@ impl Genre {
             Genre::Soul => of(&[DmSerif], &[Abril], &[Inter, DmSerifItalic], Sacramento),
             Genre::Emo => of(&[BarlowCondensed], &[PermanentMarker], &[SpecialElite], Caveat),
             Genre::Indie => of(&[Abril, Shrikhand, Poppins], &[Shrikhand], &[DmSerifItalic, SpecialElite], Pacifico),
-            Genre::Bass => of(&[Unbounded, BarlowCondensed], &[RubikGlitch, Unbounded], &[Vt323, SpaceMono], Vt323),
-            Genre::Vocaloid => of(&[RubikMono, Poppins], &[Bangers], &[Poppins, Vt323], Bangers),
+            Genre::Bass => of(&[Unbounded, BarlowCondensed], &[RubikGlitch, Unbounded], &[SpaceMono], Vt323),
+            Genre::Vocaloid => of(&[RubikMono, RubikMono, Poppins], &[Bangers], &[Poppins], Bangers),
             Genre::Kpop => of(&[Unbounded], &[Syne], &[Poppins], Pacifico),
-            Genre::Hyperpop => of(&[Syne, Unbounded], &[RubikWet, RubikGlitch], &[Vt323], RubikGlitch),
+            Genre::Hyperpop => of(&[Syne, Unbounded], &[RubikWet, RubikGlitch], &[BarlowCondensed], RubikGlitch),
             Genre::Club => of(&[ArchivoBlack, Unbounded], &[Unbounded], &[SpaceMono, Inter], Monoton),
             Genre::ArtPop => of(&[Syne], &[Syne], &[DmSerifItalic], Caveat),
             Genre::Dream => of(&[DmSerif], &[DmSerifItalic], &[Inter], Sacramento),
@@ -235,7 +235,7 @@ impl Genre {
             Genre::Punk => of(&[Anton], &[PermanentMarker, RubikGlitch], &[SpecialElite], PermanentMarker),
             Genre::Metal => of(&[Cinzel, Anton], &[Fraktur, Pirata], &[Cinzel], Fraktur),
             Genre::Rock => of(&[Anton, Abril], &[Abril], &[SpecialElite, DmSerifItalic], PermanentMarker),
-            Genre::Synthwave => of(&[Unbounded], &[Monoton, Unbounded], &[Vt323, SpaceMono], Pacifico),
+            Genre::Synthwave => of(&[Unbounded], &[Monoton, Unbounded], &[SpaceMono], Pacifico),
             Genre::Folk => of(&[YoungSerif, Abril], &[Abril], &[SpecialElite, DmSerifItalic], Caveat),
             Genre::Jazz => of(&[Abril, Playfair], &[Playfair], &[DmSerifItalic], Sacramento),
             Genre::Score => of(&[Cinzel], &[Playfair], &[DmSerifItalic], Sacramento),
@@ -1497,6 +1497,8 @@ mod tests {
         let mut seen = HashSet::new();
         for g in Genre::ALL {
             let t = g.typo();
+            // Letters of a few dots are nothing to read when they are small.
+            assert!(!t.small.contains(&Face::Vt323), "{g:?} has its small words in dots");
             let key = format!("{:?}{:?}{:?}{:?}", t.big, t.key, t.small, t.flair);
             assert!(seen.insert(key), "{g:?} is set like another");
             assert!(!g.things().is_empty() && !g.looks().is_empty());

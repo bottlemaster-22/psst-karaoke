@@ -387,7 +387,7 @@ fn normalize(text: &str) -> String {
         .join(" ")
 }
 
-/// The word a page is built on: a word that matters, the longest of them.
+/// The word a page is built on: a word that matters, the longest of them, and never a particle.
 fn key_word(words: &[Word]) -> usize {
     let score = |w: &Word| {
         let letters: usize = w.text.chars().filter(|c| c.is_alphanumeric()).map(|c| 1 + tongue::broad(c) as usize).sum();
@@ -400,6 +400,9 @@ fn key_word(words: &[Word]) -> usize {
         }
         if w.aside {
             s -= 10.0;
+        }
+        if w.tie == Tie::Tail {
+            s -= 20.0;
         }
         s
     };
@@ -436,12 +439,47 @@ pub fn dress(film: &mut Film, cover: Option<&Cover>, seed: u64, vivid: f32) {
         (None, Some(genre)) => typo_of(genre, &mut rng),
         (None, None) => typo_for(film.look, film.mood, &mut rng),
     };
-    speak(film);
+    speak(film, &mut Rng::new(seed ^ 0x5E7_1FACE));
+    settle_ties(film);
     plan_pages(film, &mut rng);
 }
 
+/// A particle hangs from the word before it and says nothing by itself: it is never loud, and
+/// one that begins a line has nothing to hang from.
+fn settle_ties(film: &mut Film) {
+    for shot in &mut film.shots {
+        let all = shot.answers();
+        for line in shot.lines() {
+            let words = &mut shot.words[line];
+            if let Some(first) = words.iter_mut().find(|w| all || !w.aside).filter(|w| w.tie == Tie::Tail) {
+                first.tie = Tie::Free;
+                first.small = true;
+            }
+            for w in words.iter_mut().filter(|w| w.tie == Tie::Tail) {
+                (w.small, w.emphasis, w.fx) = (true, false, Fx::None);
+            }
+        }
+    }
+}
+
+/// The two faces a song in Japanese is set in: one for its words and one for the word a line is
+/// built on. Fat ones for loud songs, one cut with a brush among them for rough ones, and for
+/// quiet ones the one with thick and thin.
+fn japanese(genre: Option<Genre>, look: Look, mood: Mood, rng: &mut Rng) -> (Face, Face) {
+    use Face::*;
+    use Genre::*;
+    let quiet = matches!(look, Look::Dream | Look::Editorial | Look::Film) || matches!(genre, Some(Soul | ArtPop | Dream | Folk | Jazz | Score));
+    let rough = mood == Mood::Grim || matches!(genre, Some(Phonk | Trap | Emo | Bass | Punk | Metal | Rock));
+    let sets: &[(Face, Face)] = match () {
+        _ if quiet => &[(Kaisei, Dela), (Kaisei, Reggae), (Dela, Kaisei)],
+        _ if rough => &[(Dela, Reggae), (Reggae, Dela), (Reggae, Kaisei)],
+        _ => &[(Dela, Reggae), (Dela, Kaisei), (Reggae, Dela), (Kaisei, Dela), (Dela, DotGothic)],
+    };
+    sets[rng.below(sets.len())]
+}
+
 /// Where the film's faces lack the song's letters, others like them take their places.
-fn speak(film: &mut Film) {
+fn speak(film: &mut Film, rng: &mut Rng) {
     let words = || film.shots.iter().flat_map(|s| s.words.iter().chain(&s.adlibs));
     let mut letters: Vec<char> = words().flat_map(|w| w.text.chars()).filter(|c| c.is_alphanumeric() && !c.is_ascii()).collect();
     // By how often they come, not by how many there are: one name in another script is no
@@ -453,14 +491,20 @@ fn speak(film: &mut Film) {
     letters.sort_unstable();
     letters.dedup();
     let said: String = letters.into_iter().collect();
+    let own = (film.tongue == Tongue::Japanese).then(|| japanese(film.genre, film.look, film.mood, rng));
     let typo = &mut film.typo;
-    let apart = typo.small != typo.big;
-    for face in [&mut typo.big, &mut typo.key, &mut typo.small, &mut typo.flair] {
-        *face = face.speaking(&said);
-    }
-    // Small words are still to be another face than the big ones: with thick and thin.
-    if apart && typo.small == typo.big {
-        typo.small = Face::Playfair.speaking(&said);
+    // A character missing here and there is written another way or borrowed.
+    if let Some((words, key)) = own.filter(|(a, b)| a.covers(&said).min(b.covers(&said)) > 0.9) {
+        (typo.big, typo.small, typo.key, typo.flair) = (words, words, key, key);
+    } else {
+        let apart = typo.small != typo.big;
+        for face in [&mut typo.big, &mut typo.key, &mut typo.small, &mut typo.flair] {
+            *face = face.speaking(&said);
+        }
+        // Small words are still to be another face than the big ones: with thick and thin.
+        if apart && typo.small == typo.big {
+            typo.small = Face::Playfair.speaking(&said);
+        }
     }
     if film.tongue != Tongue::English || typo.big == Face::Han {
         log::info!("Dynamic Lyrics: words in {:?}, set in {:?}, {:?} and {:?}", film.tongue, typo.big, typo.key, typo.small);
@@ -493,7 +537,7 @@ fn soft(film: &Film) -> bool {
 /// The word a heavy line turns on: its heaviest, the later one of equals.
 fn heaviest_word(words: &[Word], tongue: Tongue) -> usize {
     let mut best = (key_word(words), 0.0f32);
-    for (i, w) in words.iter().enumerate().filter(|(_, w)| !w.aside) {
+    for (i, w) in words.iter().enumerate().filter(|(_, w)| !w.aside && w.tie != Tie::Tail) {
         let g = lexicon::gravity(tongue.key(&w.text));
         if g <= 0.0 {
             continue;
@@ -799,5 +843,36 @@ mod tests {
         };
         let s = scheme_for(Look::Neon, 0.7, Some(grey), &mut rng);
         assert_eq!(s.bg, rgb(0x050505));
+    }
+
+    /// Songs in Japanese are set in two faces that go together, not all of them in the same two,
+    /// and quiet ones in others than rough ones.
+    #[test]
+    fn japanese_songs_have_faces_of_their_own() {
+        let mut seen = std::collections::HashSet::new();
+        for genre in Genre::ALL.into_iter().map(Some).chain([None]) {
+            for look in [Look::Poster, Look::Dream, Look::Neon] {
+                for seed in 0..12 {
+                    let (words, key) = japanese(genre, look, Mood::Hype, &mut Rng::new(seed));
+                    assert!(words != key && words.square() && key.square());
+                    // Letters of a few dots are for one huge word, not for all of them.
+                    assert!(words != Face::DotGothic);
+                    seen.insert((words, key));
+                }
+            }
+        }
+        assert!(seen.len() >= 6, "{seen:?}");
+        let of = |genre| (0..40).map(|seed| japanese(Some(genre), Look::Poster, Mood::Hype, &mut Rng::new(seed)).0).collect::<std::collections::HashSet<_>>();
+        assert!(of(Genre::Vocaloid).len() > 1);
+        assert!(!of(Genre::Folk).contains(&Face::Reggae) && !of(Genre::Metal).contains(&Face::Kaisei));
+    }
+
+    /// The word a line is built on is one that says something.
+    #[test]
+    fn no_line_is_built_on_a_particle() {
+        let word = |text: &str, tie| Word::plain(text, tie, tie == Tie::Tail, 0.0, 0.4);
+        let words = [word("空", Tie::Free), word("からこそ", Tie::Tail), word("へ", Tie::Tail)];
+        assert_eq!(key_word(&words), 0);
+        assert_eq!(heaviest_word(&words, Tongue::Japanese), 0);
     }
 }

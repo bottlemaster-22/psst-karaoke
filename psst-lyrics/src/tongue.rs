@@ -250,12 +250,18 @@ impl Tongue {
         }
     }
 
-    /// `text` as the words it is set in, each with how it follows the one before.
+    /// `text` as the words it is set in, each with how it follows the one before. A particle
+    /// right after a space goes with the word before that, as in 3 で飛ぶ.
     pub fn split(self, text: &str) -> Vec<(&str, Tie)> {
         let mut out = Vec::new();
         for token in text.split_whitespace() {
             for (k, (part, trails)) in self.parts(token).into_iter().enumerate() {
-                out.push((part, if k == 0 { Tie::Free } else if trails { Tie::Tail } else { Tie::Joined }));
+                let tie = match k {
+                    _ if trails => Tie::Tail,
+                    0 => Tie::Free,
+                    _ => Tie::Joined,
+                };
+                out.push((part, tie));
             }
         }
         out
@@ -293,10 +299,10 @@ impl Tongue {
             Phrases::Chinese
         };
         let mut cuts = model.breaks(token);
-        // Latin words in between stand by themselves.
+        // Latin words in between stand by themselves; a number stays with what it counts.
         let chars: Vec<(usize, char)> = token.char_indices().collect();
         for pair in chars.windows(2) {
-            let latin = |c: char| c.is_alphanumeric() && (c as u32) < 0x250;
+            let latin = |c: char| c.is_alphabetic() && (c as u32) < 0x250;
             if latin(pair[0].1) != latin(pair[1].1) && pair[0].1.is_alphanumeric() && pair[1].1.is_alphanumeric() {
                 cuts.push(pair[1].0);
             }
@@ -305,6 +311,9 @@ impl Tongue {
         cuts.push(token.len());
         cuts.sort_unstable();
         cuts.dedup();
+        if japanese {
+            mend(token, &mut cuts);
+        }
         let mut parts: Vec<(&str, bool)> = Vec::new();
         let mut from = 0;
         for w in cuts.windows(2) {
@@ -321,6 +330,7 @@ impl Tongue {
             }
             from = w[1];
             match particle(part).filter(|_| japanese) {
+                Some(0) => parts.push((part, !parts.is_empty() || trailing(part))),
                 Some(at) => parts.extend([(&part[..at], false), (&part[at..], true)]),
                 None => parts.push((part, false)),
             }
@@ -352,16 +362,83 @@ impl Tongue {
 }
 
 /// Where a phrase of Japanese comes apart into its word and the particle at its end: 夜|の,
-/// ネオン|が. Endings of verbs stay: 揺れて.
+/// ネオン|が. Right at its start when it is nothing but one. Endings of verbs stay: 揺れて.
 fn particle(phrase: &str) -> Option<usize> {
     const PARTICLES: [&str; 40] = [
         "の", "を", "が", "は", "に", "へ", "と", "で", "も", "や", "な", "から", "まで", "だけ", "より", "って", "には", "では", "とは", "へと", "でも", "との", "への", "からの", "までも", "だけが", "だけの", "だけを", "だけは", "なら", "さえ", "しか", "こそ",
         "ほど", "など", "にも", "とも", "のに", "ので", "だ",
     ];
-    let end = phrase.trim_end_matches(|c: char| !c.is_alphanumeric()).len();
-    let kana = |c: char| matches!(c, '\u{3041}'..='\u{309f}');
-    let at = phrase[..end].char_indices().rev().take_while(|(_, c)| kana(*c)).last()?.0;
-    (at > 0 && PARTICLES.contains(&&phrase[at..end])).then_some(at)
+    let phrase = phrase.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let at = phrase.char_indices().rev().take_while(|(_, c)| hiragana(*c)).last()?.0;
+    (PARTICLES.contains(&&phrase[at..]) && !WHOLE.split(' ').any(|word| phrase.ends_with(word))).then_some(at)
+}
+
+/// Whether a particle by itself hangs from what was said before it. The others can begin a
+/// phrase as well: でも is "but", なら "then", より "more".
+fn trailing(particle: &str) -> bool {
+    !["でも", "なら", "より"].contains(&particle.trim_end_matches(|c: char| !c.is_alphanumeric()))
+}
+
+fn hiragana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{309f}')
+}
+
+/// Words of Japanese, or as much of them as tells, which the models take for two.
+const WHOLE: &str = "独り占め 独りぼっち 一人ぼっち 二人ぼっち 独りきり 一人きり 二人きり 独りよがり 独り善がり 一人暮らし 笑い 笑い声 笑い話 笑い者 笑い方 笑い泣き 泣き笑い 作り笑い 追い風 向かい風 迷い子 迷い道 迷い猫 歌い手 占い師 願い事 決まり事 決まり文句 誘い文句 口説き文句 結び目 間違い 間違い探し 言い伝え 狂い咲き 返り咲き 殴り書き 走り書き 散り散り 成り行き 成れの果て 通り掛かり 立ち入り禁止 光り輝 舞い踊 奏で合 奏で続 巡り会 巡り逢 語り明か 踊り明か 歌い明か 解き明か 打ち明け 恋い焦がれ 死にた 死にそう 死に際 死に物狂い 終わりのない 終わり無き 限り有る 果てのない 手のひら 夢見がち 夢うつつ 夜空 夜更かし 夜もすがら 夜な夜な 瞬く間 昔話 明後日 空模様 想い出 もう一度 もう一回 何度でも いつまでも どこまでも それでも ああ";
+
+/// Whether `left`, the stem of a verb, goes on in `right`, a verb that makes one word with it:
+/// 乗り|越える, 切り|裂いて.
+fn goes_on(left: &str, right: &str) -> bool {
+    /// What the second half of such a word is written with.
+    const SECOND: &str = "出込上下合続返越過切抜去落裂響散止留回付着立直戻始終尽放離取寄添詰重狂乱荒降注渡消残殺倒崩潰砕締当入掛継混沈誇起払捨占慣忘張延替換変積刻開拓求転破壊果疲飽焦交動";
+    /// Verbs whose stem ends in い. After any other character that ends an adjective: 赤い.
+    const IN_I: &str = "思想追言買笑戦願迷食使拾誘払問酔歌唄狂舞吸洗争縫這漂疑救祝負競添従通呪誓揃纏抗奪失襲装覆囲狙向違伝交恋";
+    /// What stands before a verb without being one: 少し, 再び, 独り, 例え.
+    const OTHER: &str = "少再独例何誰此其彼暫周";
+    const LONGEST: usize = 10;
+    let kana = left.chars().rev().take_while(|c| hiragana(*c)).count();
+    let mut end = left.chars().rev();
+    let (Some(last), Some(head)) = (end.next(), end.nth(kana.max(1) - 1)) else { return false };
+    let stem = (1..=3).contains(&kana)
+        && han(head)
+        && !OTHER.contains(head)
+        && if last == 'い' { IN_I.contains(head) } else { "きぎしじちにびみりえけげせねべめれ".contains(last) }
+        && !["たり", "だり", "きり", "だけ", "さえ", "より"].iter().any(|e| left.ends_with(e))
+        && particle(left).is_none();
+    let mut next = right.chars();
+    let verb = match (next.next(), next.next()) {
+        (Some('ゆ'), Some(c)) => "きくけこ".contains(c),
+        (Some(a), Some(b)) => SECOND.contains(a) && hiragana(b) && particle(right).is_none(),
+        _ => false,
+    };
+    stem && verb && left.chars().count() + right.chars().count() <= LONGEST
+}
+
+/// Takes back those of `cuts`, among them both ends of `token`, that go through a word.
+fn mend(token: &str, cuts: &mut Vec<usize>) {
+    for word in WHOLE.split(' ') {
+        for (at, _) in token.match_indices(word) {
+            cuts.retain(|&c| c <= at || c >= at + word.len());
+        }
+    }
+    // "Ah" stands by itself before what it is about.
+    const AH: &str = "ああ";
+    if token.strip_prefix(AH).and_then(|rest| rest.chars().next()).is_some_and(|c| unspaced(c) && !hiragana(c) && c != 'ー') {
+        cuts.insert(1, AH.len());
+        cuts.dedup();
+    }
+    let mut k = 1;
+    while k + 1 < cuts.len() {
+        let (left, right) = (&token[cuts[k - 1]..cuts[k]], &token[cuts[k]..cuts[k + 1]]);
+        // One kana that is no particle is the end of the word before it: よ, ね, か.
+        let mut said = right.chars().filter(|c| c.is_alphanumeric());
+        let end = matches!((said.next(), said.next()), (Some(c), None) if hiragana(c)) && particle(right).is_none();
+        if end || goes_on(left, right) {
+            cuts.remove(k);
+        } else {
+            k += 1;
+        }
+    }
 }
 
 fn han(c: char) -> bool {
@@ -432,6 +509,15 @@ pub fn beats(word: &str) -> Option<f32> {
 
 /// Traditional characters that are common in songs, each followed by its simplified form.
 const SIMPLER: &str = "愛爱 淚泪 夢梦 風风 飛飞 雲云 電电 話话 車车 馬马 鳥鸟 燈灯 燒烧 煙烟 陽阳 歡欢 樂乐 聽听 聲声 滅灭 熱热 藍蓝 紅红 綠绿 亂乱 傷伤 獄狱 閃闪 槍枪 錢钱 鑽钻 靈灵 寶宝 們们 這这 沒没 會会 還还 過过 讓让 給给 對对 從从 為为 來来 裡里 裏里 說说 個个 時时 間间 開开 關关 無无 後后 頭头 見见 覺觉 誰谁 離离 難难 遠远 盡尽 舊旧 歲岁 國国 與与 嗎吗 麼么 樣样 現现 氣气 華华 運运 轉转 鐘钟 顏颜 臉脸 淺浅 滿满 記记 憶忆 憂忧 戀恋 戰战 鬥斗 劍剑 龍龙 島岛 橋桥 樓楼 牆墙 窗窗 門门 陰阴 雙双 吶呐 羅罗 碎碎 蘭兰 葉叶 黃黄 銀银 鐵铁 醫医 藥药 壞坏 歸归 聯联 認认 識识 語语 讀读 寫写 畫画 幾几 處处 邊边 進进 遲迟 醉醉 單单 獨独 靜静 飄飘 餘余 驚惊 體体";
+
+/// Characters that are written otherwise in Japan than elsewhere: there, the traditional way and
+/// the simplified one, where they differ.
+const FORMS: &str = "涙淚泪 緑綠绿 説說说 歳歲岁 発發发 気氣气 桜櫻樱 戦戰战 楽樂乐 帰歸归 変變变 戻戾 駅驛驿 辺邊边 竜龍龙 鉄鐵铁 円圓圆 図圖图 広廣广 売賣卖 読讀读 続續续 伝傳传 単單单 厳嚴严 実實实 壊壞坏 聴聽听 対對对 帯帶带 応應应 悪惡恶 択擇择 拡擴扩 撃擊击 数數 暦曆历 栄榮荣 様樣样 権權权 歓歡欢 残殘 毎每 沢澤泽 温溫 滝瀧 満滿满 焼燒烧 猫貓 獣獸兽 県縣县 真眞 礼禮 穏穩稳 窓窗 糸絲丝 経經经 絵繪绘 縄繩绳 繋繫 脳腦脑 臓臟脏 芸藝艺 荘莊庄 蔵藏 虫蟲 蛍螢萤 覚覺觉 触觸 訳譯译 誉譽 譲讓让 豊豐 賛贊赞 軽輕轻 転轉转 酔醉 釈釋释 銭錢钱 鋭銳锐 鎮鎭镇 録錄录 隠隱隐 霊靈灵 頬頰颊 頼賴赖 顔顏颜 顕顯显 験驗验 鶏雞鸡 麺麵 黒黑 黙默 齢齡龄 剣劍剑 両兩两 学學 恵惠 拝拜 斉齊齐 晩晚 湾灣 瀬瀨濑 焔焰 総總总 継繼继 薬藥药 関關关 闘鬥 陥陷 随隨 雑雜杂 髪髮发 奥奧 姫姬 巻卷 徳德 掲揭 査查 歩步 涼凉 渇渴 産產产 稲稻 緒緖绪 縁緣缘 練练 視视 諸诸 贈赠 逓遞递 遅遲迟 郷鄉乡 閲閱阅 頻频 飲飮饮 館馆 騒騷骚 鳴鸣 鴎鷗鸥 東东 聞闻 詩诗 調调 論论 請请 謎谜 貝贝 負负 財财 責责 貴贵 質质 輝辉 輪轮 農农 達达 違违 鋼钢 錆锈 鍵键 鏡镜 長长 閉闭 階阶 際际 霧雾 韻韵 響响 頂顶 順顺 願愿 類类 飢饥 飾饰 駆驅驱 魚鱼 鮮鲜 麗丽 約约 級级 純纯 紙纸 細细 終终 結结 統统 絶絕绝 綺绮 網网 線线 締缔 編编 織织 職职 習习 聖圣 脚腳 腫肿 膚肤 興兴 蒼苍 術术 衝冲 裝装 複复 許许 評评 詞词 誇夸 誘诱 課课 謝谢 護护 讃讚赞 選选 適适 遺遗 郵邮 鄰隣邻 針针 鈴铃 鉛铅 銃铳 鎖锁 鎧铠";
+
+/// How else `c` is written, its form in Japan first.
+pub fn forms(c: char) -> impl Iterator<Item = char> {
+    FORMS.split(' ').chain(SIMPLER.split(' ')).filter(move |group| group.contains(c)).flat_map(str::chars).filter(move |other| *other != c)
+}
 
 fn simpler(c: char) -> Option<char> {
     static MAP: OnceLock<HashMap<char, char>> = OnceLock::new();
@@ -548,6 +634,57 @@ mod tests {
         assert_eq!(ja("今夜はDANCEしよう！"), "今夜 +は DANCE しよう！");
         assert_eq!(ja("「さよなら」"), "「さよなら」");
         assert_eq!(ja("dance"), "dance");
+    }
+
+    /// A word made of two stays whole, and two that only look like one do not become one.
+    #[test]
+    fn compounds_stay_whole() {
+        let ja = |t| split(Tongue::Japanese, t);
+        assert_eq!(ja("夜空を独り占め"), "夜空 +を 独り占め");
+        assert_eq!(ja("壁を乗り越えて"), "壁 +を 乗り越えて");
+        assert_eq!(ja("夜を切り裂いて"), "夜 +を 切り裂いて");
+        assert_eq!(ja("迷い込んだ森"), "迷い込んだ 森");
+        assert_eq!(ja("空が染まりゆく"), "空 +が 染まりゆく");
+        assert_eq!(ja("笑い声が響く"), "笑い声 +が 響く");
+        assert_eq!(ja("二人きりの夜"), "二人きりの 夜");
+        assert_eq!(ja("もう一度だけ"), "もう一度 +だけ");
+        assert_eq!(ja("歌い続けるよ"), "歌い続けるよ");
+        assert_eq!(ja("ああ夜が明ける"), "ああ 夜 +が 明ける");
+        assert_eq!(ja("何度でもやり直せる"), "何度でも やり直せる");
+        assert_eq!(ja("赤い花が散る"), "赤い 花 +が 散る");
+        assert_eq!(ja("少し落ち着いて"), "少し 落ち着いて");
+        assert_eq!(ja("走ったり止まったり"), "走ったり 止まったり");
+        for whole in WHOLE.split(' ') {
+            for text in [whole.to_string(), format!("君と{whole}"), format!("夜空の{whole}")] {
+                let parts = Tongue::Japanese.parts(&text);
+                assert!(parts.iter().any(|p| p.0.contains(whole)), "{whole} in {text}: {parts:?}");
+            }
+        }
+    }
+
+    /// A particle goes with the word before it, whatever that is written in and even after a
+    /// space; what can begin a phrase does so.
+    #[test]
+    fn particles_go_with_the_word_before() {
+        let ties = |t| Tongue::Japanese.split(t).into_iter().map(|(p, tie)| (p.to_string(), tie)).collect::<Vec<_>>();
+        let is = |t, want: &[(&str, Tie)]| assert_eq!(ties(t), want.iter().map(|(p, tie)| (p.to_string(), *tie)).collect::<Vec<_>>());
+        is("3 で飛び出して", &[("3", Tie::Free), ("で", Tie::Tail), ("飛び出して", Tie::Joined)]);
+        is("3で飛び出して", &[("3", Tie::Free), ("で", Tie::Tail), ("飛び出して", Tie::Joined)]);
+        is("LOVEの歌", &[("LOVE", Tie::Free), ("の", Tie::Tail), ("歌", Tie::Joined)]);
+        is("君 と 踊る", &[("君", Tie::Free), ("と", Tie::Tail), ("踊る", Tie::Free)]);
+        is("今夜 でも", &[("今夜", Tie::Free), ("でも", Tie::Free)]);
+        is("24時間", &[("24時間", Tie::Free)]);
+    }
+
+    #[test]
+    fn characters_have_other_forms() {
+        let first = |c| forms(c).next();
+        assert_eq!((first('电'), first('話'), first('发')), (Some('電'), Some('话'), Some('発')));
+        assert_eq!(forms('淚').collect::<String>(), "涙泪泪");
+        assert_eq!(first('夜'), None);
+        for group in FORMS.split(' ') {
+            assert!((2..=3).contains(&group.chars().count()) && group.chars().all(han), "{group}");
+        }
     }
 
     #[test]

@@ -529,6 +529,11 @@ impl Face {
         matches!(self, Face::Dela | Face::Kaisei | Face::Reggae | Face::DotGothic | Face::BlackHan | Face::SongMyung | Face::Han)
     }
 
+    /// Whether the gaps in its letters are so narrow that light in the strokes would close them.
+    pub fn dense(self) -> bool {
+        self.square() || matches!(self, Face::RubikMono | Face::RubikWet | Face::RubikGlitch | Face::Fraktur | Face::Pirata | Face::Monoton)
+    }
+
     pub fn weight(self) -> u16 {
         match self {
             Face::BarlowCondensed | Face::Poppins | Face::Syne => 800,

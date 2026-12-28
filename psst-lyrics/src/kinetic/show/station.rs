@@ -16,7 +16,7 @@ use super::{
     motion::{lerp, sat, smooth, smoother},
     singers::{Place, Share},
     staging::Staging,
-    world::{Rig, Tones},
+    world::{luma, mix, Rig, Tones},
 };
 use crate::{
     kinetic::{film::Fx, lexicon::Life},
@@ -43,6 +43,30 @@ impl Finish {
         b.side = [self.side[0], self.side[1], self.side[2], 0.0];
         b.mat = [self.stuff as u32 as f32, self.gloss, self.keep, self.glow];
         b
+    }
+
+    /// A lit face for letters with narrow gaps, whose glow would close them: the front stays flat
+    /// and nearly white with a third of the light, and the colour burns along the sides.
+    pub fn along_the_rim(self) -> Self {
+        if self.stuff != Stuff::Glow || self.make == Make::Tube || self.rimmed() {
+            return self;
+        }
+        const FRONT: f32 = 0.7;
+        // Yellow and the like are as light as the front itself: less of those.
+        let burn = (0.42 / luma(self.face).max(0.05)).min(self.glow.max(1.0) / self.face.into_iter().fold(0.05, f32::max));
+        Self {
+            face: mix(self.face, [1.0, 0.97, 0.92], 0.8),
+            side: self.face.map(|c| c * burn / FRONT),
+            glow: FRONT,
+            keep: 0.0,
+            ..self
+        }
+    }
+
+    /// Whether the light is along its sides: no other lit face goes without any white in the
+    /// middle of its strokes.
+    pub fn rimmed(&self) -> bool {
+        self.stuff == Stuff::Glow && self.keep == 0.0
     }
 
     /// The same colour on every side, for what is read all round.
@@ -756,4 +780,26 @@ pub fn between(from: &Pose, to: &Pose, k: f32, hump: f32, rolls: f32) -> Pose {
 /// How far a flight that sets off at `from` and takes `dur` has come at `t`.
 pub fn flown(t: f32, from: f32, dur: f32) -> f32 {
     ((t - from) / dur.max(0.01)).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Letters with narrow gaps are lit along their sides: their front is paler and far less
+    /// bright, and what is not lit stays as it is.
+    #[test]
+    fn dense_letters_are_lit_along_the_rim() {
+        let lit = Finish { face: [0.9, 0.05, 0.1], side: [0.3, 0.02, 0.03], stuff: Stuff::Glow, gloss: 0.0, keep: 0.012, glow: 1.5, make: Make::Solid };
+        let rim = lit.along_the_rim();
+        assert!(!lit.rimmed() && rim.rimmed() && rim.along_the_rim() == rim);
+        assert!(rim.glow < 0.8 && rim.side[0] * rim.glow > 1.2);
+        // Whatever the colour, the front is lighter than the rim.
+        for face in [[0.9, 0.05, 0.1], [0.95, 0.8, 0.05], [0.05, 0.85, 0.8], [0.1, 0.2, 0.95], [0.9; 3]] {
+            let rim = Finish { face, ..lit }.along_the_rim();
+            assert!(luma(rim.face) > luma(rim.side) * 1.4, "{face:?}");
+        }
+        let print = Finish { stuff: Stuff::Matte, glow: 0.0, ..lit };
+        assert_eq!(print.along_the_rim(), print);
+    }
 }
