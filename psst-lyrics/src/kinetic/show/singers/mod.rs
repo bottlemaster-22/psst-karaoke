@@ -22,8 +22,8 @@ pub use self::{
     dance::Dancer,
     free::{along, freed},
     hues::{before, beside},
-    part::{look, room, share, Steps},
-    place::{keeps, settle, Place, Share},
+    part::{look, room, share, Dance, Steps},
+    place::{anew, keeps, settle, Place, Share},
 };
 use self::voice::sing;
 pub use crate::kinetic::voices::Singer as Who;

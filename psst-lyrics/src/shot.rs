@@ -658,7 +658,8 @@ fn heard_live(path: &PathBuf) -> Result<Vec<Option<Arc<kinetic::music::Music>>>,
 #[derive(Default)]
 struct Stirred {
     last: Vec<(usize, Vec<glam::Vec3>)>,
-    went: f32,
+    /// How far any joint went since the picture before, where somebody was there in both.
+    went: Option<f32>,
     all: Vec<(f64, f32, f32)>,
     /// Whoever stays where they are and is another way all of a sudden, without a cut.
     odd: Vec<(f64, f32)>,
@@ -672,9 +673,9 @@ impl Stirred {
             .zip(&self.last)
             .filter(|(a, b)| a.0 == b.0)
             .flat_map(|(a, b)| a.1.iter().zip(&b.1).map(|(p, q)| p.distance(*q)))
-            .fold(0.0, f32::max);
-        if news && !now.is_empty() && !self.last.is_empty() {
-            self.all.push((t, went, self.went));
+            .max_by(f32::total_cmp);
+        if let (true, Some(went), Some(before)) = (news, went, self.went) {
+            self.all.push((t, went, before));
         }
         for (a, b) in now.iter().zip(&self.last).filter(|(a, b)| a.0 == b.0) {
             let way = a.1[0] - b.1[0];

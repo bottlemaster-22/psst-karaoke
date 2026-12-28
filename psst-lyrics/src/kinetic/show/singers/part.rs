@@ -1,13 +1,11 @@
 //! What the singers do in a film: whose each line is, how it shares the picture with them, what
 //! they dance to which beats, and the face that goes with it.
 
-use glam::Vec3;
-
 use super::{
     clear::{left, passes},
     dance::{Dancer, Over, Step},
     moves::{Piece, OVER},
-    place::{side, Set, Share},
+    place::{side, Place, Set, Share},
     shape, sing, Face, Who,
 };
 use crate::{
@@ -18,7 +16,7 @@ use crate::{
         show::{
             motion::{lerp, rand, smooth},
             staging::Staging,
-            station::Look,
+            station::{Look, Station},
         },
     },
 };
@@ -79,16 +77,6 @@ struct Run {
     want: f32,
 }
 
-/// How far off its place somebody dances a take, for as long as it is on: that stays the same
-/// whatever becomes known of the beat meanwhile.
-#[derive(Clone, Copy, Debug)]
-struct Held {
-    who: Who,
-    place: f32,
-    take: f32,
-    off: Vec3,
-}
-
 /// What is danced through a song: the recorded dances one after another. A dance goes on from
 /// line to line as long as it lasts, and another one begins where the picture changes anyway.
 #[derive(Clone, Debug, Default)]
@@ -102,7 +90,23 @@ pub struct Steps {
     /// becomes known better; and by how much more for a moment, from when on in the music.
     base: f32,
     lag: [f32; 2],
-    held: Vec<Held>,
+}
+
+/// What is danced to which music, for whoever has to know where that takes somebody.
+#[derive(Clone, Copy)]
+pub struct Dance<'a> {
+    pub steps: &'a Steps,
+    pub music: &'a Music,
+    /// How far the music runs before the words.
+    pub shift: f32,
+}
+
+impl Dance<'_> {
+    /// Where in which dance whoever has a place in `st` is at `t`; one who is `still` only has a
+    /// pose there.
+    pub fn step(&self, place: &Place, st: &Station, dancer: &Dancer, t: f32, still: bool) -> Step {
+        self.steps.at(self.music, place.stay, &st.looks, t, t + self.shift, &dancer.moves.pieces, still)
+    }
 }
 
 /// How many beats a second somebody moves to when no beat has been heard yet.
@@ -323,18 +327,6 @@ impl Steps {
             }
         }
         log::debug!("danced from when on: {:?}", self.runs.iter().map(|r| (r.from, r.piece)).collect::<Vec<_>>());
-    }
-
-    /// How far off its place somebody dances a take was settled already.
-    pub fn held(&self, who: Who, place: f32, take: f32) -> Option<Vec3> {
-        self.held.iter().find(|h| h.who == who && h.place == place && h.take == take).map(|h| h.off)
-    }
-
-    /// Settles how far off its place somebody dances a take.
-    pub fn hold(&mut self, who: Who, place: f32, take: f32, off: Vec3) {
-        if self.held(who, place, take).is_none() {
-            self.held.push(Held { who, place, take, off });
-        }
     }
 
     /// The beats of the dances up to `t` of the music.

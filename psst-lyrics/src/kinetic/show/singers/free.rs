@@ -5,30 +5,31 @@ use glam::{Quat, Vec3};
 
 use super::{
     bones::{finger, Whole, ARM, EYE, FORE, HAND, HEAD},
-    Place, Steps,
+    Dance, Place, Who,
 };
-use crate::kinetic::{
-    music::Music,
-    show::{motion::sat, station::Station},
-};
+use crate::kinetic::show::{motion::sat, station::Station};
 
 /// The camera is on somebody's face from here on, of a look's `near`.
 const CLOSE: f32 = 0.5;
 /// It never goes farther round than this for it, in radians.
 const FAR: f32 = 0.78;
 
-/// How far the camera of `st` has gone along with whoever dances there at `t`; `shift` is how far
-/// the music runs before the words.
-pub fn along(st: &Station, steps: &Steps, music: &Music, t: f32, shift: f32) -> Vec3 {
+/// How far the camera of `st` has gone along with whoever dances there at `t`.
+pub fn along(st: &Station, dance: &Dance, t: f32) -> Vec3 {
     let (much, near) = st.follows(t);
     if much <= 0.0 {
         return Vec3::ZERO;
     }
-    let all = st.places.iter().filter_map(|p| {
-        let dancer = p.who.dancer()?;
-        Some(p.goes(st, dancer, steps, music, t, t + shift, near) - p.strays(st, dancer, steps, music, t, shift))
-    });
-    all.sum::<Vec3>() / st.places.len().max(1) as f32 * much
+    // Each of them where they are then, or will be first.
+    let (mut sum, mut of) = (Vec3::ZERO, 0.0);
+    for who in Who::ALL {
+        let mut own = st.places.iter().filter(|p| p.who == who);
+        let Some(first) = own.next() else { continue };
+        let place = own.take_while(|p| p.from <= t).last().unwrap_or(first);
+        sum += place.goes(st, dance, t, near);
+        of += 1.0;
+    }
+    sum / f32::max(of, 1.0) * much
 }
 
 /// How near the ways from `a` to `b` and from `c` to `d` come to each other.
@@ -73,9 +74,9 @@ struct Moment {
 
 /// The moments of the take that begins with look `i`, and of whom it is; nothing when no face is
 /// to be seen in it from close by.
-fn moments(st: &Station, i: usize, steps: &Steps, music: &Music, shift: f32, aspect: f32) -> Option<(Place, Vec<Moment>)> {
+fn moments(st: &Station, i: usize, dance: &Dance, aspect: f32) -> Option<(Place, Vec<Moment>)> {
     let [from, to] = st.take(st.looks[i].at + 1e-3);
-    let ahead = |t: f32| along(st, steps, music, t, shift);
+    let ahead = |t: f32| along(st, dance, t);
     let whose = |p: &&Place| {
         let (a, b) = (from.max(p.from), to.min(p.to));
         let t = (a + b) * 0.5;
@@ -94,11 +95,10 @@ fn moments(st: &Station, i: usize, steps: &Steps, music: &Music, shift: f32, asp
         if much <= 0.0 {
             continue;
         }
-        let step = steps.at(music, p.stay, &st.looks, t, t + shift, &dancer.moves.pieces, false);
-        let (whole, _) = dancer.at(&step, t, [0.0; 2]);
+        let (whole, _) = dancer.at(&dance.step(&p, st, dancer, t, false), t, [0.0; 2]);
         // A cut is when a face is looked for.
         let much = much * if t - from < 0.4 { 2.0 } else { 1.0 };
-        out.push(Moment { t, much, whole, foot: p.spot.foot - p.strays(st, dancer, steps, music, t, shift), along: ahead(t) });
+        out.push(Moment { t, much, whole, foot: p.spot.foot - p.turned(p.mid), along: ahead(t) });
     }
     (!out.is_empty()).then_some((p, out))
 }
@@ -116,11 +116,11 @@ fn covered(st: &Station, p: &Place, all: &[Moment], aspect: f32) -> f32 {
 }
 
 /// Turns every look from close by at whoever dances in `st` to where their face is free.
-pub fn freed(st: &mut Station, steps: &Steps, music: &Music, shift: f32, aspect: f32) {
+pub fn freed(st: &mut Station, dance: &Dance, aspect: f32) {
     let takes: Vec<usize> = (0..st.looks.len()).filter(|&i| i == 0 || st.looks[i].cut).collect();
     for (n, &i) in takes.iter().enumerate() {
         let next = takes.get(n + 1).copied().unwrap_or(st.looks.len());
-        let Some((place, all)) = moments(st, i, steps, music, shift, aspect) else { continue };
+        let Some((place, all)) = moments(st, i, dance, aspect) else { continue };
         let own: Vec<f32> = st.looks[i..next].iter().map(|l| l.turn[0]).collect();
         let turned = |st: &mut Station, side: f32, more: f32| {
             for (l, a) in st.looks[i..next].iter_mut().zip(&own) {
@@ -148,7 +148,7 @@ pub fn freed(st: &mut Station, steps: &Steps, music: &Music, shift: f32, aspect:
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::Steps, *};
     use crate::{
         kinetic::{
             show::tests::{film_of, stood, LINES},
@@ -167,15 +167,16 @@ mod tests {
                 let mut film = film_of(&LINES, artist);
                 film.track_id = format!("free{id}");
                 let steps = Steps::of(&film, &film.music, 0.0, &super::super::dancers(&film));
+                let dance = Dance { steps: &steps, music: &film.music, shift: 0.0 };
                 for (mut stations, _) in stood(&film, World::Arena, None, false, 1.78, &mut text) {
                     for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty()) {
                         for much in &mut all {
                             for i in (0..st.looks.len()).filter(|&i| i == 0 || st.looks[i].cut) {
-                                if let Some((place, seen)) = moments(st, i, &steps, &film.music, 0.0, 1.78) {
+                                if let Some((place, seen)) = moments(st, i, &dance, 1.78) {
                                     much.push(covered(st, &place, &seen, 1.78));
                                 }
                             }
-                            freed(st, &steps, &film.music, 0.0, 1.78);
+                            freed(st, &dance, 1.78);
                         }
                     }
                 }

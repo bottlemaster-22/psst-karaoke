@@ -247,7 +247,7 @@ impl Moves {
             let mut sum = [Vec3::ZERO; 2];
             for (k, w) in EVEN.iter().enumerate() {
                 for side in if k == 0 { &[1.0][..] } else { &[-1.0, 1.0] } {
-                    let [root, head] = self.trunk(bones, which, beat + side * k as f32 * 0.26);
+                    let [root, head] = self.back(bones, (which, beat + side * k as f32 * 0.26));
                     sum[0] += root * *w;
                     sum[1] += head * *w;
                 }
@@ -264,7 +264,17 @@ impl Moves {
         }
     }
 
-    fn trunk(&self, bones: &Skeleton, which: usize, beat: f32) -> [Vec3; 2] {
+    /// The same at that very moment.
+    pub fn trunk(&self, bones: &Skeleton, step: &Step) -> [Vec3; 2] {
+        let now = self.back(bones, step.at);
+        step.last.map_or(now, |over| {
+            let was = self.back(bones, over.from);
+            [0, 1].map(|k| now[k].lerp(was[k], over.left))
+        })
+    }
+
+    /// Where her back begins and ends.
+    fn back(&self, bones: &Skeleton, (which, beat): (usize, f32)) -> [Vec3; 2] {
         let (rows, weights) = self.rows(which, beat);
         let root = place(&rows, weights);
         let (mut at, mut held) = (root, Quat::IDENTITY);

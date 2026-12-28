@@ -34,7 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
 pub use self::crew::wake;
 use self::{
@@ -337,15 +337,10 @@ impl Show {
         let (was, music) = (was.as_deref().unwrap_or(&film.music), live.as_deref().unwrap_or(&film.music));
         let shift = self.music_shift;
         if let Some(steps) = self.steps.take() {
-            let mut next = steps.renewed(film, was, music, shift, t, &singers::dancers(film));
-            for st in self.built.iter().flat_map(|b| &b.stations).filter(|s| s.start < t + 2.0 && s.end > t - 2.0) {
-                for p in &st.places {
-                    if let Some(dancer) = p.who.dancer() {
-                        p.settles(st, dancer, &steps, &mut next, was, t, shift);
-                    }
-                }
+            let next = self.steps.insert(steps.renewed(film, was, music, shift, t, &singers::dancers(film)));
+            for b in &mut self.built {
+                singers::anew(&mut b.stations, &singers::Dance { steps: next, music, shift }, t);
             }
-            self.steps = Some(next);
         }
         let on = self.act_at(t);
         let stays = self.cast.acts.get(on + 1).is_some_and(|next| {
@@ -514,13 +509,17 @@ impl Show {
         let mut stations = here;
         let mut rng = Rng::new(act.seed as u64 ^ (index as u64) << 40);
         let mut clear = walk::walk(act.world, &mut stations, &parts_here, self.aspect, act.energy, &mut rng);
-        let guests = if film.voices.is_empty() { Vec::new() } else { self.enter(film, act, &mut stations, &mut away, &mut clear) };
-        if film.voices.first().is_some_and(|who| who.dancer().is_some()) && !self.calm {
+        let mut guests = Vec::new();
+        if !film.voices.is_empty() {
             // The camera knows what will be danced.
             let (music, shift) = (live.as_deref().unwrap_or(&film.music), self.music_shift);
-            let steps = &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &singers::dancers(film)));
-            for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty()) {
-                singers::freed(st, steps, music, shift, self.aspect);
+            let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &singers::dancers(film)));
+            let dance = (!self.calm).then_some(singers::Dance { steps, music, shift });
+            guests = enter(film, act, &self.kit, self.aspect, &mut stations, &mut away, &mut clear, dance.as_ref());
+            if let Some(dance) = &dance {
+                for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty()) {
+                    singers::freed(st, dance, self.aspect);
+                }
             }
         }
         Making { act: index, stations, away, tones, clear, guests, dressed: None }
@@ -578,31 +577,6 @@ impl Show {
             stations.insert(k, st);
         }
         ControlFlow::Break(Built { act: making.act, stations, tones: making.tones, rig, set, solids })
-    }
-
-    /// Gives whoever sings the lines of an act their places, those in its world and those `away`
-    /// from it, and says which room they need there and how the camera sees them.
-    fn enter(&self, film: &Film, act: &Act, stations: &mut [Station], away: &mut [(usize, Station)], clear: &mut Vec<walk::Keep>) -> Vec<sight::Guest> {
-        let mut order: Vec<(usize, f32, Travel)> = stations.iter().chain(away.iter().map(|a| &a.1)).map(|s| (s.shot, s.start, s.travel)).collect();
-        order.sort_by_key(|o| o.0);
-        // When the camera goes on from a line, and whether that is a cut.
-        let leaves = |shot: usize| order.iter().find(|o| o.0 > shot).map_or((act.end, true), |o| (o.2.sets_off(o.1), o.2 == Travel::Cut));
-        let mut guests = Vec::new();
-        for k in 0..stations.len() {
-            let (before, rest) = stations.split_at_mut(k);
-            let st = &mut rest[0];
-            let (to, cut) = leaves(st.shot);
-            let was = before.last_mut().filter(|b| st.travel != Travel::Cut && b.shot + 1 == st.shot);
-            singers::settle(st, &self.kit, self.aspect, act.seed ^ (st.shot as u32 * 31), to, cut, was.map_or(&mut [], |b| &mut b.places));
-            let (room, ways) = singers::keeps(st, singers::room(&film.shots[st.shot]), self.aspect);
-            clear.extend(room);
-            guests.extend(ways);
-        }
-        for (_, st) in away {
-            let (to, cut) = leaves(st.shot);
-            singers::settle(st, &self.kit, self.aspect, act.seed ^ (st.shot as u32 * 31), to, cut, &mut []);
-        }
-        guests
     }
 
     /// Lays out everything a frame at song time `t` shows.
@@ -680,7 +654,7 @@ impl Show {
         let shift = self.music_shift;
         let dancer = film.voices.first().and_then(|who| who.dancer()).filter(|_| motion > 0.0);
         let steps = dancer.map(|_| &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &singers::dancers(film))));
-        let along = |index: usize, t: f32| steps.map_or(Vec3::ZERO, |steps| singers::along(&built.stations[index], steps, music, t, shift));
+        let along = |index: usize, t: f32| steps.map_or(Vec3::ZERO, |steps| singers::along(&built.stations[index], &singers::Dance { steps, music, shift }, t));
         pose_now.focus += along(index, t);
         turn(t).apply(&mut pose_now);
         let camera = eye.held(pose_now, t, &kick);
@@ -821,14 +795,15 @@ impl Show {
         }
         // They are got ready off to the side: until then the words are there without them.
         if !film.voices.is_empty() && engine.has_dolls(false) {
-            let pieces = film.voices[0].dancer().map_or(&[][..], |d| &d.moves.pieces);
             let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, self.music_shift, &singers::dancers(film)));
             let beat = steps.count(music, mt);
+            let dance = singers::Dance { steps, music, shift: self.music_shift };
             for (j, s) in built.stations.iter().enumerate().skip(index.saturating_sub(1)).take(3) {
                 if j != index && (calm || apart.is_some() || s.apart.is_some()) {
                     continue;
                 }
-                let own: Vec<singers::Who> = s.places.iter().map(|p| p.who).collect();
+                let mut own: Vec<singers::Who> = s.places.iter().map(|p| p.who).collect();
+                own.dedup();
                 for p in &s.places {
                     let (stirs, next) = p.stirs(t);
                     if stirs {
@@ -837,20 +812,19 @@ impl Show {
                     soon = soon.min(next);
                     let (Some(gone), Some(dancer)) = (p.gone(t), p.who.dancer()) else { continue };
                     // Somebody who wants it still has them in one pose a line.
-                    let step = steps.at(music, p.stay, &s.looks, t, mt, pieces, calm);
+                    let step = dance.step(p, s, dancer, t, calm);
                     let (whole, mut face) = dancer.at(&step, if calm { 1.0 } else { t }, p.sees(camera.eye));
                     if !calm {
                         singers::look(&mut face, film, &film.shots[s.shot], t, p.who, &own);
                         busy = busy.max(t + 0.1);
                     }
                     // Where they are now: in one pose right over their place.
-                    let (off, light) = if calm {
-                        (Quat::from_rotation_y(p.spot.yaw) * (dancer.moves.way(&dancer.bones, &step)[0] * Vec3::new(1.0, 0.0, 1.0)) * p.spot.size, Vec3::ZERO)
+                    let (mid, light) = if calm {
+                        (dancer.moves.way(&dancer.bones, &step)[0].with_y(0.0), Vec3::ZERO)
                     } else {
-                        let off = p.strays(s, dancer, steps, music, t, self.music_shift);
-                        (off, p.lit(s, dancer, steps, music, t, self.music_shift) - off)
+                        (p.mid, p.lit(s, &dance, t))
                     };
-                    let spot = singers::Spot { foot: p.spot.foot - off, ..p.spot };
+                    let spot = singers::Spot { foot: p.spot.foot - p.turned(mid), ..p.spot };
                     self.figures.push(singers::figure(p.who, dancer, &whole, &face, &spot, &p.who.light(gone, 0.2 * pulse)));
                     let hard = if heard && motion > 0.0 { 0.3 + 0.7 * loud } else { 0.0 };
                     singers::limelight(&mut self.list, &self.kit, p, p.spot.foot + light, gone, beat.rem_euclid(1.0), hard);
@@ -1391,6 +1365,32 @@ fn ground(film: &Film, world: World, shot: &Shot, was: Tones, k: u8, seed: u32) 
     (all[k], all[(k + 1) % n])
 }
 
+/// Gives whoever sings the lines of an act their places, those in its world and those `away` from
+/// it, and says which room they need there and how the camera sees them.
+#[allow(clippy::too_many_arguments)]
+fn enter(film: &Film, act: &Act, kit: &Kit, aspect: f32, stations: &mut [Station], away: &mut [(usize, Station)], clear: &mut Vec<walk::Keep>, dance: Option<&singers::Dance>) -> Vec<sight::Guest> {
+    let mut order: Vec<(usize, f32, Travel)> = stations.iter().chain(away.iter().map(|a| &a.1)).map(|s| (s.shot, s.start, s.travel)).collect();
+    order.sort_by_key(|o| o.0);
+    // When the camera goes on from a line, and whether that is a cut.
+    let leaves = |shot: usize| order.iter().find(|o| o.0 > shot).map_or((act.end, true), |o| (o.2.sets_off(o.1), o.2 == Travel::Cut));
+    let mut guests = Vec::new();
+    for k in 0..stations.len() {
+        let (before, rest) = stations.split_at_mut(k);
+        let st = &mut rest[0];
+        let (to, cut) = leaves(st.shot);
+        let was = before.last_mut().filter(|b| st.travel != Travel::Cut && b.shot + 1 == st.shot);
+        singers::settle(st, kit, aspect, act.seed ^ (st.shot as u32 * 31), to, cut, was.map_or(&mut [], |b| &mut b.places), dance);
+        let (room, ways) = singers::keeps(st, singers::room(&film.shots[st.shot]), aspect);
+        clear.extend(room);
+        guests.extend(ways);
+    }
+    for (_, st) in away {
+        let (to, cut) = leaves(st.shot);
+        singers::settle(st, kit, aspect, act.seed ^ (st.shot as u32 * 31), to, cut, &mut [], dance);
+    }
+    guests
+}
+
 /// Whether the beats from `from` on are where they were thought to be.
 fn same_beats(was: &Music, music: &Music, from: f32) -> bool {
     let theirs = was.beats.iter().filter(|b| **b >= from && **b < from + 6.0);
@@ -1827,6 +1827,44 @@ pub(super) mod tests {
             }
         }
         assert_eq!(there("Somebody", 1.53).0, 0.0);
+    }
+
+    /// Nobody sings cut in half by the edge of the picture: whoever is there beside a line has
+    /// their head in it, wherever the dance takes them meanwhile.
+    #[test]
+    fn whoever_sings_is_whole_in_the_picture() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let kit = kit::tests::kit();
+        for (artist, aspect) in [("Somebody, Hatsune Miku", 1.6), ("Kasane Teto", 0.9), ("Hatsune Miku, Kasane Teto", 1.78)] {
+            let film = film_of(&LINES, artist);
+            let steps = Steps::of(&film, &film.music, 0.0, &singers::dancers(&film));
+            let dance = singers::Dance { steps: &steps, music: &film.music, shift: 0.0 };
+            let (mut all, mut off, mut longest) = (0, 0, 0.0f32);
+            for (act, (mut stations, _)) in cast(&film).acts.iter().zip(stood(&film, World::Arena, None, false, aspect, &mut text)) {
+                enter(&film, act, &kit, aspect, &mut stations, &mut [], &mut Vec::new(), Some(&dance));
+                for st in stations.iter().filter(|s| s.share.is_some()) {
+                    for p in &st.places {
+                        let dancer = p.who.dancer().expect("one who dances");
+                        let mut since = p.from;
+                        for i in 0..((p.to - p.from) / 0.05) as usize {
+                            let t = p.from + i as f32 * 0.05;
+                            let (whole, _) = dancer.at(&dance.step(p, st, dancer, t, false), t, [0.0; 2]);
+                            let head = whole.at[4] + whole.turn[4] * Vec3::Y * 0.11;
+                            let (x, y, far) = st.pose(t, aspect).camera().project(p.spot.foot + p.turned(head - p.mid), aspect);
+                            all += 1;
+                            if far > 0.0 && x.abs() < 1.0 && y.abs() < 1.0 {
+                                since = t;
+                            } else {
+                                off += 1;
+                                longest = longest.max(t - since);
+                            }
+                        }
+                    }
+                }
+            }
+            println!("{artist}: a head is out of {off} of {all} pictures, for {longest:.2} s at most");
+            assert!(all > 300 && off * 60 < all && longest < 0.5, "{artist}: {off} of {all}, {longest:.2} s");
+        }
     }
 
     /// The same words by two artists who have nothing in common: other places, other letters,
