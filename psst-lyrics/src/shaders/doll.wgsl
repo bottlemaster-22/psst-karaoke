@@ -8,7 +8,7 @@ struct Doll {
     shapes: array<vec4<f32>, 4>,
     look: vec4<f32>,  // how far gone, how much of the light's colour it takes, its edge, its line
     aura: vec4<f32>,  // the colour it comes and goes in, and how much it glows with the beat
-    paint: vec4<f32>, // how dark its shade is, how much its hair shines, rows a shape has
+    paint: vec4<f32>, // how dark its shade is, how much its hair shines, rows a shape has, how much is light
 };
 
 @group(3) @binding(0) var<uniform> doll: Doll;
@@ -140,6 +140,7 @@ fn fs_line(in: DOut) -> @location(0) vec4<f32> {
     var c = paint * vec3<f32>(0.13, 0.11, 0.15);
     if (in.kind == SKIN || in.kind == FACE) { c = paint * vec3<f32>(0.36, 0.13, 0.12); }
     if (in.kind == HAIR) { c = paint * vec3<f32>(0.2, 0.18, 0.24); }
+    c = mix(c, doll.aura.rgb * 0.7, doll.paint.w);
     return vec4<f32>(fogged(c, in.world), depth_of(in.world));
 }
 
@@ -200,12 +201,19 @@ fn fs_doll(in: DOut) -> @location(0) vec4<f32> {
         c = c + vec3<f32>(0.3) * shine;
     }
     if (in.kind != DRAWN && !inside && !(turned && in.kind == HAIR)) {
-        // The light behind it catches its edge on one side.
+        // The light behind it catches its edge on one side. From far above all of a face is an
+        // edge, and would be nothing but light.
         let back = normalize(vec3<f32>(-l.x, 0.28, -l.z));
-        let edge = smoothstep(0.5, 0.64, (1.0 - nv) * (0.6 + 0.55 * dot(n, back)) * select(1.0, 0.8, in.kind == FACE));
+        let much = select(1.0, 0.8 - 0.45 * smoothstep(0.3, 0.65, v.y), in.kind == FACE);
+        let edge = smoothstep(0.5, 0.64, (1.0 - nv) * (0.6 + 0.55 * dot(n, back)) * much);
         c = c + g.rim.rgb / max(max(g.rim.r, max(g.rim.g, g.rim.b)), 0.05) * edge * doll.look.z * (0.3 + 0.7 * paint);
     }
     c = c + paint * doll.aura.w * (0.4 + 0.6 * g.beat.z * g.song.z);
+    // Under way to somewhere else all of it is light, most at its edges, in lines across.
+    let lines = 0.82 + 0.18 * sin(pix.y * min(1620.0 * g.screen.w, 1.6));
+    let tone = sat(dot(c, vec3<f32>(0.3, 0.5, 0.2)));
+    let shown = 0.04 + 1.35 * tone * sqrt(tone) + 1.1 * (1.0 - nv) * (1.0 - nv);
+    c = mix(c, (doll.aura.rgb * 1.3 + 0.12) * shown * lines, doll.paint.w * 0.8);
     // What is just coming to be is still all light.
     c = mix(c, doll.aura.rgb * 3.2, (1.0 - smoothstep(0.0, 0.09, at)) * step(0.0001, doll.look.x));
     return vec4<f32>(fogged(c, in.world), depth_of(in.world));

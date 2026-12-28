@@ -16,7 +16,7 @@ use crate::{
         show::{
             motion::{lerp, rand, smooth},
             staging::Staging,
-            station::{Look, Station},
+            station::Station,
         },
     },
 };
@@ -75,6 +75,19 @@ struct Run {
     /// What it was picked for: a part of the song, and how lively it should be.
     role: Role,
     want: f32,
+    /// Whether it waits for a cut with each of them.
+    waits: [Wait; 2],
+}
+
+/// Another dance waits for a cut of the camera to begin with, where there is one while the last
+/// one still goes on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Wait {
+    /// Nobody has seen yet whether it does.
+    #[default]
+    Open,
+    No,
+    For(f32),
 }
 
 /// What is danced through a song: the recorded dances one after another. A dance goes on from
@@ -105,8 +118,29 @@ impl Dance<'_> {
     /// Where in which dance whoever has a place in `st` is at `t`; one who is `still` only has a
     /// pose there.
     pub fn step(&self, place: &Place, st: &Station, dancer: &Dancer, t: f32, still: bool) -> Step {
-        self.steps.at(self.music, place.stay, &st.looks, t, t + self.shift, &dancer.moves.pieces, still)
+        self.steps.at(self.music, &Stay { who: place.who, long: place.stay, cuts: &cuts(place, st) }, t, t + self.shift, &dancer.moves.pieces, still)
     }
+}
+
+/// What finds the first cut of the camera between two times for whoever has a place in `st`:
+/// beside a line nobody dances on through one, so there is none but at the end.
+fn cuts<'a>(place: &'a Place, st: &'a Station) -> impl Fn(f32, f32) -> Option<f32> + 'a {
+    move |after, before| {
+        let within = |c: &f32| *c > after && *c < before;
+        if st.share.is_some() {
+            place.cut.then_some(place.stay[1]).filter(within)
+        } else {
+            st.looks.iter().filter(|l| l.cut).map(|l| l.at).find(within)
+        }
+    }
+}
+
+/// The time somebody is there in one go: who, from when to when, and what finds the first cut
+/// of the camera between two times.
+pub struct Stay<'a> {
+    pub who: Who,
+    pub long: [f32; 2],
+    pub cuts: &'a dyn Fn(f32, f32) -> Option<f32>,
 }
 
 /// How many beats a second somebody moves to when no beat has been heard yet.
@@ -151,6 +185,27 @@ impl Steps {
         let mut steps = Steps::counting(music);
         steps.pick(film, music, ahead, dancers, f32::MIN, None);
         steps
+    }
+
+    /// Whatever becomes known of the beat after `now`, it is settled which dances have begun and
+    /// which wait for a cut with somebody who is there in `st` then.
+    pub fn settle(&mut self, music: &Music, place: &Place, st: &Station, now: f32, ahead: f32) {
+        for k in 0..self.runs.len() {
+            let run = self.runs[k];
+            if run.from <= now && run.from > now - 8.0 && run.waits[place.who as usize] == Wait::Open {
+                let cut = self.waits(music, &Stay { who: place.who, long: place.stay, cuts: &cuts(place, st) }, &run, ahead);
+                self.runs[k].waits[place.who as usize] = cut.map_or(Wait::No, Wait::For);
+            }
+        }
+    }
+
+    /// The cut that `run` waits for, if it does.
+    fn waits(&self, music: &Music, stay: &Stay, run: &Run, ahead: f32) -> Option<f32> {
+        match run.waits[stay.who as usize] {
+            Wait::Open => (stay.cuts)(run.from - 0.06, self.time(music, run.begins + LAP - 0.4) - ahead),
+            Wait::No => None,
+            Wait::For(cut) => Some(cut),
+        }
     }
 
     /// The same when the beat turns out otherwise than it `was` thought to be, `now` in the film:
@@ -268,6 +323,10 @@ impl Steps {
                 let into = b - bar;
                 let worth = |p: usize| {
                     let piece = &pieces[p];
+                    if piece.roams > room + 0.16 {
+                        // There is no room for that one, whatever else would be right about it.
+                        return 0.0;
+                    }
                     let tempo = (pace / piece.bpm).ln() / 0.17;
                     let much = (piece.lively - want) / 0.2;
                     let short = ((need + into).min(32.0) - piece.beats).max(0.0) / 8.0;
@@ -281,8 +340,8 @@ impl Steps {
                 planned = planned.filter(|r| weights[r.piece] > 0.35 * best);
                 // Somewhere into it, as long as the rest will do.
                 let spare = |piece: usize| ((pieces[piece].beats - need - into) / 4.0).floor().max(0.0);
-                // One that begins in the middle of a shot is gone over to from the one before.
-                let goes_on = self.runs.last().filter(|_| at > from + CLOSE || from <= since).map(|r| (r.piece, b - r.zero));
+                // Wherever the camera does not cut one is gone over to from the one before.
+                let goes_on = self.runs.last().map(|r| (r.piece, b - r.zero));
                 let choose = |weights: &[f32]| match planned.filter(|r| weights[r.piece] > 0.0) {
                     Some(r) => (r.piece, r.skip.min(spare(r.piece) * 4.0)),
                     None => {
@@ -314,7 +373,7 @@ impl Steps {
                         (piece, skip) = choose(&weights);
                     }
                 }
-                let run = Run { from: at, begins: b, piece, zero: bar - skip, skip, role, want };
+                let run = Run { from: at, begins: b, piece, zero: bar - skip, skip, role, want, waits: [Wait::Open; 2] };
                 self.runs.push(run);
                 let over = run.zero + pieces[piece].beats;
                 if over >= end - 0.35 {
@@ -357,18 +416,11 @@ impl Steps {
         }
     }
 
-    /// Where whoever stands at a place from `place[0]` to `place[1]` is in a dance at `t`, `mt`
-    /// of the music, with the camera on them as `looks` say. One who is `still` holds the pose
-    /// the dance is remembered by.
-    #[allow(clippy::too_many_arguments)]
-    pub fn at(&self, music: &Music, place: [f32; 2], looks: &[Look], t: f32, mt: f32, pieces: &[Piece], still: bool) -> Step {
-        let ahead = mt - t;
-        // Another dance waits for a cut to begin with, where there is one while the last one
-        // still goes on.
-        let cut = |r: &Run| {
-            let last = self.time(music, r.begins + LAP - 0.4) - ahead;
-            looks.iter().filter(|l| l.cut && l.at > r.from - 0.06).map(|l| l.at).find(|c| *c < last)
-        };
+    /// Where whoever is there for a `stay` is in a dance at `t`, `mt` of the music. One who is
+    /// `still` holds the pose the dance is remembered by.
+    pub fn at(&self, music: &Music, stay: &Stay, t: f32, mt: f32, pieces: &[Piece], still: bool) -> Step {
+        let place = stay.long;
+        let cut = |r: &Run| self.waits(music, stay, r, mt - t);
         let told = |r: &Run| {
             let from = cut(r).unwrap_or(r.from);
             from > place[0] + CLOSE && from > t.min(place[1] - CLOSE)
@@ -477,7 +529,7 @@ mod tests {
                     let until = film.shots.get(i + 1).map_or(film.duration, |s| s.start);
                     let mut t = shot.start;
                     while t < until {
-                        let step = steps.at(&film.music, [shot.start, until], &[], t, t, pieces, false);
+                        let step = steps.at(&film.music, &Stay { who: Who::Miku, long: [shot.start, until], cuts: &|_, _| None }, t, t, pieces, false);
                         let piece = &pieces[step.at.0];
                         seen.insert(step.at.0);
                         assert!((-0.8..piece.beats + 0.4).contains(&step.at.1), "{artist} at {tempo}: beat {:.2} of {} at {t:.2} s", step.at.1, piece.name);
@@ -514,7 +566,7 @@ mod tests {
             let pieces = &dancers[0].moves.pieces;
             // Everybody in one place, so that all that changes is what is danced.
             let place = [0.0, film.duration];
-            let step = |steps: &Steps, music: &Music, t: f32| steps.at(music, place, &[], t, t, pieces, false);
+            let step = |steps: &Steps, music: &Music, t: f32| steps.at(music, &Stay { who: Who::Miku, long: place, cuts: &|_, _| None }, t, t, pieces, false);
             let mut music = film.music.clone();
             let mut steps = Steps::of(&film, &music, 0.0, &dancers);
             let mut danced = std::collections::HashSet::new();

@@ -300,6 +300,8 @@ impl Stager<'_> {
                 floats,
                 stays: false,
                 mid: Vec3::ZERO,
+                came: None,
+                cut: false,
             })
             .collect();
         // In a wide picture they are not always in the middle of it.
@@ -402,6 +404,8 @@ impl Stager<'_> {
                 floats,
                 stays: true,
                 mid: Vec3::ZERO,
+                came: None,
+                cut: false,
             })
             .collect();
 

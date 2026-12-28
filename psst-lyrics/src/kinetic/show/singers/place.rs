@@ -13,7 +13,7 @@ use super::{
 use crate::{
     kinetic::show::{
         kit::Kit,
-        motion::{either, lerp, rand, smooth},
+        motion::{either, lerp, rand, smooth, smoother},
         sight::{Guest, Solids},
         station::{boxed, Station, Travel},
         walk::Keep,
@@ -117,9 +117,12 @@ pub struct Place {
     pub from: f32,
     pub to: f32,
     pub fade: [f32; 2],
-    /// Since when she has been there without a break, through the lines before, and until when;
-    /// that is not known here where she stays for the next one.
+    /// How she comes over from where she was before, where she is not gone in between.
+    pub came: Option<Over>,
+    /// Since when she has been there without a break, through the lines before and all her places
+    /// in them, until when, and whether it is a cut that ends it.
     pub stay: [f32; 2],
+    pub cut: bool,
     /// There is no floor for her but the light she stands on.
     pub floats: bool,
     /// Whatever is danced stays about this place, for a picture that has room for it only there.
@@ -129,20 +132,60 @@ pub struct Place {
     pub mid: Vec3,
 }
 
+/// Somebody on the way over from another place along with the camera: from where, setting off
+/// when, and how long it takes.
+#[derive(Clone, Copy, Debug)]
+pub struct Over {
+    pub from: Spot,
+    pub at: f32,
+    pub dur: f32,
+}
+
 impl Place {
+    /// When she is first to be seen on her way here.
+    pub fn begins(&self) -> f32 {
+        self.came.map_or(self.from - self.fade[0], |over| over.at)
+    }
+
+    /// Where she stands at `t`, but for where the dance takes her from there.
+    pub fn stands(&self, t: f32) -> Spot {
+        let own = Spot { foot: self.spot.foot - self.turned(self.mid), ..self.spot };
+        let Some(over) = self.came.filter(|o| t < o.at + o.dur) else { return own };
+        // The way the camera goes.
+        let k = smoother((t - over.at) / over.dur);
+        over.from.toward(&own, k)
+    }
+
     /// How much of her is not there at `t`; none when she is not to be seen at all.
     pub fn gone(&self, t: f32) -> Option<f32> {
-        if t < self.from - self.fade[0] || t >= self.to + self.fade[1] {
+        if t < self.begins() || t >= self.to + self.fade[1] {
             return None;
+        }
+        if self.came.is_some_and(|o| t < o.at + o.dur) {
+            return Some(0.0);
         }
         let come = if t < self.from { 1.0 - smooth((t - self.from + self.fade[0]) / self.fade[0].max(1e-3)) } else { 0.0 };
         let gone = if t > self.to { smooth((t - self.to) / self.fade[1].max(1e-3)) } else { 0.0 };
         Some(come.max(gone))
     }
 
+    /// How much of her is nothing but light at `t`, on her way over from another place.
+    pub fn streaks(&self, t: f32) -> f32 {
+        let Some(over) = self.came.filter(|o| t > o.at && t < o.at + o.dur) else { return 0.0 };
+        let far = over.from.foot.distance(self.stands(f32::MAX).foot) / self.spot.size;
+        let k = smoother((t - over.at) / over.dur);
+        smooth(far / 0.6) * smooth(k.min(1.0 - k) / 0.1)
+    }
+
+    /// How long ago she came to a place from another one far enough to be noticed.
+    pub fn landed(&self, t: f32) -> f32 {
+        let far = |o: &Over| o.from.foot.distance(self.stands(f32::MAX).foot) > 0.5 * self.spot.size;
+        self.came.filter(far).map_or(-1.0, |o| t - o.at - o.dur * 0.85)
+    }
+
     /// Whether `t` is on her way in or out, and when the next such way begins.
     pub fn stirs(&self, t: f32) -> (bool, f32) {
-        let ways = [(self.from - self.fade[0], self.from), (self.to, self.to + self.fade[1])];
+        let ways = [(self.begins(), self.from.max(self.came.map_or(f32::MIN, |o| o.at + o.dur))), (self.to, self.to + self.fade[1])];
         let on = ways.iter().any(|(a, b)| t >= *a && t < *b);
         (on, ways.iter().map(|w| w.0).filter(|a| *a > t).fold(f32::MAX, f32::min))
     }
@@ -187,20 +230,22 @@ impl Place {
 
     /// Where on the floor the light is that goes along with them.
     pub fn lit(&self, st: &Station, dance: &Dance, t: f32) -> Vec3 {
+        let Some(dancer) = self.who.dancer() else { return self.spot.foot };
         let [from, to] = st.take(t);
-        let (from, to) = (from.max(self.from), to.min(self.to) - 0.03);
+        let (from, to) = (from.max(self.stay[0]).min(t), (to.min(self.stay[1]) - 0.03).max(t));
         // Not with every sway of the hips.
-        let at = |d: f32| self.goes(st, dance, (t + d).min(to).max(from), 0.0);
-        (at(-0.36) + at(-0.12) + at(0.12) + at(0.36)) * 0.25
+        let at = |d: f32| dancer.moves.way(&dancer.bones, &dance.step(self, st, dancer, (t + d).clamp(from, to), false))[0] * FLAT;
+        self.stands(t).over((at(-0.36) + at(-0.12) + at(0.12) + at(0.36)) * 0.25)
     }
 
     pub fn eyes(&self) -> Vec3 {
         self.spot.foot + Vec3::Y * EYES * self.spot.size
     }
 
-    /// Where `eye` is as she sees it: to her left and up, in radians.
-    pub fn sees(&self, eye: Vec3) -> [f32; 2] {
-        let to = glam::Quat::from_rotation_y(-self.spot.yaw) * (eye - self.eyes());
+    /// Where `eye` is as she sees it at `t`: to her left and up, in radians.
+    pub fn sees(&self, t: f32, eye: Vec3) -> [f32; 2] {
+        let now = self.stands(t);
+        let to = Quat::from_rotation_y(-now.yaw) * (eye - now.over(self.mid + Vec3::Y * EYES));
         [to.x.atan2(to.z), to.y.atan2(to.x.hypot(to.z).max(1e-4))]
     }
 
@@ -224,8 +269,39 @@ fn middle(all: impl Iterator<Item = Vec3>) -> Vec3 {
 }
 
 const FLAT: Vec3 = Vec3::new(1.0, 0.0, 1.0);
+/// Whoever stands at the line before, in the same world and without a cut in between, and a few
+/// moments of the camera's way over from there.
+pub struct Before<'a> {
+    pub places: &'a mut [Place],
+    pub flight: Vec<(f32, Camera)>,
+}
+
+impl Over {
+    /// Whether she is always well in sight of `way`, a camera at a few moments, as she goes over
+    /// to `to`: never much nearer than where she comes from or goes to, nor with only her legs in
+    /// the picture.
+    fn seen(&self, to: &Spot, way: &[(f32, Camera)], aspect: f32) -> bool {
+        let far = |spot: &Spot, eye: Vec3| {
+            // The nearest she is to it from her knees up.
+            let up = ((eye.y - spot.foot.y) / spot.size).clamp(0.45, TOP);
+            eye.distance(spot.foot + Vec3::Y * up * spot.size) / spot.size
+        };
+        let (Some(first), Some(last)) = (way.first(), way.last()) else { return true };
+        let least = far(&self.from, first.1.eye).min(far(to, last.1.eye)) * 0.8;
+        way.iter().all(|(t, camera)| {
+            let now = self.from.toward(to, smoother((t - self.at) / self.dur));
+            let at = |up: f32| camera.project(now.foot + Vec3::Y * up * now.size, aspect);
+            let (head, waist) = (at(EYES), at(WAIST));
+            far(&now, camera.eye) > least && !(head.1 > 0.95 && waist.1.abs() < 1.0 && waist.0.abs() < 1.0 && waist.2 > 0.0)
+        })
+    }
+}
+
 /// How long somebody has to be there to make up for coming or going out of the air.
 const BEAM: f32 = 0.2;
+/// The same for going over to another place, and the longest that may take.
+const DASH: f32 = 0.25;
+const FAR: f32 = 0.8;
 /// How high the top of her hair, her eyes and her waist are, for a size of 1.
 const TOP: f32 = 1.68;
 const EYES: f32 = 1.46;
@@ -433,17 +509,22 @@ fn holds(st: &Station, leaves: f32, cut: bool) -> Vec<Hold> {
 }
 
 /// Finds everybody who sings a line their places in it. `leaves` is when the camera sets off
-/// for the next line and `cut` whether it cuts there; `was` is where the ones of the line before
-/// stand, in the same world and without a cut in between. `dance` is what they do there, unless
-/// they hold still.
+/// for the next line and `cut` whether it cuts there. `dance` is what they do there, unless they
+/// hold still.
 #[allow(clippy::too_many_arguments)]
-pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, cut: bool, was: &mut [Place], dance: Option<&Dance>) {
+pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, cut: bool, before: Option<Before>, dance: Option<&Dance>) {
     let Some(share) = st.share else {
         alone(st, leaves, cut, dance);
         return;
     };
     st.places.clear();
+    let (was, flight) = before.map_or((&mut [][..], Vec::new()), |b| (b.places, b.flight));
     let all = holds(st, leaves, cut);
+    // The camera between one of these and the next.
+    let ways: Vec<Vec<(f32, Camera)>> = all
+        .windows(2)
+        .map(|w| (0..=5).map(|s| lerp(w[0].to, w[1].from, s as f32 / 5.0)).map(|t| (t, st.pose(t, aspect).camera())).collect())
+        .collect();
     // The picture at a few moments of each of these.
     let mut moments = Vec::new();
     let mut ends = vec![0];
@@ -457,70 +538,171 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
     for (k, (who, own)) in share.own.iter().flatten().enumerate() {
         let floor = (st.ground > -1e3).then_some(st.ground);
         let mut search = Search { solids: Solids::of(st, kit), aspect, floor, wall: st.wall, behind: share.behind, own: *own, close: false };
-        // Where she is as the camera gets there.
-        let mut last: Option<Place> = was.iter().rev().find(|p| p.who == *who && p.to + 0.1 >= st.travel.sets_off(st.start)).copied();
+        // Where she is as the camera sets off for here.
+        let first: Option<Place> = was.iter().rev().find(|p| p.who == *who && p.to + 0.1 >= st.travel.sets_off(st.start)).copied();
+        let mut mine: Vec<(Place, Comes)> = Vec::new();
         let mut i = 0;
         while i < all.len() {
             // As far as the camera goes without a cut.
             let end = (i + 1..all.len()).find(|n| all[*n].cut[0]).unwrap_or(all.len());
+            let last = mine.last().map(|m| m.0).or(first);
             // Whoever is in place for look `a` and all up to `b`, and how well she is seen.
             let mut stand = |a: usize, b: usize| {
                 search.close = rand(seed, 40 + a as u32 + 7 * k as u32) < if a == 0 { 0.26 } else { 0.5 };
                 let (from, to) = (&all[a], &all[b]);
                 let fade = [if from.cut[0] { 0.0 } else { COMES }, if to.cut[1] { 0.0 } else { GOES }];
                 let nowhere = Spot { foot: Vec3::ZERO, yaw: 0.0, size: 1.0 };
-                let draft = Place { who: *who, spot: nowhere, from: from.from, to: to.to, fade, stay: [from.from, to.to], floats: false, stays: true, mid: Vec3::ZERO };
+                let draft = Place { who: *who, spot: nowhere, from: from.from, to: to.to, fade, came: None, stay: [from.from, to.to], cut: to.cut[1], floats: false, stays: true, mid: Vec3::ZERO };
                 let seen = &moments[ends[a]..ends[b + 1]];
                 let goes = |p: &Place| seen.iter().map(|m| dance.map_or([Vec3::ZERO; 2], |dance| p.trunk(st, dance, m.t))).collect::<Vec<Goes>>();
                 let own = goes(&draft);
                 let mid = middle(own.iter().map(|g| g[0]));
                 let about = |goes: Vec<Goes>, mid: Vec3| goes.into_iter().map(|g| g.map(|p| p - mid)).collect::<Vec<Goes>>();
-                let found = find(&search, seen, &about(own, mid)).map(|(spot, floats, worth)| (Place { spot, floats, mid, ..draft }, worth));
+                let found = find(&search, seen, &about(own, mid)).map(|(spot, floats, worth)| (Place { spot, floats, mid, ..draft }, worth, Comes::Anew));
                 if let Some(l) = last.filter(|_| a == i) {
                     // Where she is already she stays if that will do, and dances on unless the
                     // camera cuts.
                     let same = Place { spot: l.spot, floats: l.floats, ..draft };
-                    let same = if from.cut[0] { Place { mid, ..same } } else { Place { mid: l.mid, stay: [l.stay[0], to.to], from: l.to.min(draft.from), fade: [0.0, fade[1]], ..same } };
+                    let (same, comes) = match from.cut[0] {
+                        true => (Place { mid, ..same }, Comes::Anew),
+                        false => (Place { mid: l.mid, stay: [l.stay[0], to.to], from: l.to.min(draft.from), fade: [0.0, fade[1]], ..same }, Comes::Stays),
+                    };
                     let worth = search.worth(seen, &about(goes(&same), same.mid), &same.spot);
                     if worth > 0.35 && found.as_ref().is_none_or(|f| worth > 0.72 * f.1) {
-                        return Some((same, worth));
+                        return Some((same, worth, comes));
                     }
                 }
                 found.filter(|f| f.1 > 0.22)
             };
-            // The best that can be made of all from a look on, and where she is from it up to
-            // which other. Every coming and going has to be worth it.
-            let mut best: Vec<(f32, Option<(Place, usize)>)> = vec![(0.0, None); end - i + 1];
+            // What it is worth to go over along with the camera, from one place to the next.
+            let over = |from: &Place, to: &Place, way: &[(f32, Camera)]| {
+                let dur = to.from - from.to;
+                let over = Over { from: from.spot, at: from.to, dur: dur.max(0.01) };
+                (dance.is_some() && dur < FAR && over.seen(&to.spot, way, aspect)).then_some(0.5 * dur - DASH)
+            };
+            // The best that can be made of all from a look on, and of having her there from it on.
+            let mut best = vec![0.0f32; end - i + 1];
+            let mut there: Vec<Option<Stretch>> = vec![None; end - i + 1];
             for a in (i..end).rev() {
-                best[a - i].0 = best[a - i + 1].0;
                 for b in a..end.min(a + 9) {
-                    let Some((place, worth)) = stand(a, b) else { break };
-                    let beams = place.fade.iter().filter(|f| **f > 0.0).count() as f32;
-                    let all = (place.to - place.from) * worth - BEAM * beams + best[b - i + 1].0;
-                    if all > best[a - i].0 {
-                        best[a - i] = (all, Some((place, b)));
-                    }
-                }
-            }
-            while i < end {
-                let Some((place, b)) = best[best.len() - 1 - (end - i)].1 else {
-                    i += 1;
-                    continue;
-                };
-                let parts = shown(st, place, dance, aspect);
-                if let Some(l) = last.filter(|l| place.stay[0] == l.stay[0] && !all[i].cut[0]) {
-                    // From the line before without a break; how long she stays there no longer
-                    // matters to that.
-                    if parts.first().is_some_and(|p| p.from <= place.from + 1e-3) {
-                        if let Some(w) = was.iter_mut().rev().find(|w| w.who == *who && w.to > l.to - 1e-3) {
-                            (w.fade[1], w.stay[1]) = (0.0, f32::MAX);
+                    let Some((mut place, worth, mut comes)) = stand(a, b) else { break };
+                    let mut all_of = (place.to - place.from) * worth;
+                    if a == i && place.fade[0] > 0.0 {
+                        match last.and_then(|l| Some((l, over(&l, &place, &flight)?))) {
+                            Some((l, more)) => (comes, place.stay[0], all_of) = (Comes::Over, l.stay[0], all_of + more),
+                            None => all_of -= BEAM,
                         }
                     }
+                    // She goes, unless it goes on: how is up to the next line.
+                    let goes = best[b + 1 - i] - if place.fade[1] > 0.0 && b + 1 < all.len() { BEAM } else { 0.0 };
+                    let on = there[b + 1 - i].as_ref().and_then(|next| Some(next.all + over(&place, &next.place, &ways[b])?)).filter(|on| *on >= goes);
+                    all_of += on.unwrap_or(goes);
+                    if there[a - i].as_ref().is_none_or(|t| all_of > t.all) {
+                        there[a - i] = Some(Stretch { place, comes, upto: b, on: on.is_some(), all: all_of });
+                    }
                 }
-                st.places.extend(parts);
-                last = Some(place);
-                i = b + 1;
+                let come = if a > i { BEAM } else { 0.0 };
+                best[a - i] = there[a - i].as_ref().map_or(0.0, |t| t.all - come).max(best[a - i + 1]);
             }
+            let mut on = false;
+            while i < end {
+                let k = i + best.len() - 1 - end;
+                match there[k].filter(|_| on || best[k] > best[k + 1]) {
+                    Some(t) => {
+                        mine.push((t.place, if on { Comes::Over } else { t.comes }));
+                        (i, on) = (t.upto + 1, t.on);
+                    }
+                    None => i += 1,
+                }
+            }
+        }
+        let own = joined(st, mine, first, was, dance, aspect);
+        st.places.extend(own);
+    }
+}
+
+/// How somebody comes to be at a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Comes {
+    /// On a cut or out of the air.
+    Anew,
+    /// She has been there all along.
+    Stays,
+    /// From where she was, along with the camera.
+    Over,
+}
+
+/// Somebody in one place up to look `upto`, whether she goes over to another then, and what all
+/// from here on is worth.
+#[derive(Clone, Copy)]
+struct Stretch {
+    place: Place,
+    comes: Comes,
+    upto: usize,
+    on: bool,
+    all: f32,
+}
+
+/// Makes one of the places somebody has one after the other, `first` where she is before these:
+/// she goes on with what she dances for as long as she is not gone, and comes over from one to the
+/// next.
+fn joined(st: &Station, mut mine: Vec<(Place, Comes)>, first: Option<Place>, was: &mut [Place], dance: Option<&Dance>, aspect: f32) -> Vec<Place> {
+    let mut k = 0;
+    while k < mine.len() {
+        let end = (k + 1..mine.len()).find(|n| mine[*n].1 == Comes::Anew).unwrap_or(mine.len());
+        let (stay, cut) = ([mine[k].0.stay[0], mine[end - 1].0.to], mine[end - 1].0.cut);
+        for (p, comes) in &mut mine[k..end] {
+            (p.stay, p.cut) = (stay, cut);
+            if let (Some(dance), false) = (dance, *comes == Comes::Stays) {
+                p.mid = p.middle(st, dance);
+            }
+        }
+        k = end;
+    }
+    let mut out: Vec<Place> = Vec::new();
+    for (k, (p, comes)) in mine.iter().enumerate() {
+        let (here, on) = (*comes != Comes::Anew, mine.get(k + 1).is_some_and(|next| next.1 != Comes::Anew));
+        let mut parts = shown(st, Place { fade: [if here { 0.0 } else { p.fade[0] }, if on { 0.0 } else { p.fade[1] }], ..*p }, dance, aspect);
+        let from_here = k > 0;
+        let left = if from_here { Some(mine[k - 1].0.to) } else { first.map(|f| f.to) };
+        let before = if from_here { out.last_mut() } else { was.iter_mut().rev().find(|w| w.who == p.who) };
+        if here {
+            // A moment out of the picture as the camera comes to rest is none to be gone for.
+            let before = before.zip(left).filter(|(before, left)| left - before.to < 0.35);
+            match (before, parts.first_mut()) {
+                (Some((before, left)), Some(now)) if now.from - p.from < 0.35 => {
+                    (before.to, before.fade[1], now.from, now.fade[0]) = (left, 0.0, p.from, 0.0);
+                    if *comes == Comes::Over {
+                        // Where the camera rests it is all but there already.
+                        let all = if !from_here && p.from <= st.travel.there(st.start) + 1e-3 { 1.0 } else { 0.8 };
+                        now.came = Some(Over { from: before.stands(left), at: left, dur: ((p.from - left) / all).max(0.01) });
+                    }
+                }
+                (before, now) => {
+                    if let Some((before, _)) = before.filter(|_| from_here) {
+                        before.fade[1] = GOES;
+                    }
+                    if let Some(now) = now {
+                        now.fade[0] = COMES;
+                    }
+                }
+            }
+        }
+        out.extend(parts);
+    }
+    out
+}
+
+/// Has every place that somebody comes to without being gone in between know until when that goes
+/// on, however many lines it takes: what is danced does not change with the line.
+pub fn tied(stations: &mut [Station]) {
+    for who in Who::ALL {
+        let mut next: Option<Place> = None;
+        for p in stations.iter_mut().rev().flat_map(|s| s.places.iter_mut().rev()).filter(|p| p.who == who) {
+            if let Some(next) = next.filter(|n| n.stay[0] == p.stay[0]) {
+                (p.stay, p.cut) = (next.stay, next.cut);
+            }
+            next = Some(*p);
         }
     }
 }
@@ -552,10 +734,16 @@ pub fn anew(stations: &mut [Station], dance: &Dance, t: f32) {
     let mut before: [Option<Place>; 2] = [None; 2];
     for st in stations {
         let mut places = std::mem::take(&mut st.places);
-        for p in places.iter_mut().filter(|p| p.stays && p.stay[0] - p.fade[0] > t) {
-            // Where she only stays she goes on as she did.
-            let was = before[p.who as usize].filter(|b| b.stay[0] == p.stay[0]);
-            p.mid = was.map_or_else(|| p.middle(st, dance), |b| b.mid);
+        for p in &mut places {
+            let was = before[p.who as usize];
+            if p.stays && p.begins() > t {
+                // Where she only stays she goes on as she did.
+                let same = was.filter(|b| b.stay[0] == p.stay[0] && b.spot.foot == p.spot.foot);
+                p.mid = same.map_or_else(|| p.middle(st, dance), |b| b.mid);
+                if let (Some(over), Some(was)) = (&mut p.came, was) {
+                    over.from = was.stands(over.at);
+                }
+            }
             before[p.who as usize] = Some(*p);
         }
         st.places = places;

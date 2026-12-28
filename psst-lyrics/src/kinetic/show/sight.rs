@@ -678,10 +678,12 @@ impl Show {
         let mut best: Option<(f32, f32, Option<By>)> = None;
         for p in places {
             let [right, ..] = still.camera.axes();
+            let now = p.stands(t);
+            let foot = now.over(p.mid);
             let (mut seen, mut by) = ([0.0f32; 2], None);
             let points = [(1.46, 0.0), (1.38, 0.06), (1.38, -0.06), (1.54, 0.0), (1.2, 0.1), (1.2, -0.1), (1.0, 0.0), (0.7, 0.08), (0.7, -0.08), (0.4, 0.0), (0.1, 0.0)];
             for (i, (high, side)) in points.into_iter().enumerate() {
-                let at = p.spot.foot + (Vec3::Y * high + right * side) * p.spot.size;
+                let at = foot + (Vec3::Y * high + right * side) * now.size;
                 let (x, y, z) = still.camera.project(at, self.aspect);
                 if z < 0.2 || x.abs() > 0.99 || y.abs() > 0.99 {
                     continue;

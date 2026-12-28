@@ -98,7 +98,7 @@ fn moments(st: &Station, i: usize, dance: &Dance, aspect: f32) -> Option<(Place,
         let (whole, _) = dancer.at(&dance.step(&p, st, dancer, t, false), t, [0.0; 2]);
         // A cut is when a face is looked for.
         let much = much * if t - from < 0.4 { 2.0 } else { 1.0 };
-        out.push(Moment { t, much, whole, foot: p.spot.foot - p.turned(p.mid), along: ahead(t) });
+        out.push(Moment { t, much, whole, foot: p.stands(t).foot, along: ahead(t) });
     }
     (!out.is_empty()).then_some((p, out))
 }

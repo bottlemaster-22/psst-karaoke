@@ -336,7 +336,12 @@ impl Show {
         let live = self.live.clone();
         let (was, music) = (was.as_deref().unwrap_or(&film.music), live.as_deref().unwrap_or(&film.music));
         let shift = self.music_shift;
-        if let Some(steps) = self.steps.take() {
+        if let Some(mut steps) = self.steps.take() {
+            for st in self.built.iter().flat_map(|b| &b.stations) {
+                for p in st.places.iter().filter(|p| p.gone(t).is_some()) {
+                    steps.settle(was, p, st, t, shift);
+                }
+            }
             let next = self.steps.insert(steps.renewed(film, was, music, shift, t, &singers::dancers(film)));
             for b in &mut self.built {
                 singers::anew(&mut b.stations, &singers::Dance { steps: next, music, shift }, t);
@@ -813,21 +818,25 @@ impl Show {
                     let (Some(gone), Some(dancer)) = (p.gone(t), p.who.dancer()) else { continue };
                     // Somebody who wants it still has them in one pose a line.
                     let step = dance.step(p, s, dancer, t, calm);
-                    let (whole, mut face) = dancer.at(&step, if calm { 1.0 } else { t }, p.sees(camera.eye));
+                    let (whole, mut face) = dancer.at(&step, if calm { 1.0 } else { t }, p.sees(t, camera.eye));
                     if !calm {
                         singers::look(&mut face, film, &film.shots[s.shot], t, p.who, &own);
                         busy = busy.max(t + 0.1);
                     }
                     // Where they are now: in one pose right over their place.
-                    let (mid, light) = if calm {
-                        (dancer.moves.way(&dancer.bones, &step)[0].with_y(0.0), Vec3::ZERO)
+                    let (spot, light) = if calm {
+                        let mid = dancer.moves.way(&dancer.bones, &step)[0].with_y(0.0);
+                        (singers::Spot { foot: p.spot.foot - p.turned(mid), ..p.spot }, p.spot.foot)
                     } else {
-                        (p.mid, p.lit(s, &dance, t))
+                        (p.stands(t), p.lit(s, &dance, t))
                     };
-                    let spot = singers::Spot { foot: p.spot.foot - p.turned(mid), ..p.spot };
-                    self.figures.push(singers::figure(p.who, dancer, &whole, &face, &spot, &p.who.light(gone, 0.2 * pulse)));
+                    let figure = singers::figure(p.who, dancer, &whole, &face, &spot, &p.who.light(gone, p.streaks(t), 0.2 * pulse));
+                    singers::trail(&mut self.list, &self.kit, p, &figure, t, camera.eye);
+                    self.figures.push(figure);
                     let hard = if heard && motion > 0.0 { 0.3 + 0.7 * loud } else { 0.0 };
-                    singers::limelight(&mut self.list, &self.kit, p, p.spot.foot + light, gone, beat.rem_euclid(1.0), hard);
+                    // One with every beat, and one as they land.
+                    let rings = [(beat.rem_euclid(1.0), hard), (p.landed(t) / 0.4, if motion > 0.0 { 1.0 } else { 0.0 })];
+                    singers::limelight(&mut self.list, &self.kit, p, &singers::Spot { foot: light, ..spot }, gone, &rings);
                 }
             }
         }
@@ -1375,19 +1384,29 @@ fn enter(film: &Film, act: &Act, kit: &Kit, aspect: f32, stations: &mut [Station
     let leaves = |shot: usize| order.iter().find(|o| o.0 > shot).map_or((act.end, true), |o| (o.2.sets_off(o.1), o.2 == Travel::Cut));
     let mut guests = Vec::new();
     for k in 0..stations.len() {
+        // A few moments of the way over from the line before.
+        let flight = match stations[k].travel {
+            Travel::Fly { from, dur, .. } if k > 0 => {
+                let eye = Eye { stations, aspect, motion: 1.0, seed: act.seed };
+                (0..=7).map(|n| from + dur * n as f32 / 7.0).map(|t| (t, eye.pose(k, t).0.camera())).collect()
+            }
+            _ => Vec::new(),
+        };
         let (before, rest) = stations.split_at_mut(k);
         let st = &mut rest[0];
         let (to, cut) = leaves(st.shot);
         let was = before.last_mut().filter(|b| st.travel != Travel::Cut && b.shot + 1 == st.shot);
-        singers::settle(st, kit, aspect, act.seed ^ (st.shot as u32 * 31), to, cut, was.map_or(&mut [], |b| &mut b.places), dance);
+        let was = was.map(|b| singers::Before { places: &mut b.places, flight });
+        singers::settle(st, kit, aspect, act.seed ^ (st.shot as u32 * 31), to, cut, was, dance);
         let (room, ways) = singers::keeps(st, singers::room(&film.shots[st.shot]), aspect);
         clear.extend(room);
         guests.extend(ways);
     }
     for (_, st) in away {
         let (to, cut) = leaves(st.shot);
-        singers::settle(st, kit, aspect, act.seed ^ (st.shot as u32 * 31), to, cut, &mut [], dance);
+        singers::settle(st, kit, aspect, act.seed ^ (st.shot as u32 * 31), to, cut, None, dance);
     }
+    singers::tied(stations);
     guests
 }
 
@@ -1850,7 +1869,7 @@ pub(super) mod tests {
                             let t = p.from + i as f32 * 0.05;
                             let (whole, _) = dancer.at(&dance.step(p, st, dancer, t, false), t, [0.0; 2]);
                             let head = whole.at[4] + whole.turn[4] * Vec3::Y * 0.11;
-                            let (x, y, far) = st.pose(t, aspect).camera().project(p.spot.foot + p.turned(head - p.mid), aspect);
+                            let (x, y, far) = st.pose(t, aspect).camera().project(p.stands(t).over(head), aspect);
                             all += 1;
                             if far > 0.0 && x.abs() < 1.0 && y.abs() < 1.0 {
                                 since = t;
@@ -1865,6 +1884,37 @@ pub(super) mod tests {
             println!("{artist}: a head is out of {off} of {all} pictures, for {longest:.2} s at most");
             assert!(all > 300 && off * 60 < all && longest < 0.5, "{artist}: {off} of {all}, {longest:.2} s");
         }
+    }
+
+    /// Whoever goes along with the camera to another place sets off from right where they were,
+    /// is there all the way and comes to stand where they are meant to.
+    #[test]
+    fn nobody_is_gone_on_the_way_over() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let kit = kit::tests::kit();
+        let film = film_of(&LINES, "Hatsune Miku, Kasane Teto");
+        let steps = Steps::of(&film, &film.music, 0.0, &singers::dancers(&film));
+        let dance = singers::Dance { steps: &steps, music: &film.music, shift: 0.0 };
+        let same = |a: singers::Spot, b: singers::Spot| a.foot.distance(b.foot) + (a.size - b.size).abs() + (a.over(Vec3::X).distance(b.over(Vec3::X))) < 1e-2;
+        let mut ways = 0;
+        for world in [World::Arena, World::Roll, World::City] {
+            for (act, (mut stations, _)) in cast(&film).acts.iter().zip(stood(&film, world, None, false, 1.6, &mut text)) {
+                enter(&film, act, &kit, 1.6, &mut stations, &mut [], &mut Vec::new(), Some(&dance));
+                let mut before: [Option<singers::Place>; 2] = [None; 2];
+                for p in stations.iter().flat_map(|s| &s.places) {
+                    if let (Some(over), Some(was)) = (p.came, before[p.who as usize]) {
+                        assert!(was.to == over.at && was.gone(over.at).is_none() && was.gone(over.at - 0.01) == Some(0.0), "{world:?} at {:.2}: gone before", over.at);
+                        assert!(same(was.stands(over.at), p.stands(over.at)), "{world:?} at {:.2}: from {:?} and not {:?}", over.at, p.stands(over.at), was.stands(over.at));
+                        assert!((0..=20).all(|k| p.gone(motion::lerp(over.at, p.to.min(over.at + over.dur) - 0.01, k as f32 / 20.0)) == Some(0.0)));
+                        assert!(same(p.stands(over.at + over.dur - 1e-4), p.stands(f32::MAX)), "{world:?} at {:.2}: not where they are meant to be", over.at);
+                        ways += 1;
+                    }
+                    before[p.who as usize] = Some(*p);
+                }
+            }
+        }
+        println!("{ways} ways over");
+        assert!(ways > 40, "only {ways}");
     }
 
     /// The same words by two artists who have nothing in common: other places, other letters,

@@ -518,9 +518,11 @@ pub fn crowd(b: &mut Builder, stage: Option<(f32, f32, f32)>) {
             };
             // Whoever sings is seen from the knees up.
             words.extend(s.places.iter().filter(|p| p.gone(t).is_some()).filter_map(|p| {
-                let (x, knee, far) = camera.project(p.spot.foot + Vec3::Y * 0.42 * p.spot.size, aspect);
-                let top = camera.project(p.spot.foot + Vec3::Y * 1.7 * p.spot.size, aspect).1;
-                let half = 0.3 * p.spot.size / (far.max(0.3) * camera.spread * aspect);
+                let now = p.stands(t);
+                let foot = now.over(p.mid);
+                let (x, knee, far) = camera.project(foot + Vec3::Y * 0.42 * now.size, aspect);
+                let top = camera.project(foot + Vec3::Y * 1.7 * now.size, aspect).1;
+                let half = 0.3 * now.size / (far.max(0.3) * camera.spread * aspect);
                 (far > 0.3).then_some(([x - half, knee, x + half, top], far))
             }));
             views.push(View { camera, words, far });

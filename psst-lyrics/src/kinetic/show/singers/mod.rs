@@ -23,7 +23,7 @@ pub use self::{
     free::{along, freed},
     hues::{before, beside},
     part::{look, room, share, Dance, Steps},
-    place::{anew, keeps, settle, Place, Share},
+    place::{anew, keeps, settle, tied, Before, Place, Share},
 };
 use self::voice::sing;
 pub use crate::kinetic::voices::Singer as Who;
@@ -62,8 +62,8 @@ impl Who {
     }
 
     /// How the light of a stage falls on them.
-    pub fn light(self, gone: f32, glow: f32) -> Light {
-        Light { tint: 0.35, rim: if self == Who::Teto { 1.35 } else { 0.95 }, gone, aura: self.colors()[0], glow }
+    pub fn light(self, gone: f32, all: f32, glow: f32) -> Light {
+        Light { tint: 0.35, rim: if self == Who::Teto { 1.35 } else { 0.95 }, gone, aura: self.colors()[0], glow, all }
     }
 }
 
@@ -112,6 +112,20 @@ pub struct Spot {
     pub size: f32,
 }
 
+impl Spot {
+    /// Where `at` of somebody who stands here is in the world.
+    pub fn over(&self, at: Vec3) -> Vec3 {
+        self.foot + Quat::from_rotation_y(self.yaw) * at * self.size
+    }
+
+    /// So much of the way over to `to`, 0..1, turning the short way.
+    pub fn toward(&self, to: &Spot, k: f32) -> Spot {
+        use std::f32::consts::{PI, TAU};
+        let turn = (to.yaw - self.yaw + PI).rem_euclid(TAU) - PI;
+        Spot { foot: self.foot.lerp(to.foot, k), yaw: self.yaw + turn * k, size: self.size + (to.size - self.size) * k }
+    }
+}
+
 /// How the stage falls on them.
 #[derive(Clone, Copy, Debug)]
 pub struct Light {
@@ -123,6 +137,8 @@ pub struct Light {
     pub aura: [f32; 3],
     /// How much they glow by themselves on the beat.
     pub glow: f32,
+    /// How much of them is nothing but light in that colour.
+    pub all: f32,
 }
 
 /// Has what draws them made, off to the side.
@@ -135,7 +151,7 @@ pub fn call(engine: &mut Engine, who: &[Who]) {
 pub fn figure(who: Who, dancer: &Dancer, whole: &Whole, face: &Face, spot: &Spot, light: &Light) -> Figure {
     let turn = Mat3::from_quat(Quat::from_rotation_y(spot.yaw)) * spot.size;
     let rows = turn.transpose();
-    let mut doll = Doll { bones: [[[0.0; 4]; 3]; BONES], shapes: [[0.0; 4]; 4], look: [light.gone, light.tint, light.rim, 1.0], aura: [light.aura[0], light.aura[1], light.aura[2], light.glow], paint: [1.0, 1.0, 1.0, 0.0] };
+    let mut doll = Doll { bones: [[[0.0; 4]; 3]; BONES], shapes: [[0.0; 4]; 4], look: [light.gone, light.tint, light.rim, 1.0], aura: [light.aura[0], light.aura[1], light.aura[2], light.glow], paint: [1.0, 1.0, 1.0, light.all] };
     for ((out, rest), (at, turned)) in doll.bones.iter_mut().zip(&dancer.bones.joint).zip(whole.at.iter().zip(&whole.turn)) {
         let own = bones::rows(*at, *turned, *rest);
         for (r, row) in [rows.x_axis, rows.y_axis, rows.z_axis].into_iter().enumerate() {
@@ -185,18 +201,56 @@ pub fn lumps(figure: &Figure) -> Vec<(Vec3, Vec3, f32)> {
     out.into_iter().map(|(a, b, r)| (a, b, r * figure.size)).collect()
 }
 
+/// What somebody on the way over to another place leaves behind in the air, seen from `eye`: a
+/// ribbon of light from every hand and foot and the ends of their hair.
+pub fn trail(list: &mut List, kit: &super::kit::Kit, place: &Place, figure: &Figure, t: f32, eye: Vec3) {
+    use bones::*;
+    let much = place.streaks(t);
+    let (Some(over), Some(dancer), true) = (place.came, place.who.dancer(), much > 0.02) else { return };
+    let (now, then) = (place.stands(t), place.stands((t - 0.1).max(over.at)));
+    let [own, second, _] = place.who.colors();
+    // The last joints of the hair are farthest from the head.
+    let ends: [u8; 2] = match place.who {
+        Who::Miku => [84, 126],
+        Who::Teto => [111, 121],
+    };
+    let told = [(HEAD, 0.2), (CHEST, 0.2), (HIPS, 0.16), (HAND, 0.07), (HAND + 1, 0.07), (SHIN, 0.09), (SHIN + 1, 0.09), (FOOT, 0.06), (FOOT + 1, 0.06), (ends[0], 0.09), (ends[1], 0.09)];
+    for (k, (bone, wide)) in told.into_iter().enumerate() {
+        let head = joint(figure, dancer, bone.min(dancer.bones.joint.len() as u8 - 1));
+        let way = (head - now.foot) - (then.foot - now.foot) - (head - now.foot) * (then.size / now.size);
+        let way = way.clamp_length_max(3.2 * now.size);
+        let long = way.length();
+        if long < 0.12 * now.size {
+            continue;
+        }
+        let x = way / long;
+        let y = (eye - head).cross(x).normalize_or(Vec3::Y);
+        let place = glam::Mat4::from_cols(way.extend(0.0), (y * wide * now.size).extend(0.0), x.cross(y).extend(0.0), (head - way * 0.5).extend(1.0));
+        let b = list.add(kit.quad, How::LIGHT, Body::new(place));
+        let color = if k % 3 == 1 { second } else { own };
+        b.color = [color[0], color[1], color[2], 0.75 * much];
+        b.side = [color[0], color[1], color[2], 0.0];
+        b.mat = [Air::Streak as u32 as f32, 1.0, 0.0, 0.4];
+        b.fx = [0.0, 0.6, 0.0, 0.0];
+    }
+}
+
 /// The light one of them stands in, now at `at`: a ring in their colour with a glow inside, and
-/// another that spreads from it with every beat, `since` which it is that many beats.
-pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, at: Vec3, gone: f32, since: f32, hard: f32) {
+/// others that spread from it, each since so many beats and so strong.
+pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, at: &Spot, gone: f32, rings: &[(f32, f32)]) {
     use glam::Mat4;
     let [own, second, _] = place.who.colors();
-    let size = place.spot.size;
-    let flat = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    let foot = at + Vec3::Y * 0.012 * size;
+    let size = at.size;
+    let foot = at.foot + Vec3::Y * 0.012 * size;
     let there = 1.0 - gone;
     let mut put = |mesh, how, wide: f32, up: f32, color: [f32; 3], alpha: f32, mat: [f32; 4], hole: f32| {
-        let size = Vec3::new(wide * size, wide * size, 0.05 * size);
-        let b = list.add(mesh, how, Body::new(Mat4::from_scale_rotation_translation(size, flat, foot + Vec3::Y * up * place.spot.size)));
+        // A drum stands upright as it is made, all else faces whoever looks and is laid down.
+        let (scale, turn) = if mesh == kit.drum {
+            (Vec3::new(wide, 0.05, wide), Quat::IDENTITY)
+        } else {
+            (Vec3::new(wide, wide, 0.05), Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+        };
+        let b = list.add(mesh, how, Body::new(Mat4::from_scale_rotation_translation(scale * size, turn, foot + Vec3::Y * up * size)));
         b.color = [color[0], color[1], color[2], alpha];
         b.side = [color[0], color[1], color[2], 0.0];
         b.mat = mat;
@@ -209,7 +263,7 @@ pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, at: Vec3
     put(kit.hoop, How::SET, 1.2 * there.max(0.02), 0.0, own, 1.0, [Stuff::Glow as u32 as f32, 0.0, 0.0, 1.5], 0.0);
     let air = |air: Air| [air as u32 as f32, 1.0, 0.0, 0.0];
     put(kit.quad, How::LIGHT, 2.6, 0.006, own, 0.34 * there, air(Air::Glow), 0.0);
-    if hard > 0.02 && since < 1.0 {
+    for (since, hard) in rings.iter().copied().filter(|(since, hard)| *hard > 0.02 && (0.0..1.0).contains(since)) {
         // Thinner the wider it is.
         put(kit.quad, How::LIGHT, 1.2 + 1.9 * super::motion::out(since), 0.01, second, 0.9 * hard * (1.0 - since) * there, air(Air::Ring), 0.93 + 0.055 * since);
     }
@@ -244,7 +298,7 @@ pub fn alone(engine: &mut Engine, who: usize, beat: f32, number: usize, stage: b
             dancer.show(number, beat)
         };
         let spot = Spot { foot: Vec3::ZERO, yaw: 0.0, size: 1.0 };
-        figure(who, dancer, &whole, &face, &spot, &who.light(0.0, 0.0))
+        figure(who, dancer, &whole, &face, &spot, &who.light(0.0, 0.0, 0.0))
     });
     let mut list = List::default();
     let mut rig = super::world::Rig::new();

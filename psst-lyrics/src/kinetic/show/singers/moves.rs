@@ -31,6 +31,9 @@ struct Head {
     pieces: Vec<Piece>,
 }
 
+/// How much there is of a dance after its last beat, in beats.
+const REST: f32 = 0.3;
+
 /// One dance: so many beats, danced at so many a minute.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Piece {
@@ -185,6 +188,9 @@ impl Moves {
     /// way to the next.
     fn spot(&self, which: usize, beat: f32) -> (usize, f32) {
         let p = self.piece(which);
+        // One that has to last longer than it does comes to rest in its last pose.
+        let over = (beat - p.beats).max(0.0);
+        let beat = beat - over + REST * (1.0 - (-over / REST).exp());
         let at = (beat * 60.0 / p.bpm * self.rate).clamp(0.0, p.frames as f32 - 1.0);
         let i = (at as usize).min(p.frames.saturating_sub(2));
         (i, at - i as f32)
