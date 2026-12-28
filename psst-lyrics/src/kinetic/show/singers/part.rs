@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     kinetic::{
-        film::{Film, Mood, Role, Shot},
+        film::{Film, Layout, Mood, Role, Shot},
         music::{Music, Source},
         show::{
             motion::{lerp, rand, smooth},
@@ -91,6 +91,22 @@ const LAP: f32 = 4.0;
 /// How far a dance may go from where it stands beside a line, and where there is nothing to read
 /// and the camera goes along.
 const ROOM: [f32; 2] = [0.5, 1.1];
+/// And beside the song's name, which the camera stands still for.
+const BESIDE: f32 = 0.3;
+
+/// How far a dance may go from where it stands in a shot.
+pub fn room(shot: &Shot) -> f32 {
+    if matches!(shot.layout, Layout::Title | Layout::Outro) {
+        BESIDE
+    } else {
+        ROOM[usize::from(bare(shot))]
+    }
+}
+
+/// Whether nobody sings in a shot: there is nothing in it but the song's name, if that.
+fn bare(shot: &Shot) -> bool {
+    shot.words.is_empty() || matches!(shot.layout, Layout::Title | Layout::Interlude | Layout::Outro)
+}
 
 impl Steps {
     /// Picks the dances for a film with this beat. `ahead` is how far the music runs before the words.
@@ -129,18 +145,19 @@ impl Steps {
             let role = role_of(shot);
             let loud = if heard { music.energy_at((from + until) / 2.0 + ahead) } else { 0.3 };
             let lifts = match role {
-                Role::Chorus => 0.22,
-                // Nobody sings: this is when they dance.
                 Role::Break => 0.32,
+                Role::Chorus => 0.22,
+                // Nobody sings: this is when they dance, under the song's name too.
+                _ if bare(shot) => 0.22,
                 Role::Intro | Role::Outro => -0.12,
                 _ => 0.0,
             };
             let want = if heard { ((0.55 + (loud - mean) * 1.2 + lifts) * calm).clamp(0.05, 1.0) } else { 0.3 * calm };
-            let room = ROOM[usize::from(shot.words.is_empty())];
+            let room = room(shot);
             let (mut b, end) = (steps.beat(music, from + ahead), steps.beat(music, until + ahead));
             // For how long it goes on like this, however often the picture changes: a dance has
             // its beginning there and is danced to its end.
-            let same = film.shots[i..].iter().take_while(|s| role_of(s) == role && s.words.is_empty() == shot.words.is_empty()).count();
+            let same = film.shots[i..].iter().take_while(|s| role_of(s) == role && bare(s) == bare(shot)).count();
             let long = steps.beat(music, ends(i + same.max(1) - 1) + ahead);
             // On with what is danced already, for as long as it lasts and the song is the same.
             if let Some((run, before, wanted)) = was {
@@ -289,6 +306,9 @@ pub fn look(face: &mut Face, film: &Film, shot: &Shot, t: f32, who: Who, own: &[
     s[shape::BROWS_GLAD] *= 1.0 - sad;
     s[shape::BROWS_SAD] = 0.75 * sad;
     s[shape::DROWSY] = 0.4 * sad;
+    if s[shape::BLINK] < 0.0 {
+        s[shape::BLINK] *= 1.0 - sad;
+    }
     if sad > 0.0 {
         for glad in [shape::WINK, shape::WINK + 1, shape::LAUGH, shape::GRIN, shape::SPARKLE] {
             s[glad] = 0.0;
@@ -300,13 +320,20 @@ pub fn look(face: &mut Face, film: &Film, shot: &Shot, t: f32, who: Who, own: &[
         s[shape::BROWS_CROSS] = 0.5;
         s[shape::BROWS_GLAD] = 0.0;
         s[shape::WIDE] = 0.7 * smooth((since + 0.05) / 0.08) * (1.0 - smooth((since - 0.5) / 0.4)) * (1.0 - s[shape::LAUGH]);
+        if s[shape::BLINK] < 0.0 {
+            s[shape::BLINK] *= 1.0 - s[shape::WIDE];
+        }
     }
-    if shot.words.is_empty() && sad == 0.0 {
+    let bare = bare(shot);
+    if bare && sad == 0.0 {
         // Nothing to sing: a grin at whoever watches, every now and then.
         let since = t - shot.start;
         let grin = 0.8 * smooth((since - 0.5) / 0.25) * (1.0 - smooth((since - 2.3) / 0.4));
         s[shape::GRIN] = s[shape::GRIN].max(grin);
         s[shape::SMILE] *= 1.0 - s[shape::GRIN];
+    }
+    if bare {
+        return;
     }
     let mine = own.contains(&who);
     // The backing vocal is the other one's, where there is one.
@@ -337,7 +364,7 @@ mod tests {
                         let piece = &pieces[step.at.0];
                         seen.insert(step.at.0);
                         assert!((-0.8..piece.beats + 0.4).contains(&step.at.1), "{artist} at {tempo}: beat {:.2} of {} at {t:.2} s", step.at.1, piece.name);
-                        assert!(shot.words.is_empty() || piece.roams < ROOM[0] + 0.2, "{artist} at {tempo}: {} goes {} m beside a line", piece.name, piece.roams);
+                        assert!(bare(shot) || piece.roams < ROOM[0] + 0.2, "{artist} at {tempo}: {} goes {} m beside a line", piece.name, piece.roams);
                         t += 0.05;
                     }
                 }

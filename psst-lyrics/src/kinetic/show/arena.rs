@@ -14,7 +14,7 @@ use super::{
 use crate::{
     kinetic::{
         director::hash,
-        film::{Mood, Role},
+        film::{Film, Mood, Role},
     },
     space::{Act as Moves, Air, How, Stuff},
 };
@@ -34,17 +34,15 @@ const LIT: [[[u32; 3]; 4]; 3] = [
     [[0x7A3BFF, 0xFFC53A, 0x3D7BFF], [0x3D5BFF, 0xFFD84A, 0x9A3BFF], [0xFFA02A, 0x7A3BFF, 0xFFE45A], [0x9A3BFF, 0x3D7BFF, 0xFFD23F]],
 ];
 
-/// The light of the stage: another one for each kind of part a song has, and the same whenever
-/// that is back.
-fn lit(b: &Builder) -> [[f32; 3]; 3] {
-    let film = b.film;
+/// The light of a stage of theirs at `at`: another one for each kind of part a song has, and
+/// the same whenever that is back.
+pub fn lights(film: &Film, at: f32) -> Option<[[f32; 3]; 3]> {
     let own = match film.voices[..] {
         [_, _, ..] => 2,
         [Who::Miku] => 0,
         [Who::Teto] => 1,
-        [] => return [b.tones.pop, b.tones.pop2, b.tones.air],
+        [] => return None,
     };
-    let at = b.stations.first().map_or(0.0, |s| s.start) + 0.01;
     let part = match film.scenes.get(film.scene_at(at)).map(|s| s.role) {
         Some(Role::Chorus) => 0,
         Some(Role::Verse) | None => 1,
@@ -53,7 +51,11 @@ fn lit(b: &Builder) -> [[f32; 3]; 3] {
     };
     let turn = hash(&film.track_id) as usize;
     let k = if film.mood == Mood::Bleak { [3, 1][(part + turn) % 2] } else { (part + turn) % 4 };
-    LIT[own][k].map(hex)
+    Some(LIT[own][k].map(hex))
+}
+
+fn lit(b: &Builder) -> [[f32; 3]; 3] {
+    lights(b.film, b.stations.first().map_or(0.0, |s| s.start) + 0.01).unwrap_or([b.tones.pop, b.tones.pop2, b.tones.air])
 }
 
 /// The darkest of them, for the air and whatever is in the shade.

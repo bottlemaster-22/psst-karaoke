@@ -41,7 +41,7 @@ enum Take {
     Whole,
     /// All of them, from beside them round to the front.
     Round,
-    /// The place with them in it, from among those who watch.
+    /// The place with them in it, from among those who watch where somebody does.
     Wide,
     /// From all of them up to them, and back off from there.
     Into,
@@ -304,6 +304,7 @@ impl Stager<'_> {
         let room = ((self.aspect - 1.2) * 0.5).clamp(0.0, 0.4);
         let of = |k: usize| row[k % row.len()].1 / SIZE;
         let broad = 0.6 + if both { OFF / SIZE } else { 0.0 };
+        let crowd = matches!(self.world, World::Arena | World::Stage);
         let film = |st: &mut Station, take: Take, k: usize| -> [Look; 2] {
             let way = either(self.seed, 750 + k as u32).signum();
             let much = rand(self.seed, 760 + k as u32);
@@ -314,6 +315,11 @@ impl Stager<'_> {
             let [from, to] = match take {
                 Take::Whole => [whole(lerp(15.0, 25.0, much), 1.0), whole(lerp(-4.0, -12.0, much), 0.95)],
                 Take::Round => [whole(lerp(40.0, 52.0, much), 1.0), whole(lerp(6.0, 14.0, much), 0.9)],
+                Take::Wide if !crowd => {
+                    // From farther off, and towards them.
+                    let far = Framed { at: Vec3::new(0.0, 1.02, 0.0), half: Vec2::new(broad + 0.2, 1.13), ..whole(lerp(-8.0, -20.0, much), 0.7) };
+                    [far, whole(lerp(2.0, 9.0, much), 0.75)]
+                }
                 Take::Wide => {
                     // From far back among everybody, through a long lens.
                     let far = Framed { at: Vec3::new(0.0, 1.2, 0.0), half: Vec2::new(1.3, 1.36), turn: [lerp(3.0, 12.0, much) * way, 4.0], roll: 0.0, lens: 0.5, near: 0.0 };
@@ -331,7 +337,7 @@ impl Stager<'_> {
             let until = plan.get(k + 1).map_or(st.end, |p| p.1);
             let [from, to] = film(&mut st, take, k);
             st.looks.push(Look { at, cut: k > 0, ..from });
-            if !self.calm && take != Take::Wide {
+            if !self.calm && !(crowd && take == Take::Wide) {
                 // The camera is under way for as long as the take lasts.
                 st.looks.push(Look { at, dur: until - at, ..to });
             }
@@ -339,7 +345,7 @@ impl Stager<'_> {
         st.angle = [angle(side * -4.0, 0.5, 0.0, 0.48), angle(side * 4.0, -1.0, 0.0, 0.48)];
         st.safe = [-0.92, -0.87, 0.92, 0.9];
         st.push = 0.08;
-        if matches!(self.world, World::Arena | World::Stage) {
+        if crowd {
             for (k, &(_, on)) in plan.iter().enumerate().filter(|p| p.1 .0 == Take::Wide) {
                 self.among(&mut st, k as u32, on, plan.get(k + 1).map_or(self.shot.end, |p| p.1));
             }
@@ -378,7 +384,7 @@ impl Stager<'_> {
         // All measured by them: the middle and half of the picture's height, and half its width.
         let (mid, high) = if over { (1.13, 1.15) } else { (0.92, 0.97) };
         let broad = high / 0.885 * self.aspect;
-        let at = if both { 0.9f32.min(broad - 0.62) } else if over { 0.0 } else { broad - 0.74 };
+        let at = if both { 0.9f32.min(broad - 0.62) } else if over { 0.0 } else { broad - 0.88 };
         let who = &film.voices;
         let row: Vec<(singers::Who, f32)> = if both { vec![(who[0], -side * at), (who[1], side * at)] } else { vec![(who[self.key % who.len()], side * at)] };
         let floats = matches!(self.world, World::Sky | World::Wall);

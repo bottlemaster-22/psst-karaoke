@@ -13,7 +13,7 @@ use super::{
     motion::{lerp, rand},
     night, places,
     staging::Style,
-    station::{boxed, Come, Finish, Station},
+    station::{boxed, overlaid, Come, Finish, Station},
 };
 use crate::{
     kinetic::{
@@ -163,6 +163,20 @@ impl Builder<'_> {
     /// The share of the lines that it would be seen behind.
     pub(super) fn crossed(&self, at: Vec3, half: Vec3, high: f32) -> f32 {
         self.stations.iter().filter(|s| self.under(s, at, half, high)).count() as f32 / self.stations.len().max(1) as f32
+    }
+
+    /// Whether something round of the size `r` at `at` would be seen right behind somebody who
+    /// dances: what they do is seen best before a plain ground.
+    pub(super) fn shades(&self, at: Vec3, r: f32) -> bool {
+        self.stations.iter().filter(|s| !s.places.is_empty()).any(|s| {
+            s.moments().iter().any(|&k| {
+                let camera = s.pose(lerp(s.first().max(s.start), s.end, k), self.aspect).camera();
+                let [right, up, _] = camera.axes();
+                let (right, up) = (right * r, up * r);
+                let Some(b) = boxed([at - right - up, at + right - up, at + right + up, at - right + up], &camera, self.aspect) else { return false };
+                s.places.iter().filter_map(|p| p.seen(&camera, self.aspect)).any(|o| overlaid(&o, &b) > 0.1)
+            })
+        })
     }
 
     fn under(&self, s: &Station, at: Vec3, half: Vec3, high: f32) -> bool {
@@ -813,7 +827,7 @@ fn studio(b: &mut Builder) -> Rig {
         let p = Vec3::new(b.rng.range(lo.x - 16.0, hi.x + 16.0), 0.0, b.rng.range(lo.z - 22.0, hi.z + 6.0));
         let up = if b.rng.chance(0.4) { b.rng.range(1.0, 9.0) } else { 0.0 };
         let mid = p + Vec3::Y * (up + r);
-        if !b.free(mid, r * 1.1) || !b.free(mid + Vec3::Y * 1.2, r) {
+        if !b.free(mid, r * 1.1) || !b.free(mid + Vec3::Y * 1.2, r) || b.shades(mid, r) {
             continue;
         }
         made += 1;

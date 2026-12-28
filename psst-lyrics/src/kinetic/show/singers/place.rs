@@ -2,6 +2,8 @@
 //! picture that is left for whoever sings, out there in the world with them. When the camera
 //! goes on she is gone, and there again where it comes to rest.
 
+use std::f32::consts::FRAC_PI_4;
+
 use glam::{Quat, Vec3};
 
 use super::{bones::HEAD, Dancer, Spot, Steps, Who};
@@ -182,6 +184,13 @@ impl Place {
     pub fn sees(&self, eye: Vec3) -> [f32; 2] {
         let to = glam::Quat::from_rotation_y(-self.spot.yaw) * (eye - self.eyes());
         [to.x.atan2(to.z), to.y.atan2(to.x.hypot(to.z).max(1e-4))]
+    }
+
+    /// The box her body takes in the picture, all but what her arms do.
+    pub fn seen(&self, camera: &Camera, aspect: f32) -> Option<Part> {
+        let [right, ..] = camera.axes();
+        let (side, up, foot) = (right * (HALF + 0.1) * self.spot.size, Vec3::Y * TOP * self.spot.size, self.spot.foot);
+        boxed([foot - side, foot + side, foot + side + up, foot - side + up], camera, aspect)
     }
 
     /// The room she takes: a ball round her middle.
@@ -462,13 +471,16 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
     st.places = out;
 }
 
-/// The room that whoever sings a line needs in the world, and what the camera sees of them: the
-/// ways from its eye to them.
-pub fn keeps(st: &Station, aspect: f32) -> (Vec<Keep>, Vec<(Vec3, Vec3)>) {
+/// The room that whoever sings a line needs in the world when a dance takes them as far as `goes`
+/// from where they stand, and what the camera sees of them: the ways from its eye to them.
+pub fn keeps(st: &Station, goes: f32, aspect: f32) -> (Vec<Keep>, Vec<(Vec3, Vec3)>) {
     let (mut clear, mut ways) = (Vec::new(), Vec::new());
     for p in &st.places {
         let (mid, r) = p.room();
-        clear.push((mid, r, mid, r));
+        for k in 0..4 {
+            let way = Quat::from_rotation_y(k as f32 * FRAC_PI_4) * Vec3::X * goes * p.spot.size;
+            clear.push((mid - way, r, mid + way, r));
+        }
         for k in 0..4 {
             let camera = st.pose(p.from + (p.to - p.from) * k as f32 / 3.0, aspect).camera();
             let [right, ..] = camera.axes();

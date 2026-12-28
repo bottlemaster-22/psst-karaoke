@@ -4,6 +4,8 @@
 
 mod bones;
 mod dance;
+mod free;
+mod hues;
 mod model;
 mod moves;
 mod part;
@@ -17,11 +19,14 @@ use glam::{Mat3, Quat, Vec3};
 pub use self::{
     bones::Whole,
     dance::Dancer,
-    part::{look, share, Steps},
+    free::{along, freed},
+    hues::{before, beside},
+    part::{look, room, share, Steps},
     place::{keeps, settle, Place, Share},
 };
 use self::voice::sing;
 pub use crate::kinetic::voices::Singer as Who;
+use super::{encoded, lifted, linear, world::Tones};
 use crate::space::{Act, Air, Body, Doll, Engine, Figure, Globals, How, List, Post, Stuff, BONES};
 use model::SHAPES;
 
@@ -33,7 +38,9 @@ impl Who {
             .get_or_init(|| {
                 let (bones, shapes) = model::skeleton(self as usize)?;
                 let moves = moves::Moves::read(self as usize, &bones)?;
-                Some(Dancer { bones, shapes, moves })
+                // Teto was modelled drowsy, with a straight mouth: nobody dances like that.
+                let (wakes, grins) = if self == Who::Teto { (0.3, 0.6) } else { (0.0, 0.0) };
+                Some(Dancer { bones, shapes, moves, wakes, grins })
             })
             .as_ref()
     }

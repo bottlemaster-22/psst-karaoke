@@ -398,7 +398,13 @@ impl Show {
         let mut here: Vec<Station> = Vec::with_capacity(stations.len());
         let mut parts_here = Vec::with_capacity(stations.len());
         let mut after = false;
+        // Whether the shot before was that of whoever sings, with nothing in it to read.
+        let mut theirs = false;
         for (k, mut st) in stations.into_iter().enumerate() {
+            // From one of those to the next is a cut: on the way there nobody would be anywhere.
+            let own = !st.places.is_empty();
+            after |= theirs && own;
+            theirs = own;
             if st.apart.is_some() {
                 st.travel = Travel::Cut;
                 st.ground = if st.apart.is_some_and(|r| r.floor) { 0.0 } else { -1e4 };
@@ -415,7 +421,15 @@ impl Show {
         let mut stations = here;
         let mut rng = Rng::new(act.seed as u64 ^ (index as u64) << 40);
         let mut clear = walk::walk(act.world, &mut stations, &parts_here, self.aspect, act.energy, &mut rng);
-        let guests = if film.voices.is_empty() { Vec::new() } else { self.enter(act, &mut stations, &mut away, &mut clear) };
+        let guests = if film.voices.is_empty() { Vec::new() } else { self.enter(film, act, &mut stations, &mut away, &mut clear) };
+        if let (Some(dancer), false) = (film.voices.first().and_then(|who| who.dancer()), self.calm) {
+            // The camera knows what will be danced.
+            let (music, shift) = (live.as_deref().unwrap_or(&film.music), self.music_shift);
+            let steps = &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &dancer.moves.pieces));
+            for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty()) {
+                singers::freed(st, steps, music, shift, self.aspect);
+            }
+        }
         let mut b = Builder {
             kit: &self.kit,
             list: List::default(),
@@ -460,7 +474,7 @@ impl Show {
 
     /// Gives whoever sings the lines of an act their places, those in its world and those `away`
     /// from it, and says which room they need there and how the camera sees them.
-    fn enter(&self, act: &Act, stations: &mut [Station], away: &mut [(usize, Station)], clear: &mut Vec<walk::Keep>) -> Vec<(Vec3, Vec3)> {
+    fn enter(&self, film: &Film, act: &Act, stations: &mut [Station], away: &mut [(usize, Station)], clear: &mut Vec<walk::Keep>) -> Vec<(Vec3, Vec3)> {
         let mut order: Vec<(usize, f32, Travel)> = stations.iter().chain(away.iter().map(|a| &a.1)).map(|s| (s.shot, s.start, s.travel)).collect();
         order.sort_by_key(|o| o.0);
         // When the camera goes on from a line, and whether that is a cut.
@@ -472,7 +486,7 @@ impl Show {
             let (to, cut) = leaves(st.shot);
             let was = before.last_mut().filter(|b| st.travel != Travel::Cut && b.shot + 1 == st.shot);
             singers::settle(st, &self.kit, self.aspect, act.seed ^ st.shot as u32 * 31, to, cut, was.map_or(&mut [], |b| &mut b.places));
-            let (room, ways) = singers::keeps(st, self.aspect);
+            let (room, ways) = singers::keeps(st, singers::room(&film.shots[st.shot]), self.aspect);
             clear.extend(room);
             guests.extend(ways);
         }
@@ -557,18 +571,7 @@ impl Show {
         let shift = self.music_shift;
         let dancer = film.voices.first().and_then(|who| who.dancer()).filter(|_| motion > 0.0);
         let steps = dancer.map(|d| &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &d.moves.pieces)));
-        let along = |index: usize, t: f32| -> Vec3 {
-            let st = &built.stations[index];
-            let ((much, near), Some(steps)) = (st.follows(t), steps) else { return Vec3::ZERO };
-            if much <= 0.0 {
-                return Vec3::ZERO;
-            }
-            let all = st.places.iter().filter_map(|p| {
-                let dancer = p.who.dancer()?;
-                Some(p.goes(st, dancer, steps, music, t, t + shift, near) - p.strays(st, dancer, steps, music, t, shift))
-            });
-            all.sum::<Vec3>() / st.places.len().max(1) as f32 * much
-        };
+        let along = |index: usize, t: f32| steps.map_or(Vec3::ZERO, |steps| singers::along(&built.stations[index], steps, music, t, shift));
         pose_now.focus += along(index, t);
         turn(t).apply(&mut pose_now);
         let camera = eye.held(pose_now, t, &kick);
@@ -1315,7 +1318,7 @@ fn lifted(c: [f32; 3], ground: [f32; 3], least: f32) -> [f32; 3] {
 
 /// The colours a shot has in a world.
 fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones {
-    let scheme = film.scheme_at(shot.start + 0.01);
+    let scheme = &scheme_of(film, shot.start + 0.01);
     if world.flat() {
         let readable = |s: Swatch| Swatch::ALL.iter().any(|&o| o != s && art::contrast(scheme.get(o), scheme.get(s)) >= 4.5);
         let mut ground = if readable(shot.page.ground) { shot.page.ground } else { Swatch::Bg };
@@ -1344,7 +1347,16 @@ fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones
             air: night_air(linear(i.pop), film.mood),
         };
     }
-    dark_tones(scheme, film.mood, film.genre.map(Genre::tint).as_ref())
+    let tones = dark_tones(scheme, film.mood, film.genre.map(Genre::tint).as_ref());
+    match arena::lights(film, shot.start + 0.01) {
+        Some(lights) if matches!(world, World::Arena | World::Roll) => singers::before(film, tones, lights),
+        _ => tones,
+    }
+}
+
+/// The colours the song has at `t`, with room for the hair of whoever sings.
+fn scheme_of(film: &Film, t: f32) -> Scheme {
+    singers::beside(film, film.scheme_at(t))
 }
 
 fn rand_of(shot: &Shot) -> f32 {
@@ -1435,7 +1447,7 @@ fn night_air(pop: [f32; 3], mood: Mood) -> [f32; 3] {
 
 /// A line that hits hard: black, bone, and the scheme's strongest colour.
 fn heavy_tones(film: &Film, shot: &Shot) -> Tones {
-    let mut t = dark_tones(film.scheme_at(shot.start + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
+    let mut t = dark_tones(&scheme_of(film, shot.start + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
     t.ground = mul(t.ground, 0.35);
     t.ink = linear([0.94, 0.92, 0.88]);
     t
@@ -1524,7 +1536,7 @@ pub(super) mod tests {
 
     /// The lines of `film` as they stand in `world`, act by act and with their parts, every line
     /// set the same way when `staging` says so.
-    fn stood(film: &Film, world: World, staging: Option<Staging>, covered: bool, aspect: f32, text: &mut TextEngine) -> Vec<(Vec<Station>, Vec<cast::Part>)> {
+    pub fn stood(film: &Film, world: World, staging: Option<Staging>, covered: bool, aspect: f32, text: &mut TextEngine) -> Vec<(Vec<Station>, Vec<cast::Part>)> {
         let mut letters = Letters::default();
         let kit = kit::tests::kit();
         let mut out = Vec::new();

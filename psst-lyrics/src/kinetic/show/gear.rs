@@ -10,7 +10,7 @@ use super::{
     letters::Make,
     motion::lerp,
     sight::{behind, Way},
-    station::{boxed, Station},
+    station::{boxed, overlaid, Station},
     world::{luma, mix, mul, near, rx, ry, rz, Builder},
 };
 use crate::{
@@ -132,6 +132,8 @@ fn room_for(world: World) -> Option<(usize, [f32; 2], f32)> {
 struct View {
     camera: Camera,
     words: Vec<[f32; 4]>,
+    /// Where whoever dances is in it.
+    who: Vec<[f32; 4]>,
     deep: f32,
 }
 
@@ -139,7 +141,13 @@ impl View {
     fn new(camera: Camera, st: &Station, aspect: f32) -> Self {
         let words = st.pieces.iter().filter_map(|p| p.seen(&camera, aspect)).collect();
         let deep = st.pieces.iter().map(|p| camera.project(p.middle(), aspect).2).fold(0.0, f32::max);
-        Self { camera, words, deep }
+        let who = st.places.iter().filter_map(|p| p.seen(&camera, aspect)).collect();
+        Self { camera, words, who, deep }
+    }
+
+    /// How much of somebody who dances is seen before a box.
+    fn before(&self, b: [f32; 4]) -> f32 {
+        self.who.iter().map(|o| overlaid(o, &b)).fold(0.0, f32::max)
     }
 
     /// How much of a box the words lie over.
@@ -149,6 +157,9 @@ impl View {
         (self.words.iter().map(over).sum::<f32>() / area).min(1.0)
     }
 }
+
+/// How much of a dancer may be seen before a thing of the same line, and of another.
+const BEHIND: [f32; 2] = [0.05, 0.1];
 
 /// How many places are tried for one thing.
 const TRIES: usize = 120;
@@ -177,9 +188,7 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
         .stations
         .iter()
         .map(|s| {
-            // A dance is filmed from more sides than a line.
-            let times: &[f32] = if s.looks.len() > 3 { &[0.08, 0.55, 0.92, 0.24, 0.4, 0.72, 0.84] } else { &[0.2, 0.55, 0.9] };
-            times
+            s.moments()
                 .iter()
                 .map(|&k| {
                     let camera = s.pose(lerp(s.first().max(s.start), s.end, k), b.aspect).camera();
@@ -286,6 +295,7 @@ pub fn plan(world: World, b: &mut Builder, seed: u64) -> Vec<Spot> {
                         let behind = v.camera.project(spot.mid, b.aspect).2 - spot.r > v.deep;
                         let covered = v.covered(q);
                         good &= covered < if !behind { 0.01 } else if i == j { most_behind } else { 0.7 };
+                        good &= v.before(q) < BEHIND[usize::from(i != j)];
                         if i == j {
                             let high = q[3] - q[1];
                             good &= (0.24..1.9).contains(&high);

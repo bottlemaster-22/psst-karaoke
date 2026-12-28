@@ -411,6 +411,12 @@ impl Piece {
     }
 }
 
+/// How much of the box `a` the box `b` lies over.
+pub fn overlaid(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let over = (b[2].min(a[2]) - b[0].max(a[0])).max(0.0) * (b[3].min(a[3]) - b[1].max(a[1])).max(0.0);
+    over / ((a[2] - a[0]) * (a[3] - a[1])).max(1e-4)
+}
+
 /// The box a flat thing with these corners takes in the picture, when all of it is in front of
 /// the lens.
 pub fn boxed(corners: [Vec3; 4], camera: &crate::space::Camera, aspect: f32) -> Option<[f32; 4]> {
@@ -681,6 +687,16 @@ impl Station {
     /// Its words, without pictograms, labels and ad-libs.
     pub fn words(&self) -> impl Iterator<Item = &Piece> {
         self.pieces.iter().filter(|p| p.of != usize::MAX && p.life.is_none())
+    }
+
+    /// The moments from its first word to its end at which to look at what is in the picture. A
+    /// dance is filmed from more sides than a line.
+    pub fn moments(&self) -> &'static [f32] {
+        if self.looks.len() > 3 {
+            &[0.08, 0.55, 0.92, 0.24, 0.4, 0.72, 0.84]
+        } else {
+            &[0.2, 0.55, 0.9]
+        }
     }
 
     /// When its first word is sung.

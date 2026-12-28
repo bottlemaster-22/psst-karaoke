@@ -30,6 +30,10 @@ pub struct Dancer {
     /// Which row of her faces each of [`SHAPES`] is.
     pub shapes: [Option<u8>; SHAPES.len()],
     pub moves: Moves,
+    /// How much farther open her eyes are than they were modelled, and how much of a grin she
+    /// has when she is glad.
+    pub wakes: f32,
+    pub grins: f32,
 }
 
 impl Dancer {
@@ -66,9 +70,11 @@ impl Dancer {
         let eye = usize::from(rand(31, slot as i32 as u32) > 0.5);
         // Both eyes shut when she blinks, one when she winks, and a little smaller for a smile.
         let s = &mut face.shapes;
-        s[shape::BLINK] = blink(t, 7).max(0.1 * joy) * (1.0 - wink);
-        s[shape::WINK + eye] = wink;
-        s[shape::SMILE] = 0.35 + 0.5 * joy;
+        let smaller = if self.wakes > 0.0 { 0.0 } else { 0.1 * joy };
+        s[shape::BLINK] = lerp(-self.wakes, 1.0, blink(t, 7).max(smaller) * (1.0 - wink));
+        s[shape::WINK + eye] = wink * (1.0 + self.wakes);
+        s[shape::GRIN] = self.grins * (0.55 + 0.45 * joy);
+        s[shape::SMILE] = (0.35 + 0.5 * joy) * (1.0 - s[shape::GRIN]);
         s[shape::BROWS_GLAD] = 0.55 * joy;
         // On the pose a dance is remembered by there is more of it: a laugh, a wink or a grin.
         if let Some(piece) = self.moves.pieces.get(step.at.0) {
@@ -78,11 +84,11 @@ impl Dancer {
             if on > 0.0 {
                 let which = rand(37, step.at.0 as u32);
                 let (laugh, wink) = if which < 0.4 { (much(-0.1, 0.6), 0.0) } else if which < 0.75 { (0.0, much(-0.05, 0.4)) } else { (0.0, 0.0) };
-                s[shape::GRIN] = 0.85 * on;
-                s[shape::SMILE] *= 1.0 - s[shape::GRIN];
+                s[shape::GRIN] = lerp(s[shape::GRIN], 0.85, on);
+                s[shape::SMILE] *= 1.0 - 0.85 * on;
                 s[shape::LAUGH] = laugh;
-                s[shape::WINK + eye] = s[shape::WINK + eye].max(wink);
-                s[shape::BLINK] *= 1.0 - laugh.max(wink);
+                s[shape::WINK + eye] = s[shape::WINK + eye].max(wink * (1.0 + self.wakes));
+                s[shape::BLINK] *= 1.0 - if self.wakes > 0.0 { laugh } else { laugh.max(wink) };
                 s[shape::BROWS_UP] = 0.5 * on * (1.0 - laugh);
                 s[shape::SPARKLE] = on * (1.0 - laugh);
             }

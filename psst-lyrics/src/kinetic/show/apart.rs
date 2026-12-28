@@ -91,7 +91,7 @@ fn paint(ground: [f32; 3], loud: [f32; 3], flip: bool) -> Paint {
 
 /// The grounds a line of this film can stand on, the one that is most the song's first.
 pub fn paints(film: &Film, at: f32, seed: u32) -> Vec<Paint> {
-    let t = super::dark_tones(film.scheme_at(at + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
+    let t = super::dark_tones(&super::scheme_of(film, at + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
     let loud = whole(t.pop, film.mood);
     let second = whole(t.pop2, film.mood);
     let flip = rand(seed, 501) < 0.6;
