@@ -7,11 +7,17 @@ use glam::{Quat, Vec3};
 use serde::Deserialize;
 
 use super::{
-    bones::{Grip, Posed, Skeleton, Whole, CORE, FLESH, HEAD},
-    dance::Step,
+    bones::{Grip, Posed, Skeleton, Whole, CORE, FLESH, FOOT, HEAD, HIPS, SHIN, THIGH},
+    dance::{Over, Step},
 };
+use crate::kinetic::show::motion::smooth;
 
 const FILES: [&[u8]; 2] = [include_bytes!("../../../../assets/singers/miku.moves"), include_bytes!("../../../../assets/singers/teto.moves")];
+
+/// How many beats going over from one dance to another takes.
+pub const OVER: f32 = 2.2;
+/// How much of a leg can be stretched out.
+const REACH: f32 = 0.995;
 
 /// The numbers of a picture before what hangs: where the hips are, how the bones of the body
 /// are turned, and how far ten fingers are bent.
@@ -49,15 +55,80 @@ pub struct Moves {
     pub pieces: Vec<Piece>,
     /// Picture after picture.
     data: Vec<i16>,
+    /// For each of them and each bone, a bit each, whether its turn has been said the other way
+    /// round an odd number of times since the first picture: a turn has two ways to be said, and
+    /// a picture has the one with no more than half a turn in it.
+    flips: Vec<u32>,
 }
 
-/// A moment of a dance.
+/// A moment of a dance, without what hangs on her.
 #[derive(Clone, Debug)]
 struct Picture {
     root: Vec3,
     turn: [Quat; FLESH.len()],
     grips: [Grip; 2],
-    loose: Vec<Quat>,
+}
+
+/// How somebody stands on a foot: where it is, how it is turned, and which way and how far the
+/// knee is bent out as seen from the hips.
+#[derive(Clone, Copy)]
+struct Stand {
+    at: Vec3,
+    turn: Quat,
+    knee: Vec3,
+}
+
+/// Where the turns of a leg are among those of [`FLESH`]: of the hip, the knee and the foot.
+const LEG: [usize; 3] = [13, 15, 17];
+
+impl Picture {
+    /// Where a leg begins, bends and ends, and how its parts are turned.
+    fn leg(&self, bones: &Skeleton, side: usize) -> ([Vec3; 3], [Quat; 3]) {
+        let [hip, knee, foot] = [THIGH, SHIN, FOOT].map(|b| bones.at(b + side as u8));
+        let thigh = self.turn[0] * self.turn[LEG[0] + side];
+        let shin = thigh * self.turn[LEG[1] + side];
+        let top = self.root + self.turn[0] * (hip - bones.at(HIPS));
+        let bend = top + thigh * (knee - hip);
+        ([top, bend, bend + shin * (foot - knee)], [thigh, shin, shin * self.turn[LEG[2] + side]])
+    }
+
+    /// How she stands on a foot.
+    fn foot(&self, bones: &Skeleton, side: usize) -> Stand {
+        let ([hip, knee, foot], [.., turn]) = self.leg(bones, side);
+        let way = (foot - hip).normalize_or(Vec3::NEG_Y);
+        let knee = (knee - hip).reject_from_normalized(way) + (self.turn[0] * Vec3::Z).reject_from_normalized(way) * 0.05;
+        Stand { at: foot, turn, knee: self.turn[0].inverse() * knee }
+    }
+
+    /// Bends the knees until both feet are where they should be, and lets her down a little
+    /// where a leg is too short for it.
+    fn stand(&mut self, bones: &Skeleton, feet: [Stand; 2]) {
+        let long = [0, 1].map(|side| {
+            let [hip, knee, foot] = [THIGH, SHIN, FOOT].map(|b| bones.at(b + side as u8));
+            [hip.distance(knee), knee.distance(foot)]
+        });
+        let down = |side: usize| {
+            let (hip, reach) = (self.leg(bones, side).0[0], (long[side][0] + long[side][1]) * REACH);
+            let away = feet[side].at - hip;
+            -away.y - (reach * reach - away.with_y(0.0).length_squared()).max(0.0).sqrt()
+        };
+        self.root.y -= down(0).max(down(1)).clamp(0.0, 0.3);
+        for (side, to) in feet.into_iter().enumerate() {
+            let ([hip, knee, foot], [thigh, shin, _]) = self.leg(bones, side);
+            let [a, b] = long[side];
+            let way = (to.at - hip).normalize_or(Vec3::NEG_Y);
+            let far = (to.at - hip).length().clamp((a - b).abs() + 0.02, (a + b) * REACH);
+            let out = (self.turn[0] * to.knee).reject_from_normalized(way).normalize_or(self.turn[0] * Vec3::Z);
+            let along = (a * a - b * b + far * far) / (2.0 * far);
+            let bend = hip + way * along + out * (a * a - along * along).max(0.0).sqrt();
+            let end = hip + way * far;
+            let thigh = Quat::from_rotation_arc((knee - hip).normalize(), (bend - hip).normalize()) * thigh;
+            let shin = Quat::from_rotation_arc((foot - knee).normalize(), (end - bend).normalize()) * shin;
+            self.turn[LEG[0] + side] = self.turn[0].inverse() * thigh;
+            self.turn[LEG[1] + side] = thigh.inverse() * shin;
+            self.turn[LEG[2] + side] = shin.inverse() * to.turn;
+        }
+    }
 }
 
 impl Moves {
@@ -97,19 +168,39 @@ impl Moves {
             }
             first += piece.frames;
         }
-        Some(Moves { rate: head.rate, turns, pieces: head.pieces, data })
+        let said = |row: usize, bone: usize| three(&data[row * wide..], 3 + bone * 3);
+        let mut flips = vec![0; frames];
+        for i in head.pieces.iter().flat_map(|p| p.first + 1..p.first + p.frames) {
+            let turned = (0..FLESH.len()).filter(|b| quat(said(i - 1, *b)).dot(quat(said(i, *b))) < 0.0);
+            flips[i] = turned.fold(flips[i - 1], |all, b| all ^ 1 << b);
+        }
+        Some(Moves { rate: head.rate, turns, pieces: head.pieces, data, flips })
     }
 
     fn piece(&self, which: usize) -> &Piece {
         &self.pieces[which.min(self.pieces.len() - 1)]
     }
 
-    /// The four pictures round beat `beat` of dance `which`, and how much of each to take.
-    fn rows(&self, which: usize, beat: f32) -> ([&[i16]; 4], [f32; 4]) {
+    /// Which picture of dance `which` is the last one by beat `beat`, and how far it is on the
+    /// way to the next.
+    fn spot(&self, which: usize, beat: f32) -> (usize, f32) {
         let p = self.piece(which);
         let at = (beat * 60.0 / p.bpm * self.rate).clamp(0.0, p.frames as f32 - 1.0);
         let i = (at as usize).min(p.frames.saturating_sub(2));
-        let f = at - i as f32;
+        (i, at - i as f32)
+    }
+
+    /// The bones whose turns are said the other way round after all that happens between two
+    /// moments of a dance, a bit each.
+    fn flips(&self, which: usize, one: f32, other: f32) -> u32 {
+        let of = |beat: f32| self.flips[self.piece(which).first + self.spot(which, beat).0];
+        of(one) ^ of(other)
+    }
+
+    /// The four pictures round beat `beat` of dance `which`, and how much of each to take.
+    fn rows(&self, which: usize, beat: f32) -> ([&[i16]; 4], [f32; 4]) {
+        let p = self.piece(which);
+        let (i, f) = self.spot(which, beat);
         let weights = [-0.5 * f + f * f - 0.5 * f * f * f, 1.0 - 2.5 * f * f + 1.5 * f * f * f, 0.5 * f + 2.0 * f * f - 1.5 * f * f * f, -0.5 * f * f + 0.5 * f * f * f];
         let wide = BODY + self.turns.len() * 2;
         let rows = [0, 1, 2, 3].map(|k| {
@@ -121,8 +212,12 @@ impl Moves {
 
     /// Where dance `which` is `beat` beats in: between four pictures, evenly.
     fn picture(&self, which: usize, beat: f32) -> Picture {
+        self.part(which, beat, |_| true)
+    }
+
+    /// The same with only some of the bones turned.
+    fn part(&self, which: usize, beat: f32, asked: impl Fn(usize) -> bool) -> Picture {
         let (rows, weights) = self.rows(which, beat);
-        let turn = |n: usize| turned(&rows, weights, n);
         let root = place(&rows, weights);
         let f = weights[2..].iter().sum::<f32>().clamp(0.0, 1.0);
         let mut grips = [[0.0; 5]; 2];
@@ -130,12 +225,18 @@ impl Moves {
             let one = |r: &[i16]| f32::from(r[3 + FLESH.len() * 3 + k / 2].to_le_bytes()[k % 2]) / 160.0 - 0.5;
             *curl = one(rows[1]) + (one(rows[2]) - one(rows[1])) * f;
         }
-        let hangs = |(b, [one, other]): (usize, &[Vec3; 2])| {
+        let turn = |b: usize| if asked(b) { turned(&rows, weights, 3 + b * 3) } else { Quat::IDENTITY };
+        Picture { root, turn: std::array::from_fn(turn), grips }
+    }
+
+    /// How each bone of what hangs on her is turned there.
+    fn loose(&self, which: usize, beat: f32) -> impl Iterator<Item = Quat> + '_ {
+        let (rows, weights) = self.rows(which, beat);
+        self.turns.iter().enumerate().map(move |(b, [one, other])| {
             let [x, y] = [0, 1].map(|k| rows.iter().zip(weights).map(|(r, w)| f32::from(r[BODY + b * 2 + k]) * w).sum::<f32>() / 2048.0);
             let v = *one * x + *other * y;
             Quat::from_xyzw(v.x, v.y, v.z, (1.0 - v.length_squared()).max(0.0).sqrt()).normalize()
-        };
-        Picture { root, turn: std::array::from_fn(|b| turn(3 + b * 3)), grips, loose: self.turns.iter().enumerate().map(hangs).collect() }
+        })
     }
 
     /// Where her hips and her head are, evened out over most of a beat before and after: how
@@ -155,9 +256,9 @@ impl Moves {
         };
         let now = of(step.at);
         match step.last {
-            Some((from, left)) => {
-                let was = of(from);
-                [0, 1].map(|k| now[k].lerp(was[k], left))
+            Some(over) => {
+                let was = of(over.from);
+                [0, 1].map(|k| now[k].lerp(was[k], over.left))
             }
             None => now,
         }
@@ -177,26 +278,67 @@ impl Moves {
         [root, at]
     }
 
-    /// Everything of her there: at beat `at.1` of dance `at.0`, or still so much of `last` on
-    /// the way over from that. `looks` turns the head, and what hangs on it goes along.
-    pub fn whole(&self, bones: &Skeleton, at: (usize, f32), last: Option<((usize, f32), f32)>, looks: impl Fn(Quat) -> Quat) -> Whole {
+    /// Her body on the way over to beat `at.1` of dance `at.0`.
+    fn over(&self, bones: &Skeleton, at: (usize, f32), Over { from, left, half }: Over) -> Picture {
         let mut now = self.picture(at.0, at.1);
-        if let Some((from, left)) = last.filter(|l| l.1 > 0.0) {
-            let was = self.picture(from.0, from.1);
-            now.root = now.root.lerp(was.root, left);
-            for (q, before) in now.turn.iter_mut().chain(&mut now.loose).zip(was.turn.iter().chain(&was.loose)) {
-                *q = q.slerp(*before, left);
-            }
-            for (c, before) in now.grips.as_flattened_mut().iter_mut().zip(was.grips.as_flattened()) {
-                *c += (before - *c) * left;
+        let was = self.picture(from.0, from.1);
+        let stands = [&was, &now].map(|p| [0, 1].map(|side| p.foot(bones, side)));
+        now.root = now.root.lerp(was.root, left);
+        // The way that is the short one when she is half over, all along: with both dances
+        // going on, the other one may become shorter meanwhile.
+        let then = [at, from].map(|(which, beat)| self.rows(which, beat + half));
+        let round = [at, from].map(|(which, beat)| self.flips(which, beat, beat + half));
+        for (b, (q, before)) in now.turn.iter_mut().zip(&was.turn).enumerate() {
+            let n = 3 + b * 3;
+            let [to, of] = then.each_ref().map(|(rows, weights)| turned(rows, *weights, n));
+            let other = (to.dot(of) < 0.0) != ((round[0] ^ round[1]) >> b & 1 == 1);
+            *q = between(*q, if other { -*before } else { *before }, left);
+        }
+        for (c, before) in now.grips.as_flattened_mut().iter_mut().zip(was.grips.as_flattened()) {
+            *c += (before - *c) * left;
+        }
+        // One foot after the other steps over from where it is in the one dance to where it is
+        // in the other: first the one on the side she goes to.
+        let gone = 0.5 - half / OVER;
+        let feet = |when: f32| {
+            [from, at].map(|(which, beat)| {
+                let p = self.part(which, beat + (when - gone) * OVER, |b| b == 0 || (LEG[0]..LEG[2] + 2).contains(&b));
+                ([0, 1].map(|side| p.leg(bones, side).0[2].with_y(0.0)), p.turn[0])
+            })
+        };
+        let [(was, here), (will, there)] = feet(0.5);
+        let first = usize::from((will[0] + will[1] - was[0] - was[1]).dot(here * Vec3::X + there * Vec3::X) < 0.0);
+        let steps = [0, 1].map(|side| {
+            let from = if side == first { 0.06 } else { 0.5 };
+            let k = smooth((gone - from) / 0.44);
+            let (a, b) = (stands[0][side], stands[1][side]);
+            let far = (b.at - a.at).with_y(0.0).length();
+            // Round the other foot if that stands in the way halfway there.
+            let [(was, here), (will, there)] = feet(from + 0.22);
+            let other = if side == first { was[1 - side] } else { will[1 - side] };
+            let way = will[side] - was[side];
+            let near = was[side] + way * ((other - was[side]).dot(way) / way.length_squared().max(1e-4)).clamp(0.0, 1.0) - other;
+            let front = here * Vec3::Z + there * Vec3::Z;
+            let round = (near + front * 0.015).with_y(0.0).normalize_or_zero() * (0.17 - near.length()).max(0.0);
+            let off = (Vec3::Y * 0.28 * far.min(0.25) + round) * 4.0 * k * (1.0 - k);
+            Stand { at: a.at.lerp(b.at, k) + off, turn: a.turn.slerp(b.turn, k), knee: a.knee.lerp(b.knee, k) }
+        });
+        now.stand(bones, steps);
+        now
+    }
+
+    /// Everything of her there: at beat `at.1` of dance `at.0`, or on the way over to that from
+    /// `last`. `looks` turns the head, and what hangs on it goes along.
+    pub fn whole(&self, bones: &Skeleton, at: (usize, f32), last: Option<Over>, looks: impl Fn(Quat) -> Quat) -> Whole {
+        let mut whole = self.body(bones, at, last, looks);
+        let last = last.filter(|l| l.left > 0.0);
+        let mut loose: Vec<Quat> = self.loose(at.0, at.1).collect();
+        if let Some(Over { from, left, .. }) = last {
+            for (q, before) in loose.iter_mut().zip(self.loose(from.0, from.1)) {
+                *q = q.slerp(before, left);
             }
         }
-        let held = FLESH[1..HEAD as usize].iter().zip(&now.turn[1..]).fold(now.turn[0], |held, (_, turn)| held * *turn);
-        let head = &mut now.turn[HEAD as usize];
-        *head = held.inverse() * looks(held * *head);
-        let posed = Posed::of(bones, now.root, &now.turn, &now.grips);
-        let mut whole = Whole { at: posed.at.to_vec(), turn: posed.turn.to_vec() };
-        for (own, turn) in now.loose.iter().enumerate() {
+        for (own, turn) in loose.iter().enumerate() {
             let parent = bones.parent[CORE + own];
             let held = whole.turn[parent];
             whole.at.push(whole.at[parent] + held * (bones.joint[CORE + own] - bones.joint[parent]));
@@ -204,24 +346,53 @@ impl Moves {
         }
         whole
     }
+
+    /// The same without what hangs on her.
+    pub fn body(&self, bones: &Skeleton, at: (usize, f32), last: Option<Over>, looks: impl Fn(Quat) -> Quat) -> Whole {
+        let mut now = last.filter(|l| l.left > 0.0).map_or_else(|| self.picture(at.0, at.1), |last| self.over(bones, at, last));
+        let held = FLESH[1..HEAD as usize].iter().zip(&now.turn[1..]).fold(now.turn[0], |held, (_, turn)| held * *turn);
+        let head = &mut now.turn[HEAD as usize];
+        *head = held.inverse() * looks(held * *head);
+        let posed = Posed::of(bones, now.root, &now.turn, &now.grips);
+        let mut whole = Whole { at: Vec::with_capacity(bones.joint.len()), turn: Vec::with_capacity(bones.joint.len()) };
+        whole.at.extend_from_slice(&posed.at);
+        whole.turn.extend_from_slice(&posed.turn);
+        whole
+    }
 }
 
-/// Three numbers from the `n`th on, in each of four pictures.
-fn three(rows: &[&[i16]; 4], n: usize) -> [Vec3; 4] {
-    rows.map(|r| Vec3::new(f32::from(r[n]), f32::from(r[n + 1]), f32::from(r[n + 2])))
+/// The turn three numbers say.
+fn quat(numbers: Vec3) -> Quat {
+    let v = numbers / 32767.0;
+    Quat::from_xyzw(v.x, v.y, v.z, (1.0 - v.length_squared()).max(0.0).sqrt())
+}
+
+/// So much of the way from `a` to `b`, the way round their signs say.
+fn between(a: Quat, b: Quat, much: f32) -> Quat {
+    let angle = a.dot(b).clamp(-1.0, 1.0).acos();
+    let [one, other] = match angle.sin() {
+        // As good as the same.
+        sin if sin < 0.02 && angle < 1.0 => [1.0 - much, much],
+        // A full turn apart, which is the same too.
+        sin if sin < 0.02 => [1.0, 0.0],
+        sin => [((1.0 - much) * angle).sin() / sin, (much * angle).sin() / sin],
+    };
+    (a * one + b * other).normalize()
+}
+
+/// Three numbers of a picture from the `n`th on.
+fn three(row: &[i16], n: usize) -> Vec3 {
+    Vec3::new(f32::from(row[n]), f32::from(row[n + 1]), f32::from(row[n + 2]))
 }
 
 /// Where the hips are between four pictures.
 fn place(rows: &[&[i16]; 4], weights: [f32; 4]) -> Vec3 {
-    three(rows, 0).iter().zip(weights).map(|(v, w)| *v * w).sum::<Vec3>() / 8000.0
+    rows.iter().zip(weights).map(|(r, w)| three(r, 0) * w).sum::<Vec3>() / 8000.0
 }
 
 /// How the bone whose turn begins at number `n` is turned between four pictures.
 fn turned(rows: &[&[i16]; 4], weights: [f32; 4], n: usize) -> Quat {
-    let four = three(rows, n).map(|q| {
-        let v = q / 32767.0;
-        Quat::from_xyzw(v.x, v.y, v.z, (1.0 - v.length_squared()).max(0.0).sqrt())
-    });
+    let four = rows.map(|r| quat(three(r, n)));
     let to = four[1];
     let sum = four.iter().zip(weights).fold(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), |sum, (q, w)| sum + *q * if q.dot(to) < 0.0 { -w } else { w });
     sum.normalize()
@@ -230,7 +401,7 @@ fn turned(rows: &[&[i16]; 4], weights: [f32; 4], n: usize) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        bones::{CHEST, FOOT, FORE, HAND, NECK, TOE},
+        bones::{CHEST, FORE, HAND, NECK, TOE},
         Dancer, Who,
     };
     use super::*;

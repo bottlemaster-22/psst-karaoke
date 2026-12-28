@@ -117,6 +117,9 @@ pub struct Place {
     pub from: f32,
     pub to: f32,
     pub fade: [f32; 2],
+    /// Since when she has been there without a break, through the lines before, and until when;
+    /// that is not known here where she stays for the next one.
+    pub stay: [f32; 2],
     /// There is no floor for her but the light she stands on.
     pub floats: bool,
     /// Whatever is danced stays about this place, for a picture that has room for it only there.
@@ -145,12 +148,22 @@ impl Place {
     /// along, with where they are for `near` 0 and with their head for 1.
     #[allow(clippy::too_many_arguments)]
     pub fn goes(&self, st: &Station, dancer: &Dancer, steps: &Steps, music: &Music, t: f32, mt: f32, near: f32) -> Vec3 {
-        let step = steps.at(music, [self.from, self.to], &st.looks, t, mt, &dancer.moves.pieces, false);
+        self.turned(self.way(st, dancer, steps, music, t, mt, near))
+    }
+
+    /// The same as the dance has it.
+    #[allow(clippy::too_many_arguments)]
+    fn way(&self, st: &Station, dancer: &Dancer, steps: &Steps, music: &Music, t: f32, mt: f32, near: f32) -> Vec3 {
+        let step = steps.at(music, self.stay, &st.looks, t, mt, &dancer.moves.pieces, false);
         let [hips, head] = dancer.moves.way(&dancer.bones, &step);
         // Their head is over where they stand: only how it leans and sinks is to be followed.
         let low = (head.y - dancer.bones.at(HEAD).y) * near;
-        let flat = (hips + (head - hips) * near) * Vec3::new(1.0, 0.0, 1.0);
-        Quat::from_rotation_y(self.spot.yaw) * (flat + Vec3::Y * low) * self.spot.size
+        (hips + (head - hips) * near) * Vec3::new(1.0, 0.0, 1.0) + Vec3::Y * low
+    }
+
+    /// What is `way` in a dance, here where it is danced.
+    fn turned(&self, way: Vec3) -> Vec3 {
+        Quat::from_rotation_y(self.spot.yaw) * way * self.spot.size
     }
 
     /// How far off its place the middle of what is seen at one go at `t` is danced, for one who
@@ -160,8 +173,24 @@ impl Place {
             return Vec3::ZERO;
         }
         let [from, to] = st.take(t);
-        let mid = (from.max(self.from) + to.min(self.to)) * 0.5;
-        self.goes(st, dancer, steps, music, mid, mid + shift, 0.0)
+        self.turned(steps.held(self.who, self.from, from).unwrap_or_else(|| {
+            let mid = (from.max(self.from) + to.min(self.to)) * 0.5;
+            self.way(st, dancer, steps, music, mid, mid + shift, 0.0)
+        }))
+    }
+
+    /// Has the `next` steps leave whoever is here at `t` or a moment later where these have them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn settles(&self, st: &Station, dancer: &Dancer, steps: &Steps, next: &mut Steps, music: &Music, t: f32, shift: f32) {
+        if !self.stays || t > self.to + self.fade[1] || t + 1.0 < self.from - self.fade[0] {
+            return;
+        }
+        for t in [t, t + 1.0].map(|t| t.clamp(self.from, (self.to - 0.01).max(self.from))) {
+            let [from, to] = st.take(t);
+            let mid = (from.max(self.from) + to.min(self.to)) * 0.5;
+            let off = steps.held(self.who, self.from, from).unwrap_or_else(|| self.way(st, dancer, steps, music, mid, mid + shift, 0.0));
+            next.hold(self.who, self.from, from, off);
+        }
     }
 
     /// Where on the floor the light is that goes along with them.
@@ -404,7 +433,7 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
         let from = st.travel.there(st.start);
         let fade = [if st.travel == Travel::Cut { 0.0 } else { COMES }, if cut { 0.0 } else { GOES }];
         for p in &mut st.places {
-            (p.from, p.to, p.fade) = (from, leaves, fade);
+            (p.from, p.to, p.stay, p.fade) = (from, leaves, [from, leaves], fade);
         }
         return;
     };
@@ -452,10 +481,11 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
                 i = n + 1;
                 continue;
             }
-            let place = Place { who: *who, spot, from: a.from, to: b.to, fade: [if a.cut[0] { 0.0 } else { COMES }, if b.cut[1] { 0.0 } else { GOES }], floats, stays: false };
+            let fade = [if a.cut[0] { 0.0 } else { COMES }, if b.cut[1] { 0.0 } else { GOES }];
+            let place = Place { who: *who, spot, from: a.from, to: b.to, fade, stay: [a.from, b.to], floats, stays: false };
             // Where she already is she only stays.
             match (last, out.last_mut()) {
-                (Some(l), Some(o)) if l.spot.foot == spot.foot && !a.cut[0] && o.who == *who => (o.to, o.fade[1]) = (place.to, place.fade[1]),
+                (Some(l), Some(o)) if l.spot.foot == spot.foot && !a.cut[0] && o.who == *who => (o.to, o.stay[1], o.fade[1]) = (place.to, place.to, place.fade[1]),
                 _ => out.push(place),
             }
             last = out.last().copied();
@@ -466,6 +496,9 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
     for p in &mut out {
         if let Some(w) = was.iter_mut().find(|w| w.who == p.who && w.spot.foot == p.spot.foot && w.to + 0.1 >= st.travel.sets_off(st.start)) {
             (p.from, p.fade[0], w.fade[1]) = (w.to, 0.0, 0.0);
+            if st.travel != Travel::Cut {
+                (p.stay[0], w.stay[1]) = (w.stay[0], f32::MAX);
+            }
         }
     }
     st.places = out;

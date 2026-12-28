@@ -463,6 +463,9 @@ pub struct FilmShot {
     pub analysis: Option<PathBuf>,
     /// A steady beat at this tempo, standing in for Spotify's analysis.
     pub bpm: Option<f32>,
+    /// The song as it is heard for the first time, its beat found while it plays: a recording
+    /// (`.wav` of 16 bits) or what Psst kept of one (`heard.bin`).
+    pub live: Option<PathBuf>,
     /// With a steady beat: the song as if heard, the drums coming in this many seconds in.
     pub intro: Option<f32>,
     /// A look to use instead of the one the song suggests.
@@ -499,6 +502,7 @@ impl Default for FilmShot {
             photos: Vec::new(),
             sleeves: Vec::new(),
             analysis: None,
+            live: None,
             bpm: None,
             intro: None,
             look: None,
@@ -585,6 +589,112 @@ fn pictures_of(shot: &FilmShot, cover: cover::Photo) -> Result<(Vec<cover::Photo
         photos.push(photo);
     }
     Ok((photos, pictures))
+}
+
+/// What Psst makes of the beat as it hears a song for the first time: news of it every second.
+#[derive(Default)]
+struct News {
+    all: Vec<Option<Arc<kinetic::music::Music>>>,
+    told: usize,
+}
+
+impl News {
+    fn of(shot: &FilmShot) -> Result<Self, String> {
+        let all = shot.live.as_ref().map_or(Ok(Vec::new()), heard_live)?;
+        Ok(Self { all, told: usize::MAX })
+    }
+
+    /// Gives `player` what is known of the beat at `t`, if that is news.
+    fn tell(&mut self, player: &mut Kinetic, t: f64) -> bool {
+        let second = t.max(0.0) as usize;
+        let known = self.all.get(second).cloned().flatten().filter(|_| second != self.told);
+        self.told = second;
+        let new = known.is_some();
+        if new {
+            player.set_live_music(known);
+        }
+        new
+    }
+}
+
+fn heard_live(path: &PathBuf) -> Result<Vec<Option<Arc<kinetic::music::Music>>>, String> {
+    use kinetic::hearing::{Ear, Heard, FPS};
+    let bytes = std::fs::read(path).map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+    let heard = if bytes.starts_with(b"RIFF") {
+        let number = |at: usize| bytes.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let (channels, rate) = ((number(22) & 0xffff) as usize, number(24));
+        let data = bytes.windows(4).position(|w| w == b"data").ok_or("no sound in that file")? + 8;
+        let samples: Vec<f32> = bytes[data..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        let mut ear = Ear::default();
+        ear.push(0.0, &samples, channels.max(1), rate);
+        ear.into_heard()
+    } else {
+        Heard::load(&mut bytes.as_slice()).map_err(|err| format!("{}: {err}", path.display()))?
+    };
+    let mut period = None;
+    let seconds = heard.frames() / FPS as usize;
+    let news = (0..=seconds).map(|second| {
+        // No more than was heard by then.
+        let n = (second * FPS as usize).min(heard.frames());
+        let slow = (n * heard.chroma.len()).checked_div(heard.frames()).unwrap_or(0);
+        let so_far = Heard {
+            onset: heard.onset[..n].to_vec(),
+            low: heard.low[..n].to_vec(),
+            high: heard.high[..n].to_vec(),
+            loud: heard.loud[..n].to_vec(),
+            known: heard.known[..n].to_vec(),
+            chroma: heard.chroma[..slow].to_vec(),
+            bright: heard.bright[..slow].to_vec(),
+        };
+        let (music, own) = so_far.live(second as f32, period)?;
+        period = Some(own);
+        Some(Arc::new(music))
+    });
+    Ok(news.collect())
+}
+
+/// How whoever dances moves while the beat becomes known, for whoever checks that nothing
+/// jumps: the frames right after news of the beat, beside the ones before them.
+#[derive(Default)]
+struct Stirred {
+    last: Vec<(usize, Vec<glam::Vec3>)>,
+    went: f32,
+    all: Vec<(f64, f32, f32)>,
+    /// Whoever stays where they are and is another way all of a sudden, without a cut.
+    odd: Vec<(f64, f32)>,
+}
+
+impl Stirred {
+    fn frame(&mut self, player: &Kinetic, t: f64, news: bool) {
+        let now = player.joints();
+        let went = now
+            .iter()
+            .zip(&self.last)
+            .filter(|(a, b)| a.0 == b.0)
+            .flat_map(|(a, b)| a.1.iter().zip(&b.1).map(|(p, q)| p.distance(*q)))
+            .fold(0.0, f32::max);
+        if news && !now.is_empty() && !self.last.is_empty() {
+            self.all.push((t, went, self.went));
+        }
+        for (a, b) in now.iter().zip(&self.last).filter(|(a, b)| a.0 == b.0) {
+            let way = a.1[0] - b.1[0];
+            let most = a.1.iter().zip(&b.1).map(|(p, q)| (*p - *q - way).length()).fold(0.0, f32::max);
+            if way.length() < 0.25 && most > 0.24 && !player.cut() {
+                self.odd.push((t, most));
+            }
+        }
+        (self.last, self.went) = (now, went);
+    }
+
+    fn told(mut self) -> String {
+        let n = self.all.len().max(1);
+        let jumps = self.all.iter().filter(|(_, went, before)| *went > before * 1.6 + 0.02).count();
+        self.all.sort_by(|a, b| (b.1 - b.2).total_cmp(&(a.1 - a.2)));
+        let worst: Vec<String> = self.all.iter().take(8).map(|(t, went, before)| format!("{:.0} cm at {t:.0} s (before {:.1})", went * 100.0, before * 100.0)).collect();
+        self.odd.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let odd: Vec<String> = self.odd.iter().take(6).map(|(t, most)| format!("{:.0} cm at {t:.2} s", most * 100.0)).collect();
+        format!("news of the beat {n} times, a jump {jumps} times; most: {}; without news or a cut {}: {}", worst.join(", "), self.odd.len(), odd.join(", "))
+    }
 }
 
 /// Directs a song kept by Psst again, from what Psst kept of it.
@@ -936,9 +1046,22 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
         let to = to.min(player.film().map_or(to, |f| f.duration));
         let mut t = from as f64;
         let mut n = 0;
+        let mut news = News::of(shot)?;
+        let mut stirred = std::env::var("PSST_STIR").is_ok().then(Stirred::default);
         while t <= to as f64 {
+            let new = news.tell(&mut player, t);
             player.sync(t, false);
-            player.render(&view);
+            if stirred.is_some() {
+                player.build_frame();
+            } else {
+                player.render(&view);
+            }
+            if let Some(stirred) = &mut stirred {
+                stirred.frame(&player, t, new);
+                n += 1;
+                t += step;
+                continue;
+            }
             let frame = read_back(&device, &queue, &texture, shot.width, shot.height)?;
             let path = out.join(format!("f{n:05}.png"));
             frame.save(&path).map_err(|err| format!("cannot save {}: {err}", path.display()))?;
@@ -946,6 +1069,9 @@ pub fn film_sheet(shot: &FilmShot, out: &PathBuf) -> Result<(), String> {
             t += step;
         }
         eprintln!("{n} frames");
+        if let Some(stirred) = stirred {
+            println!("{}", stirred.told());
+        }
         return Ok(());
     }
     let cols = shot.columns.max(1);
@@ -1172,8 +1298,10 @@ pub fn film_load(shot: &FilmShot) -> Result<String, String> {
     player.gather();
     let mut frames: Vec<([crate::space::Tally; 3], String, f64)> = Vec::new();
     let mut held: Vec<(f64, usize)> = Vec::new();
+    let mut news = News::of(shot)?;
     let mut t = 0.0;
     while t < end {
+        news.tell(&mut player, t);
         player.sync(t, false);
         let started = Instant::now();
         player.build_frame();

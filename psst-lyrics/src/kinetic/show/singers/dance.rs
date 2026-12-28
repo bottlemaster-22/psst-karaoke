@@ -4,6 +4,7 @@ use glam::{Quat, Vec3};
 
 use super::{
     bones::{self, Skeleton, Whole},
+    clear::Ways,
     model::SHAPES,
     moves::Moves,
     shape, Face,
@@ -20,11 +21,22 @@ const TURNS: [f32; 2] = [0.24, 0.12];
 pub struct Step {
     /// Which dance, and how many of its beats are gone.
     pub at: (usize, f32),
-    /// While she goes over from another one: that, and how much of it is left.
-    pub last: Option<((usize, f32), f32)>,
+    /// While she goes over from another one.
+    pub last: Option<Over>,
 }
 
-#[derive(Clone, Debug)]
+/// On the way over from one dance to another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    /// Which dance she comes from, and how many of its beats are gone.
+    pub from: (usize, f32),
+    /// How much of it is left, 1 at first.
+    pub left: f32,
+    /// How many beats it is until she is half over, less than nothing once she is past that.
+    pub half: f32,
+}
+
+#[derive(Debug)]
 pub struct Dancer {
     pub bones: Skeleton,
     /// Which row of her faces each of [`SHAPES`] is.
@@ -34,6 +46,8 @@ pub struct Dancer {
     /// has when she is glad.
     pub wakes: f32,
     pub grins: f32,
+    /// From which dance she can go over into which.
+    pub ways: Ways,
 }
 
 impl Dancer {

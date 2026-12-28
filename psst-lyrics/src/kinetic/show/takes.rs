@@ -296,6 +296,7 @@ impl Stager<'_> {
                 from: st.start,
                 to: st.end,
                 fade: [0.0; 2],
+                stay: [st.start, st.end],
                 floats,
                 stays: false,
             })
@@ -396,6 +397,7 @@ impl Stager<'_> {
                 from: start,
                 to: end,
                 fade: [0.0; 2],
+                stay: [start, end],
                 floats,
                 stays: true,
             })

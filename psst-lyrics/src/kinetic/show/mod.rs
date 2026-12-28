@@ -215,8 +215,10 @@ pub struct Show {
     /// Play everything in one world or one staging, to look at it.
     only: (Option<World>, Option<Staging>),
     pub pace: Pace,
-    /// The beat heard as the song plays, for a film made without it.
+    /// The beat heard as the song plays, for a film made without it, and the one it had when the
+    /// last frame was laid out, if it is another.
     pub live: Option<Arc<Music>>,
+    was_live: Option<Option<Arc<Music>>>,
     /// How far the music runs ahead of the words.
     pub music_shift: f32,
     /// The song stands still, and with it the camera, however fast it was.
@@ -245,6 +247,7 @@ impl Show {
             only: (None, None),
             pace: Pace::default(),
             live: None,
+            was_live: None,
             music_shift: 0.0,
             held: false,
         }
@@ -317,13 +320,52 @@ impl Show {
         }
     }
 
-    /// The beat changed under the film: what is not on yet is built again.
+    /// The beat is known otherwise than before.
     pub fn set_live(&mut self, live: Option<Arc<Music>>) {
-        self.live = live;
-        self.steps = None;
-        self.making = None;
-        let on = self.still.as_ref().map(|s| s.act);
-        self.built.retain(|b| Some(b.act) == on);
+        let was = std::mem::replace(&mut self.live, live);
+        self.was_live.get_or_insert(was);
+    }
+
+    /// Goes on with that beat at `t`: whoever dances from where they are, and what is built but
+    /// not on yet is built again if its beats are elsewhere now.
+    fn renew(&mut self, film: &Film, t: f32) {
+        let Some(was) = self.was_live.take() else { return };
+        if film.music.source == Source::Audio {
+            return;
+        }
+        let live = self.live.clone();
+        let (was, music) = (was.as_deref().unwrap_or(&film.music), live.as_deref().unwrap_or(&film.music));
+        let shift = self.music_shift;
+        if let Some(steps) = self.steps.take() {
+            let mut next = steps.renewed(film, was, music, shift, t, &singers::dancers(film));
+            for st in self.built.iter().flat_map(|b| &b.stations).filter(|s| s.start < t + 2.0 && s.end > t - 2.0) {
+                for p in &st.places {
+                    if let Some(dancer) = p.who.dancer() {
+                        p.settles(st, dancer, &steps, &mut next, was, t, shift);
+                    }
+                }
+            }
+            self.steps = Some(next);
+        }
+        let on = self.act_at(t);
+        let stays = self.cast.acts.get(on + 1).is_some_and(|next| {
+            // What is about to come is no longer built again.
+            next.start - t < 1.2 || same_beats(was, music, next.start + shift)
+        });
+        if !stays {
+            self.making = None;
+        }
+        self.built.retain(|b| b.act <= on || stays);
+    }
+
+    /// Which singers are in the last frame, and where the joints of their bodies are.
+    pub fn joints(&self) -> Vec<(usize, Vec<Vec3>)> {
+        self.figures.iter().map(|f| (f.model, singers::joints(f))).collect()
+    }
+
+    /// Whether the last frame begins another take.
+    pub fn cut(&self) -> bool {
+        self.still.as_ref().is_some_and(|s| s.camera.eye == s.before.eye)
     }
 
     /// Bodies the last frame drew, beside its set.
@@ -473,10 +515,10 @@ impl Show {
         let mut rng = Rng::new(act.seed as u64 ^ (index as u64) << 40);
         let mut clear = walk::walk(act.world, &mut stations, &parts_here, self.aspect, act.energy, &mut rng);
         let guests = if film.voices.is_empty() { Vec::new() } else { self.enter(film, act, &mut stations, &mut away, &mut clear) };
-        if let (Some(dancer), false) = (film.voices.first().and_then(|who| who.dancer()), self.calm) {
+        if film.voices.first().is_some_and(|who| who.dancer().is_some()) && !self.calm {
             // The camera knows what will be danced.
             let (music, shift) = (live.as_deref().unwrap_or(&film.music), self.music_shift);
-            let steps = &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &dancer.moves.pieces));
+            let steps = &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &singers::dancers(film)));
             for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty()) {
                 singers::freed(st, steps, music, shift, self.aspect);
             }
@@ -584,6 +626,7 @@ impl Show {
         if self.cast.acts.is_empty() {
             return;
         }
+        self.renew(film, t);
         let on = self.act_at(t);
         self.ensure(film, on, on, engine, text);
         let motion = if options.reduce_motion {
@@ -636,7 +679,7 @@ impl Show {
         // Whoever dances where there is nothing to read has the camera go along with them.
         let shift = self.music_shift;
         let dancer = film.voices.first().and_then(|who| who.dancer()).filter(|_| motion > 0.0);
-        let steps = dancer.map(|d| &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &d.moves.pieces)));
+        let steps = dancer.map(|_| &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &singers::dancers(film))));
         let along = |index: usize, t: f32| steps.map_or(Vec3::ZERO, |steps| singers::along(&built.stations[index], steps, music, t, shift));
         pose_now.focus += along(index, t);
         turn(t).apply(&mut pose_now);
@@ -779,7 +822,7 @@ impl Show {
         // They are got ready off to the side: until then the words are there without them.
         if !film.voices.is_empty() && engine.has_dolls(false) {
             let pieces = film.voices[0].dancer().map_or(&[][..], |d| &d.moves.pieces);
-            let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, self.music_shift, pieces));
+            let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, self.music_shift, &singers::dancers(film)));
             let beat = steps.count(music, mt);
             for (j, s) in built.stations.iter().enumerate().skip(index.saturating_sub(1)).take(3) {
                 if j != index && (calm || apart.is_some() || s.apart.is_some()) {
@@ -794,7 +837,7 @@ impl Show {
                     soon = soon.min(next);
                     let (Some(gone), Some(dancer)) = (p.gone(t), p.who.dancer()) else { continue };
                     // Somebody who wants it still has them in one pose a line.
-                    let step = steps.at(music, [p.from, p.to], &s.looks, t, mt, pieces, calm);
+                    let step = steps.at(music, p.stay, &s.looks, t, mt, pieces, calm);
                     let (whole, mut face) = dancer.at(&step, if calm { 1.0 } else { t }, p.sees(camera.eye));
                     if !calm {
                         singers::look(&mut face, film, &film.shots[s.shot], t, p.who, &own);
@@ -1346,6 +1389,12 @@ fn ground(film: &Film, world: World, shot: &Shot, was: Tones, k: u8, seed: u32) 
         }
     }
     (all[k], all[(k + 1) % n])
+}
+
+/// Whether the beats from `from` on are where they were thought to be.
+fn same_beats(was: &Music, music: &Music, from: f32) -> bool {
+    let theirs = was.beats.iter().filter(|b| **b >= from && **b < from + 6.0);
+    was.source == music.source && theirs.clone().count() > 2 && theirs.clone().all(|b| music.snap(*b, 0.03).is_some())
 }
 
 /// `shot` with its words pulled onto `live`, the beat heard as the song plays.

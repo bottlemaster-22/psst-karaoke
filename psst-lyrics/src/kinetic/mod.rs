@@ -167,6 +167,16 @@ impl Kinetic {
         self.dirty = true;
     }
 
+    /// Which singers are in the frame laid out last, and where their joints are.
+    pub fn joints(&self) -> Vec<(usize, Vec<glam::Vec3>)> {
+        self.show.joints()
+    }
+
+    /// Whether the camera of the frame laid out last is somewhere else all of a sudden.
+    pub fn cut(&self) -> bool {
+        self.show.cut()
+    }
+
     /// Plays every film from here on in one world or one staging, by name, to look at it.
     pub fn rehearse(&mut self, world: &str, staging: &str) {
         self.show.rehearse(world, staging);

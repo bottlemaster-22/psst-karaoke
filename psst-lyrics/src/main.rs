@@ -162,6 +162,7 @@ fn run() -> Result<(), String> {
             "--photo" => film_shot.photos.push(PathBuf::from(value("--photo")?)),
             "--sleeve" => film_shot.sleeves.push(PathBuf::from(value("--sleeve")?)),
             "--analysis" => film_shot.analysis = Some(PathBuf::from(value("--analysis")?)),
+            "--live" => film_shot.live = Some(PathBuf::from(value("--live")?)),
             "--intro" => {
                 film_shot.intro = Some(value("--intro")?.parse().map_err(|_| "--intro needs seconds")?)
             }

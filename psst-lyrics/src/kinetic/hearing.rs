@@ -33,6 +33,8 @@ const MIN_PERIOD: f32 = 40.0;
 const MAX_PERIOD: f32 = 90.0;
 /// How much of the song the live beat is tracked over, in frames.
 const LIVE_SPAN: usize = 3000;
+/// How far past what was heard the live beat is carried on, in seconds.
+pub const CARRIED: f32 = 8.0;
 
 /// Everything heard of one song: a few numbers for each 10 ms of it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -638,7 +640,7 @@ impl Heard {
         if b.clarity < 0.2 {
             return None;
         }
-        let duration = now + 8.0;
+        let duration = now + CARRIED;
         let mut music = Music {
             energy: self.energy(duration),
             ..Music::default()

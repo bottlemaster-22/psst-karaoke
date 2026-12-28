@@ -94,7 +94,7 @@ fn moments(st: &Station, i: usize, steps: &Steps, music: &Music, shift: f32, asp
         if much <= 0.0 {
             continue;
         }
-        let step = steps.at(music, [p.from, p.to], &st.looks, t, t + shift, &dancer.moves.pieces, false);
+        let step = steps.at(music, p.stay, &st.looks, t, t + shift, &dancer.moves.pieces, false);
         let (whole, _) = dancer.at(&step, t, [0.0; 2]);
         // A cut is when a face is looked for.
         let much = much * if t - from < 0.4 { 2.0 } else { 1.0 };
@@ -166,8 +166,7 @@ mod tests {
             for id in 0..4 {
                 let mut film = film_of(&LINES, artist);
                 film.track_id = format!("free{id}");
-                let pieces = &film.voices[0].dancer().expect("a dancer").moves.pieces;
-                let steps = Steps::of(&film, &film.music, 0.0, pieces);
+                let steps = Steps::of(&film, &film.music, 0.0, &super::super::dancers(&film));
                 for (mut stations, _) in stood(&film, World::Arena, None, false, 1.78, &mut text) {
                     for st in stations.iter_mut().filter(|s| s.share.is_none() && !s.places.is_empty()) {
                         for much in &mut all {

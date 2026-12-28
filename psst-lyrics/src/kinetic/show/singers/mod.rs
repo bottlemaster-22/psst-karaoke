@@ -3,6 +3,7 @@
 //! watches and sing the words that are sung.
 
 mod bones;
+mod clear;
 mod dance;
 mod free;
 mod hues;
@@ -27,8 +28,14 @@ pub use self::{
 use self::voice::sing;
 pub use crate::kinetic::voices::Singer as Who;
 use super::{encoded, lifted, linear, world::Tones};
+use crate::kinetic::film::Film;
 use crate::space::{Act, Air, Body, Doll, Engine, Figure, Globals, How, List, Post, Stuff, BONES};
 use model::SHAPES;
+
+/// Everybody who dances in a film.
+pub fn dancers(film: &Film) -> Vec<&'static Dancer> {
+    film.voices.iter().filter_map(|who| who.dancer()).collect()
+}
 
 impl Who {
     /// What each can do. The first one to ask waits for it to be read.
@@ -40,7 +47,7 @@ impl Who {
                 let moves = moves::Moves::read(self as usize, &bones)?;
                 // Teto was modelled drowsy, with a straight mouth: nobody dances like that.
                 let (wakes, grins) = if self == Who::Teto { (0.3, 0.6) } else { (0.0, 0.0) };
-                Some(Dancer { bones, shapes, moves, wakes, grins })
+                Some(Dancer { bones, shapes, moves, wakes, grins, ways: Default::default() })
             })
             .as_ref()
     }
@@ -148,15 +155,24 @@ pub fn figure(who: Who, dancer: &Dancer, whole: &Whole, face: &Face, spot: &Spot
     Figure { model: who as usize, doll, size: spot.size, middle, radius: 1.35 * spot.size }
 }
 
+/// Where a joint of one of them is in the world.
+fn joint(figure: &Figure, dancer: &Dancer, bone: u8) -> Vec3 {
+    let (rows, rest) = (&figure.doll.bones[bone as usize], dancer.bones.at(bone).extend(1.0));
+    Vec3::from(rows.map(|r| glam::Vec4::from(r).dot(rest)))
+}
+
+/// Where the joints of the body of one of them are, as far apart as in somebody of the usual size.
+pub fn joints(figure: &Figure) -> Vec<Vec3> {
+    let Some(dancer) = Who::ALL[figure.model].dancer() else { return Vec::new() };
+    (0..bones::CORE as u8).map(|bone| joint(figure, dancer, bone) / figure.size).collect()
+}
+
 /// The parts of one of them as they stand in the world, each from one point to another and so
 /// thick: for whoever checks what they hide.
 pub fn lumps(figure: &Figure) -> Vec<(Vec3, Vec3, f32)> {
     use bones::*;
     let Some(dancer) = Who::ALL[figure.model].dancer() else { return Vec::new() };
-    let at = |bone: u8| {
-        let (rows, rest) = (&figure.doll.bones[bone as usize], dancer.bones.at(bone).extend(1.0));
-        Vec3::from(rows.map(|r| glam::Vec4::from(r).dot(rest)))
-    };
+    let at = |bone: u8| joint(figure, dancer, bone);
     let (chest, head) = (at(CHEST), at(HEAD));
     let crown = head + (head - at(NECK)).normalize_or(Vec3::Y) * 0.14 * figure.size;
     let mut out = vec![(at(HIPS), chest, 0.13), (chest, head, 0.1), (crown, crown, 0.13)];
