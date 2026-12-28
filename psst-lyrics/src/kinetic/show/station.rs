@@ -256,7 +256,7 @@ pub struct Look {
     pub tight: bool,
     /// Goes along with whoever dances there: with where they are at 0, with their head at 1.
     pub near: Option<f32>,
-    /// With whom of them, a bit for each of the song's voices; with all of them for none.
+    /// With whom of them, a bit for each there is (`Who::ALL`); with all of them for none.
     pub whom: u8,
 }
 
@@ -396,6 +396,8 @@ pub struct Station {
     pub places: Vec<Place>,
     /// The line is arranged round whoever sings it, each of its pictures for itself.
     pub home: bool,
+    /// From when to when it is dark, all but their outlines.
+    pub gloom: Option<[f32; 2]>,
     /// The wall behind a line on a ground of its own: nobody stands beyond it.
     pub wall: Option<f32>,
 }

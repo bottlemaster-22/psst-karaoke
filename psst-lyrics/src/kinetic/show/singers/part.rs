@@ -46,8 +46,8 @@ pub fn share(film: &Film, i: usize, staging: Staging, role: Role, seed: u32, asp
     use Staging::*;
     let mut who = sung_by(film, i, role);
     let shot = &film.shots[i];
-    if staging.wordless() {
-        // They have the picture to themselves, or with the song's name.
+    if staging.wordless() || staging == Sung {
+        // They have the picture to themselves, or with the song's name, or it is arranged round them.
         return None;
     }
     if aspect < BOTH && who.len() > 1 {

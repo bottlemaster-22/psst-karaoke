@@ -361,6 +361,9 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
                     // it go.
                     let go = if parts[i].cut {
                         Go::Cut
+                    } else if old.home {
+                        // Nothing flies about between the camera and whoever sings.
+                        if rng.chance(0.6) { Go::Fold } else { Go::Dust }
                     } else if energy > 0.5 {
                         rng.weighted(&[(Go::Blast, 1.0), (Go::Drop, 1.1), (Go::Fold, 0.8)])
                     } else {

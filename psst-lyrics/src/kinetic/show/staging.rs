@@ -12,6 +12,7 @@ use super::{
     apart::Paint,
     camera::Angle,
     cast::World,
+    danced::Card,
     kit::Kit,
     letters::{Letters, Word as Cut},
     motion::{either, rand},
@@ -249,7 +250,7 @@ pub(super) fn leads(w: &Word) -> bool {
 impl Stager<'_> {
     /// Whether the line runs from right to left: it is set as if it didn't, and turned round
     /// when it is done.
-    fn leftward(&self) -> bool {
+    pub(super) fn leftward(&self) -> bool {
         if self.shot.words.is_empty() {
             return tongue::leftward(&self.film.title);
         }
@@ -320,6 +321,7 @@ impl Stager<'_> {
             share: self.share,
             places: Vec::new(),
             home: false,
+            gloom: None,
             wall: None,
         }
     }
@@ -835,15 +837,16 @@ impl Stager<'_> {
     pub fn build(&mut self, staging: Staging) -> Station {
         let order = self.order();
         let mut st = match staging {
-            Staging::Title => self.billed(true).unwrap_or_else(|| self.title()),
-            Staging::Break => self.billed(false).unwrap_or_else(|| self.pause()),
-            Staging::Outro => self.billed(true).unwrap_or_else(|| self.outro()),
+            Staging::Title => self.named(Card::Opens).unwrap_or_else(|| self.title()),
+            Staging::Break => self.named(Card::Rests).unwrap_or_else(|| self.pause()),
+            Staging::Outro => self.named(Card::Ends).unwrap_or_else(|| self.outro()),
             Staging::Vista => self.vista(),
             Staging::Faces => self.faces(),
             Staging::Record => self.record(),
             Staging::Rings => self.rings(),
             Staging::Banner => self.banner(),
-            Staging::Solo => self.solo(),
+            Staging::Solo if self.film.voices.is_empty() => self.vista(),
+            Staging::Solo => self.danced(),
             _ if order.is_empty() => self.pause(),
             Staging::Poster => self.poster(&order),
             Staging::Align => self.align(&order),
@@ -867,6 +870,9 @@ impl Stager<'_> {
         };
         if st.home {
             // All of it is made for one another already.
+            if self.leftward() && !st.pieces.is_empty() {
+                st.mirror();
+            }
             if let Some((paint, _)) = self.apart {
                 self.set_apart(&mut st, staging, &paint);
             }

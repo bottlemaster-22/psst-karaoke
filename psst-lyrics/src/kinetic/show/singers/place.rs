@@ -785,13 +785,22 @@ fn homely(st: &mut Station, aspect: f32, leaves: f32, cut: bool, before: Option<
 }
 
 /// Has whatever they dance in a line of theirs be right over their places, now that it is known
-/// how long each of those lasts.
-pub fn centred(st: &mut Station, dance: &Dance) {
-    let mut places = std::mem::take(&mut st.places);
-    for p in &mut places {
-        p.mid = p.middle(st, dance);
+/// how long each of those lasts, and has whoever goes on from there set off from where they are.
+pub fn centred(stations: &mut [Station], dance: &Dance) {
+    let mut before: [Option<Place>; 2] = [None; 2];
+    for st in stations {
+        let mut places = std::mem::take(&mut st.places);
+        for p in &mut places {
+            if p.home {
+                p.mid = p.middle(st, dance);
+            }
+            if let (Some(over), Some(was)) = (&mut p.came, before[p.who as usize]) {
+                over.from = was.stands(over.at);
+            }
+            before[p.who as usize] = Some(*p);
+        }
+        st.places = places;
     }
-    st.places = places;
 }
 
 /// Now that the beat is known otherwise than it was, something else may be danced later: has
