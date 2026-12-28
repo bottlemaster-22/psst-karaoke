@@ -71,7 +71,7 @@ class Set:
         self.joint = body.joint[bone]; self.link = np.diff(self.rest, axis=1); self.long = np.linalg.norm(self.link, axis=2); self.C, self.n = self.long.shape
         n = self.n; u = np.arange(1, n + 1) / n; self.u = u
         self.g, self.drag, self.hold, self.thick, self.meets = k['g'], k['drag'], k['hold'](u), k['thick'](u), k['meets']
-        self.ties = k.get('ties', []); self.tie = k.get('tie', lambda u: 0 * u)(u); self.visc = k.get('visc', .02); self.wind = k.get('wind', 0.0); self.most = k.get('most'); self.legs = k.get('legs', False); self.pull = k.get('pull', 1.0); self.calm = k.get('calm', 0.0); self.fast = k.get('fast', .35); self.near = k.get('near', .008); self.lid = k.get('lid'); self.part = k.get('part', 0.0); self.wall = k.get('wall'); self.swift = k.get('swift', 12.0); self.flat = k.get('flat', []); self.lie = k.get('lie', lambda u: 0 * u)(u); b = k.get('bend', lambda i: 60.0); self.bend = np.radians([b(i) for i in range(n)])
+        self.ties = k.get('ties', []); self.tie = k.get('tie', lambda u: 0 * u)(u); self.visc = k.get('visc', .02); self.wind = k.get('wind', 0.0); self.most = k.get('most'); self.legs = k.get('legs', False); self.pull = k.get('pull', 1.0); self.calm = k.get('calm', 0.0); self.fast = k.get('fast', .35); self.near = k.get('near', .008); self.lid = k.get('lid'); self.part = k.get('part', 0.0); self.slip = k.get('slip', 0.0); self.behind = k.get('behind', 0.0); self.even = k.get('even', False); self.keep = k.get('keep', 0.0); self.firm = k.get('firm', 1.0); self.wall = k.get('wall'); self.swift = k.get('swift', 12.0); self.flat = k.get('flat', []); self.lie = k.get('lie', lambda u: 0 * u)(u); b = k.get('bend', lambda i: 60.0); self.bend = np.radians([b(i) for i in range(n)])
 
 def run(body, moves, s, things, steps=4, sweeps=2, seed=1, held=None):
     """Lets it hang through all the dances; (pictures, N, C, n+1, 3)."""
@@ -116,6 +116,9 @@ def run(body, moves, s, things, steps=4, sweeps=2, seed=1, held=None):
                 # And it falls to its own side of her face.
                 hp, hq = p[:, 1], q[:, 1]; o_ = np.einsum('nji,nckj->ncki', hq, x[..., 1:, :] - hp[:, None, None]); side_ = np.sign(s.rest[:, 0, 0])[None, :, None]
                 ahead = sat((o_[..., 2] - .02) / .1) * sat((o_[..., 1] + .55) / .2) * sat((.2 - side_ * o_[..., 0]) / .12); a += np.einsum('nij,j->ni', hq, X)[:, None, None] * (side_ * ahead * s.part)[..., None]
+            if s.behind:
+                # And behind her shoulders, so that her arms are seen before it.
+                bp = p[:, 1]; bz = turnY[:, :, 2]; z_ = np.einsum('nckj,nj->nck', x[..., 1:, :] - bp[:, None, None], bz); a -= bz[:, None, None] * (s.behind * sat((z_ + .16) / .2))[..., None]
             old = x[..., 1:, :].copy(); v = v + a * h; new = np.empty_like(x); new[..., 0, :] = roots; new[..., 1:, :] = old + v * h
             # Each link likes to go on from the one before as it was made to.
             Fs = [] if s.flat else None
@@ -124,7 +127,12 @@ def run(body, moves, s, things, steps=4, sweeps=2, seed=1, held=None):
                 goal = np.einsum('ncij,cj->nci', F, link[:, i]); d = goal - (new[..., i + 1, :] - new[..., i, :])
                 # It gives way evenly, and never folds.
                 bent = np.arccos(np.clip(dot(unit(goal), unit(goal - d)), -1, 1)); over = np.maximum(1 - s.bend[i] / np.maximum(bent, s.bend[i]) - k_hold[i], 0)
-                new[..., i + 1, :] += d * (k_hold[i] + over)[..., None]; lost[..., i, :] = d * over[..., None]; stiff[..., i] = over > 0
+                stiff[..., i] = over > 0
+                if s.even and i:
+                    # What keeps it from folding is between its own links: it gives back what it takes, and so holds nothing up.
+                    e_ = d * over[..., None]; a_ = s.firm / 6 if i > 1 else .2 * s.firm; new[..., i + 1, :] += d * k_hold[i] + e_ * a_; new[..., i, :] -= e_ * 2 * a_; lost[..., i, :] += e_ * a_; lost[..., i - 1, :] -= e_ * 2 * a_
+                    if i > 1: new[..., i - 1, :] += e_ * a_; lost[..., i - 2, :] += e_ * a_
+                else: new[..., i + 1, :] += d * (k_hold[i] + over)[..., None]; lost[..., i, :] += d * over[..., None]
                 if i + 1 < n or s.flat:
                     F = swing(unit(goal), unit(new[..., i + 1, :] - new[..., i, :])) @ F
                     if s.flat: Fs.append(F)
@@ -142,7 +150,11 @@ def run(body, moves, s, things, steps=4, sweeps=2, seed=1, held=None):
                     if not near.any(): continue
                     d, g = th(own_[near]); e = thick[name][near] - d; w = e > 0
                     if not w.any(): continue
-                    idx = [ii[w] for ii in np.nonzero(near)]; mv = np.einsum('nij,nj->ni', q[idx[0], b], g[w]) * e[w][:, None]; y_[idx[0], idx[1], idx[2]] += mv; hit[idx[0], idx[1], idx[2]] = 1
+                    idx = [ii[w] for ii in np.nonzero(near)]; out_ = np.einsum('nij,nj->ni', q[idx[0], b], g[w]); far = e[w]
+                    if s.slip and name[:-1] in ('upper', 'fore', 'hand'):
+                        # What an arm meets on its way up goes behind it and is not carried along on it.
+                        bz = -turnY[idx[0], :, 2]; c = dot(out_, bz); go = unit(out_ + bz * (s.slip * sat((c + .8) / .3))[:, None]); far = far / np.maximum(dot(go, out_), .35); out_ = go
+                    mv = out_ * far[:, None]; y_[idx[0], idx[1], idx[2]] += mv; hit[idx[0], idx[1], idx[2]] = 1
                 if s.legs:
                     b = len(names) + 2
                     for o in range(2):
@@ -165,9 +177,10 @@ def run(body, moves, s, things, steps=4, sweeps=2, seed=1, held=None):
             if s.wall:
                 # The end of a whip is quick, but not that quick.
                 go = y_ - old; far = np.linalg.norm(go, axis=-1, keepdims=True); y_[...] = old + go * np.minimum(1, s.swift * h / np.maximum(far, 1e-9))
-            v = (y_ - old - lost) / h
+            v = (y_ - old - lost * (1 - s.keep)) / h
             # Where it can bend no further it goes along with what it hangs on.
-            v[..., 1:, :] += .12 * stiff[..., 1:, None] * (v[..., :-1, :] - v[..., 1:, :])
+            if s.even: w_ = .06 * stiff[..., 1:, None] * (v[..., :-1, :] - v[..., 1:, :]) * (1 - s.keep); v[..., 1:, :] += w_; v[..., :-1, :] -= w_
+            else: v[..., 1:, :] += .12 * stiff[..., 1:, None] * (v[..., :-1, :] - v[..., 1:, :])
             if s.visc:
                 pad = np.concatenate([v[..., :1, :], v, v[..., -1:, :]], -2); v = v + s.visc * (pad[..., 2:, :] + pad[..., :-2, :] - 2 * v)
             if s.calm: v *= 1 - s.calm * h

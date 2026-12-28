@@ -15,7 +15,7 @@ def sets(b):
     """What hangs on her or him, tie by tie, and how each kind of it moves."""
     kind=lambda k:[c for c in b.chains if c['kind']==k]; arms=['upper0','fore0','hand0','upper1','fore1','hand1']; out=[]
     if kind('tail'):
-        out.append(('tail',Set(b,kind('tail'),HEAD,g=7.0,drag=.5,fast=1.0,lid=.3,part=26.0,wall=.075,swift=10.0,hold=lambda u:2.4+26*np.exp(-u/.10),bend=lambda i:[48,30,24][min(i,2)],thick=lambda u:.03+.022*smooth(u/.5),near=.03,meets=['head','chest','skirt']+arms,ties=[(0,1),(1,2),(2,0),(3,4),(4,5),(5,3)],tie=lambda u:.6-.4*u,flat=[(0,1,2),(3,4,5)],lie=lambda u:.16-.06*u,visc=.05,wind=1.0,legs=True)))
+        out.append(('tail',Set(b,kind('tail'),HEAD,g=7.0,drag=.1,fast=.3,lid=.3,part=26.0,wall=.075,swift=10.0,slip=1.2,behind=3.0,even=True,firm=1.6,keep=1.0,hold=lambda u:2.4+26*np.exp(-u/.10),bend=lambda i:[48,30,24][min(i,2)],thick=lambda u:.03+.022*smooth(u/.5),near=.03,meets=['head','chest','skirt']+arms,ties=[(0,1),(1,2),(2,0),(3,4),(4,5),(5,3)],tie=lambda u:.6-.4*u,flat=[(0,1,2),(3,4,5)],lie=lambda u:.16-.06*u,visc=.01,wind=1.0,legs=True)))
         out.append(('fringe',Set(b,kind('fringe'),HEAD,g=4.0,drag=2.0,hold=lambda u:34-8*u,bend=lambda i:7,thick=lambda u:.012+0*u,meets=[],visc=.02,wind=.6)))
         out.append(('tie',Set(b,kind('tie'),CHEST,g=9.0,drag=2.4,hold=lambda u:12-5*u,bend=lambda i:[20,14,14][i],thick=lambda u:.012+0*u,meets=['chest','waist']+arms,visc=.03,wind=.4)))
     else:
