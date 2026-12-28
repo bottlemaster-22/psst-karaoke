@@ -8,5 +8,5 @@ pub mod mesh;
 mod pictures;
 
 pub use dolls::{Cut, Doll, Figure, Model, BONES, CORNER};
-pub use engine::{Act, Air, Baked, Body, Camera, Engine, Frame, Globals, How, List, MeshId, Post, Stuff, Tally};
+pub use engine::{Act, Air, Baked, Body, Camera, Engine, Frame, Globals, How, List, MeshId, Post, Shows, Stuff, Tally};
 pub use governor::Governor;

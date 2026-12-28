@@ -139,7 +139,9 @@ fn bounds(world: World) -> (f32, f32, f32) {
         World::Room | World::Den => (11.0, 1.5, 11.0),
         World::Parlour => (8.0, 1.5, 8.0),
         // On its boards and near the front, with the crowd before them.
-        World::Stage | World::Arena => (13.0, 0.7, 0.5),
+        World::Stage => (13.0, 0.7, 0.5),
+        // What the stage is built round stays behind whoever sings.
+        World::Arena => (4.5, 0.7, 0.5),
         World::Roll => (6.0, 4.0, f32::MAX),
         World::OnAir => (4.0, 2.0, f32::MAX),
         World::Pads => (12.0, 3.0, f32::MAX),
@@ -160,7 +162,7 @@ pub fn walk(world: World, stations: &mut [Station], parts: &[Part], aspect: f32,
     let level = match world {
         World::Tunnel => 1.2,
         World::Blocks => 0.6,
-        World::Stage | World::Showtime | World::Arena => 0.3,
+        World::Stage | World::Showtime => 0.3,
         // On the notes, on the pads.
         World::Roll | World::Pads => 0.16,
         World::Sky | World::Wall => 0.0,

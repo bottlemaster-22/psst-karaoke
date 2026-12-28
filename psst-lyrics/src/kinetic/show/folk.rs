@@ -4,13 +4,14 @@
 use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
+    desk::{Group, Worked},
     kit::{smooth_ring, Kit},
     motion::{lerp, rand},
     station::{Come, Go, Piece, Prop},
     world::{four, mix, mul, Builder},
 };
 use crate::{
-    kinetic::genre::Genre,
+    kinetic::{film::Role, genre::Genre},
     space::{
         mesh::{self, Body as Solid, Mesh},
         Act as Moves, Body, Camera, Engine, How, MeshId, Stuff,
@@ -297,6 +298,23 @@ pub struct Night {
     jumps: bool,
     /// How long they take to sway there and back, in seconds.
     sway: f32,
+    /// How much of the way there and back a stick makes in a beat, where they hold them up for a
+    /// voice; 0 where they don't.
+    beats: f32,
+    /// One lot of them goes this way while the next goes that.
+    answers: bool,
+}
+
+/// How much of the way there and back a stick makes in a beat of such a tempo: from side to side
+/// in one beat, or in half of one where those are slow.
+pub fn swings(tempo: f32) -> f32 {
+    if tempo > 40.0 && tempo < 92.0 { 1.0 } else { 0.5 }
+}
+
+/// Whether nobody sings: then one lot of people answers the other.
+pub fn answers(b: &Builder) -> bool {
+    let on = b.film.scene_at(b.stations.first().map_or(0.0, |s| s.start) + 0.01);
+    b.film.scenes.get(on).is_some_and(|s| s.role == Role::Break)
 }
 
 impl Night {
@@ -331,6 +349,8 @@ impl Night {
             phones: if lively { phones } else { phones * 1.7 },
             jumps: lively,
             sway,
+            beats: if b.film.voices.is_empty() { 0.0 } else { swings(tempo) },
+            answers: answers(b),
         }
     }
 }
@@ -376,7 +396,10 @@ fn somebody(b: &mut Builder, night: &Night) -> Fan {
         one_of(night.heads).min(STILL - 1)
     };
     let up = who >= STILL;
-    let act = if night.jumps {
+    let act = if held == Some(Held::Stick) && night.beats > 0.0 {
+        // All of them together: over to one side with this beat, to the other with the next.
+        [Moves::Lean as u32 as f32, 0.5 + b.rng.range(-0.05, 0.05), b.rng.range(0.2, 0.32), night.beats]
+    } else if night.jumps {
         [Moves::Hop as u32 as f32, b.rng.f() * 0.12, b.rng.range(0.08, 0.2) * if up { 1.35 } else { 1.0 }, 0.0]
     } else {
         // All the same way, nearly together.
@@ -387,8 +410,23 @@ fn somebody(b: &mut Builder, night: &Night) -> Fan {
     Fan { who, flip: usize::from(b.rng.chance(0.5)), held, act, tall }
 }
 
-/// `fan` with their shoulders at `at`, looking the way of −z turned by `turn`.
-fn stand(b: &mut Builder, fan: &Fan, at: Vec3, turn: Quat, size: f32) {
+/// The colour of a stick at `x`: white, or that of whoever they are there for. Those of one of
+/// two stand on her side, and the others among them in the middle.
+fn held_up(b: &mut Builder, x: f32, half: f32) -> [f32; 3] {
+    let (any, side) = (b.rng.f(), b.rng.f());
+    match b.film.voices[..] {
+        [] if any < 0.72 => b.tones.pop,
+        [] => b.tones.pop2,
+        _ if any < 0.3 => [0.9; 3],
+        [a, c, ..] => if side < super::motion::smooth(super::motion::sat(x / half * 0.8 + 0.5)) { c } else { a }.colors()[0],
+        [a] => a.colors()[0],
+    }
+}
+
+/// `fan` with their shoulders at `at`, looking the way of −z turned by `turn`; `off` is how far
+/// from the middle of the stage that is, of `half` the way there is.
+#[allow(clippy::too_many_arguments)]
+fn stand(b: &mut Builder, fan: &Fan, at: Vec3, turn: Quat, size: f32, off: f32, half: f32) {
     let folk = b.kit.folk;
     let t = b.tones;
     let how = How { clear: false, casts: false, mirrored: false };
@@ -397,15 +435,19 @@ fn stand(b: &mut Builder, fan: &Fan, at: Vec3, turn: Quat, size: f32) {
     b.solid(folk.all[fan.who][fan.flip], how, at, turn, size, worn, worn, Stuff::Matte, 0.0).act = fan.act;
     let Some(held) = fan.held else { return };
     let (mesh, c, white, glow) = match held {
-        Held::Stick => (&folk.sticks, if b.rng.chance(0.72) { t.pop } else { t.pop2 }, 0.55, 2.2),
+        Held::Stick => (&folk.sticks, held_up(b, off, half), if b.film.voices.is_empty() { 0.55 } else { 0.3 }, 2.2),
         // Held up to film it.
         Held::Phone => (&folk.phones, mix([0.75, 0.86, 1.0], t.pop2, 0.2), 0.0, b.rng.range(0.9, 1.5)),
     };
+    let lit = held == Held::Stick && !b.film.voices.is_empty();
     let body = b.put(mesh[fan.who - FISTS[0]][fan.flip], how, at, turn, size);
     body.color = four(c, 1.0);
     body.side = four(c, 0.0);
     body.mat = [Stuff::Glow as u32 as f32, 0.0, white, glow];
     body.act = fan.act;
+    if lit {
+        body.on(Group::Crowd);
+    }
 }
 
 /// Three rows of people with sticks of light in `colors`, seen from behind along the lower edge of
@@ -492,6 +534,7 @@ impl View {
 /// for when it sees all of the place. Nobody hides a word.
 pub fn crowd(b: &mut Builder, stage: Option<(f32, f32, f32)>) {
     let edge = stage.map_or(f32::MIN, |s| s.2);
+    let (middle, half) = stage.map_or((0.0, 14.0), |s| (s.0, s.1));
     let night = Night::of(b);
     let aspect = b.aspect;
     let stations = b.stations;
@@ -551,17 +594,21 @@ pub fn crowd(b: &mut Builder, stage: Option<(f32, f32, f32)>) {
         }
         taken.push(at);
         let turn = Quat::from_rotation_y(yaw + b.rng.range(-0.2, 0.2));
-        stand(b, &fan, at - Vec3::Y * (HEAD * size + down), turn, size);
+        let mut fan = fan;
+        if night.answers && fan.act[0] == Moves::Lean as u32 as f32 && ((at.x - middle) / 3.4).floor() as i32 % 2 == 0 {
+            fan.act[1] += 1.0;
+        }
+        stand(b, &fan, at - Vec3::Y * (HEAD * size + down), turn, size, at.x - middle, half);
         true
     };
     // Where there is no room for an arm in the air there may be for a head.
     let still = Night { hands: 0.0, horns: 0.0, sticks: 0.0, phones: 0.0, ..night };
-    for (s, middle) in stations.iter().filter(|s| s.apart.is_none()).zip(middles) {
+    for (s, at) in stations.iter().filter(|s| s.apart.is_none()).zip(middles) {
         // Its looks have next to nothing in common.
         if !s.levels.is_empty() || s.points.is_empty() || s.staging == super::staging::Staging::Solo {
             continue;
         }
-        let view = &views[middle];
+        let view = &views[at];
         let [r, u, f] = view.camera.axes();
         // The farther ones a little higher in the picture than those before them.
         for (near, high) in [(0.84, -0.71), (0.68, -0.76), (0.54, -0.82), (0.41, -0.9)] {

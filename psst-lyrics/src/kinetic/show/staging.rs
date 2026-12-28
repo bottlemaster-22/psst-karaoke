@@ -1700,7 +1700,7 @@ impl Stager<'_> {
                 });
             }
         }
-        st.props.push(Prop {
+        let block = Prop {
             mesh: self.kit.block,
             how: How::SOLID,
             body: self.style.block.all_round(),
@@ -1711,7 +1711,16 @@ impl Stager<'_> {
             go: Go::Stay,
             from: Vec3::ZERO,
             seed: 1,
-        });
+        };
+        if self.style.block.stuff == Stuff::Lamps {
+            // A screen stands on something.
+            let steel = Finish { face: [0.012; 3], side: [0.012; 3], gloss: 0.5, stuff: Stuff::Gloss, keep: 0.0, glow: 0.0, ..self.style.block };
+            for x in [-0.34f32, 0.34] {
+                let place = Mat4::from_scale_rotation_translation(Vec3::new(0.22, 0.6, w * 0.7), Quat::IDENTITY, Vec3::new(x * w, 0.3, 0.0));
+                st.props.push(Prop { mesh: self.kit.cube, body: steel.body(Mat4::IDENTITY), place, ..block });
+            }
+        }
+        st.props.push(block);
         st.angle = [angle(side * 16.0, 7.0, side * 3.0, 0.52), angle(side * -8.0, -5.0, side * -2.0, 0.5)];
         st
     }
@@ -1971,7 +1980,7 @@ impl Stager<'_> {
                 p.finish = self.style.on_block;
                 if own.is_some_and(|c| c[0] * 0.21 + c[1] * 0.72 + c[2] * 0.07 < 0.4) {
                     p.finish.face = [0.95; 3];
-                } else if own.is_some() {
+                } else if own.is_some() && self.style.block.stuff != Stuff::Lamps {
                     p.finish.face = [0.012; 3];
                 }
                 p.deep = 0.16;

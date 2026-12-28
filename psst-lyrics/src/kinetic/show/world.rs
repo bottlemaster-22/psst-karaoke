@@ -21,7 +21,7 @@ use crate::{
         film::{Face, Film, Look, Mood},
         genre::{Genre, Stock},
     },
-    space::{Act as Moves, Air, Body, Engine, Globals, How, List, MeshId, Post, Stuff},
+    space::{Act as Moves, Air, Body, Engine, Globals, How, List, MeshId, Post, Shows, Stuff},
     text::TextEngine,
     tongue,
 };
@@ -72,6 +72,10 @@ pub struct Rig {
     pub reach: f32,
     /// The ground changes with the line, its pattern this far toward the second colour.
     pub flat: Option<f32>,
+    /// Its air is lit by its lamps, and is as dark as they are.
+    pub lit: bool,
+    /// Where the lamps hang that follow whoever sings.
+    pub follow: Option<[Vec3; 3]>,
 }
 
 impl Rig {
@@ -102,6 +106,8 @@ impl Rig {
             dust: 0,
             reach: 1.0,
             flat: None,
+            lit: false,
+            follow: None,
         }
     }
 
@@ -669,6 +675,13 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             ..print(mix(mul(t.air, 0.4), mul(t.pop, 0.08), 0.3), mul(t.air, 0.12))
         };
         s.edge = lit(t.pop, 1.7);
+        if matches!(world, World::Arena | World::Roll) {
+            // On a stage they are screens: dark glass with a bright edge, and letters of light.
+            let edge = super::singers::lights(film, 0.0).map_or(t.pop, |all| all[0]);
+            s.block = Finish { gloss: 0.0, keep: Shows::Glass as u32 as f32, glow: 1.0, stuff: Stuff::Lamps, ..print(edge, [0.02; 3]) };
+            s.on_block = lit(mix(t.ink, [1.0; 3], 0.5), 1.05);
+            s.on_block.side = if luma(t.pop) > 0.12 { t.pop } else { mix(t.pop, [1.0; 3], 0.45) };
+        }
     } else {
         // The loud word on a block: `side` carries its colour.
         s.on_block.side = if near(t.pop, t.deco) { s.on_block.face } else { t.pop };

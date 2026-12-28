@@ -37,6 +37,10 @@ struct Globals {
     waves: array<vec4<f32>, 4>, // where something hit the floor (x, z), when, and how hard
     cues: array<vec4<f32>, 3>,  // how far up each group of lights is
     hung: vec4<f32>,            // how far down what hangs over the stage is
+    // Where on the floor (x, z) each of those who sing stands, how much they are there and how
+    // large they are, and the colour of their light.
+    feet: array<vec4<f32>, 2>,
+    feet_col: array<vec4<f32>, 2>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -254,6 +258,13 @@ fn crew(in: VIn) -> Posed {
     return Posed(about_z(p, rock), about_z(q, rock));
 }
 
+// There and back in time, −1..1: over quickly, and held for a moment at either end, which is
+// where the beat is.
+fn swung(late: f32, pace: f32) -> f32 {
+    let s = sin(3.14159 * (g.beat.y * pace + late));
+    return s * (1.5 - 0.5 * s * s);
+}
+
 // How much of a note is left: the beat runs past it, and is back after so many beats.
 fn played(at: f32, round: f32) -> f32 {
     return exp(-fract((g.beat.y + at) / round) * round * 1.1);
@@ -309,7 +320,7 @@ fn place(in: VIn) -> Placed {
             shift.y = in.act.z * (1.0 - g.hung[i32(in.act.y + 0.5)]);
         } else if (kind > 13.5) {
             // Held at its foot and leaned from side to side in time.
-            let a = sin(3.14159 * (g.beat.y * in.act.w + in.act.y)) * much;
+            let a = swung(in.act.y, in.act.w) * much;
             p = about_z(p + vec3<f32>(0.0, 0.5, 0.0), a) - vec3<f32>(0.0, 0.5, 0.0);
             n = about_z(n, a);
         } else if (kind > 12.5) {
@@ -391,12 +402,33 @@ fn vs_body(in: VIn) -> VOut {
         let up = g.cues[k / 4][k % 4];
         out.fx.y = fract(-in.fx.y) / 0.99;
         out.mat.w = in.mat.w * up;
-        // What isn't lit is dark glass.
-        out.color = vec4<f32>(out.color.rgb * mix(0.2, 1.0, sat(up)), out.color.a * up);
+        // What isn't lit is dark glass, and on its way there its colour gets deeper: yellow is
+        // orange before it is out, never mud. A beam that is off is nothing: it isn't drawn.
+        let own = out.color.rgb;
+        let peak = max(max(own.r, own.g), max(own.b, 0.001));
+        out.color = vec4<f32>(mix(own * own / peak, own, sat(up)) * mix(0.2, 1.0, sat(up)), out.color.a * up);
+        if (up < 0.004 && in.mat.w <= 0.0) { out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
+        if (k == 7) {
+            // At the blows of the last chorus everybody's light goes white.
+            out.color = vec4<f32>(mix(out.color.rgb, vec3<f32>(1.0), sat(g.cues[1].z * g.song.y * 1.4)), out.color.a);
+        }
     }
     out.mat.w = out.mat.w * (1.0 + out.fx.y * (g.beat.z - 0.35) * step(out.fx.y, 1.0));
     if (in.act.x > 12.5 && in.act.x < 13.5) {
         out.mat.w = out.mat.w * (1.0 + in.act.z * g.song.z * played(in.act.y, in.act.w));
+    }
+    if (in.mat.x > 15.5 && in.mat.x < 18.5) {
+        // What is drawn to scale has to know how wide, high and deep it is.
+        let size = vec3<f32>(length(vec3<f32>(in.m0.x, in.m1.x, in.m2.x)), length(vec3<f32>(in.m0.y, in.m1.y, in.m2.y)), length(vec3<f32>(in.m0.z, in.m1.z, in.m2.z)));
+        if (in.mat.x < 16.5) {
+            // How far over they all lean, as seats to the side for each row up.
+            let lean = tan(swung(in.act.y, in.act.w) * in.act.z * g.song.z);
+            out.mat.z = lean * (size.y * in.fx.z) / (size.x * in.fx.w);
+        } else {
+            out.color.a = size.x;
+            out.side.a = size.y;
+            out.mat.y = size.z;
+        }
     }
     out.local = in.pos;
     return out;
@@ -529,6 +561,13 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
     // Too close to the lens, or on its way out: it comes apart grain by grain.
     let speck = grainy(pix);
     if (far < g.eye.w * (0.55 + 0.9 * speck)) { discard; }
+    if (kind == 3 && in.world.y < 0.165 && g.ground.z > 8.5 && g.ground.z < 9.5) {
+        // The notes on the floor are gone where somebody stands.
+        for (var i = 0; i < 2; i = i + 1) {
+            let on = g.feet[i];
+            if (length(in.world.xz - on.xy) < on.w * (0.42 + 0.3 * speck) * step(0.3, on.z)) { discard; }
+        }
+    }
     var edge = 0.0;
     if (in.fx.x > 0.0 && in.fx.x <= 1.0) {
         let n = noise3(in.world * 2.6 + in.fx.w * 17.0) * 0.72 + noise3(in.world * 8.0) * 0.28;
@@ -546,6 +585,17 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
     var glow = in.mat.w;
     // The sides fall into their own shade toward the back.
     let deep = in.uv.y * step(0.25, part);
+
+    if (kind == 16) {
+        let c = stands(in, abs(local_x.xy) + abs(local_y.xy));
+        return vec4<f32>(fogged(c, in.world), depth_of(in.world));
+    }
+    if (kind == 17) {
+        let c = lamps(in, n, v, max(length(world_x), length(world_y)), uv_x, uv_y);
+        return vec4<f32>(fogged(c, in.world), depth_of(in.world));
+    }
+
+    if (kind == 18 && !steel(in, max(length(world_x), length(world_y)))) { discard; }
 
     var art = vec3<f32>(0.0);
     if (kind == 4 || kind == 7 || kind == 11) {
@@ -665,7 +715,7 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
         let q = in.uv.xy * in.fx.z;
         let s = sin(q.x * 3.14159) * sin(q.y * 3.14159);
         base = mix(in.color.rgb, in.side.rgb, smoothstep(-0.02, 0.02, s));
-    } else if (kind == 16) {
+    } else if (kind == 19) {
         // Print that thins out into dots toward its foot; too far off to tell them, their mean.
         let q = vec2<f32>(in.world.x - in.world.y, in.world.x + in.world.y) * 0.7071 * in.fx.z;
         let px = (wide.x + wide.y) * 0.7071 * abs(in.fx.z);
@@ -784,6 +834,154 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
 
 fn on_face(part: f32) -> f32 { return 1.0 - sat(part * 2.0); }
 
+// Whether there is steel here: of a long box only its edges are there, and struts between them
+// from one to the other.
+fn steel(in: VOut, run: f32) -> bool {
+    let a = abs(in.local);
+    let size = vec3<f32>(in.color.a, in.side.a, in.mat.y);
+    // How high this face of it is, and how far up it we are.
+    let high = select(size.y, size.z, a.y > a.z);
+    let up = select(in.local.y, in.local.z, a.y > a.z) * high;
+    let zig = (abs(fract(in.local.x * size.x / high * 0.5) * 2.0 - 1.0) - 0.5) * high;
+    // Never thinner than can be drawn.
+    let w = max(0.03, run * 0.6);
+    return a.x > 0.4999 || high * 0.5 - abs(up) < w * 1.6 || abs(up - zig) * 0.7 < w;
+}
+
+// A stand full of people far off: rows of heads on dark steps and what they hold up, all leaned
+// over in time. `fx.zw` is how many sit side by side and how many rows there are, `mat.y` how
+// many of them hold the second colour, `mat.z` how far over they lean, `side.a` a number of its
+// own. `run` is how much of it one pixel spans.
+fn stands(in: VOut, run: vec2<f32>) -> vec3<f32> {
+    let q = (in.local.xy + 0.5) * in.fx.zw;
+    let px = run * in.fx.zw + 1e-4;
+    // Stairs along both sides, a small lamp on every step.
+    let aisle = 1.0 - smoothstep(0.55, 0.7, (0.5 - abs(in.local.x)) * in.fx.z);
+    let up = fract(q.y);
+    // Light that wanders over them where the song is loud, and what comes over from the stage.
+    let spot = pow(0.5 + 0.5 * sin(in.world.x * 0.13 + 2.6 * sin(g.beat.x * 0.33 + in.world.y * 0.07)), 10.0);
+    let fall = g.rim.rgb * (0.012 + 0.16 * spot * g.cues[1].y);
+    var c = g.low.rgb * (0.10 + 0.16 * smoothstep(0.9, 1.0, up));
+    c = c + g.rim.rgb * aisle * 0.10 * smoothstep(0.16, 0.08, abs(up - 0.2)) * step(0.05, in.mat.w);
+    let white = g.cues[1].z * sat(g.song.y * 1.4);
+    // They stand in the light of all those round them.
+    c = c + mix(mix(in.color.rgb, in.side.rgb, in.mat.y), vec3<f32>(0.6), 0.25 + 0.75 * white) * in.mat.w * 0.018 * (1.0 - aisle) * (0.4 + 0.6 * up);
+    // Those in this row, and whoever sits below: what they hold reaches up here.
+    for (var i = 0; i < 2; i = i + 1) {
+        let row = floor(q.y) - f32(i);
+        let y = up + f32(i);
+        let shift = 0.5 * (row - 2.0 * floor(row * 0.5));
+        if (i == 0 && y < 0.7) {
+            let at = q.x + shift;
+            let id = floor(at);
+            let h = hash2(vec2<f32>(id + in.side.a * 61.0, row));
+            let d = vec2<f32>((fract(at) - 0.5 - 0.3 * (h - 0.5)) / 0.27, (y - 0.3 - 0.1 * h) / 0.24);
+            let head = smoothstep(1.15, 0.75, length(d));
+            let body = smoothstep(0.5, 0.42, abs(d.x) * 0.3) * smoothstep(0.24, 0.12, y);
+            c = mix(c, fall * (0.5 + h) * (0.4 + 0.6 * smoothstep(-1.0, 1.0, d.y)), max(head, body) * (1.0 - aisle) * smoothstep(0.7, 0.3, px.x));
+        }
+        // No stick reaches lower or higher than this.
+        if (y < 0.53 || y > 1.41) { continue; }
+        // They all lean the same way: it is the picture that is slanted, not each of them.
+        let at = q.x + shift - (y - 0.5) * in.mat.z;
+        let id = floor(at);
+        let h = hash2(vec2<f32>(id + in.side.a * 61.0, row + 0.5));
+        if (row >= 0.0 && h < 0.86 && (0.5 - abs((id + 0.5 - shift) / in.fx.z - 0.5)) * in.fx.z > 0.9) {
+            let e = fract(h * 57.3);
+            let half = 0.07;
+            let off = abs(fract(at) - 0.5 - 0.42 * (e - 0.5));
+            let across = (1.0 - smoothstep(half, half + px.x, off)) * min(1.0, (half * 2.0) / px.x);
+            let top = 1.16 + 0.24 * fract(h * 23.1);
+            let along = smoothstep(top - 0.62, top - 0.62 + px.y, y) * (1.0 - smoothstep(top - px.y, top, y));
+            var tint = mix(in.color.rgb, in.side.rgb, step(fract(h * 191.7), in.mat.y));
+            tint = mix(tint, vec3<f32>(0.92), max(step(0.7, e), white));
+            c = c + tint * across * along * in.mat.w * (0.55 + 0.9 * fract(h * 311.0));
+        }
+    }
+    return c;
+}
+
+// A wall or a bar made of little lamps: dark glass with fine lines in it and a thin bright edge,
+// all of it as fine on a large one as on a small one. `mat.z` is what it shows, `color` and
+// `side` are its two colours, and in the last of those and of `mat.y` is how large it is. `run`
+// is how much of the world one pixel spans.
+fn lamps(in: VOut, n: vec3<f32>, v: vec3<f32>, run: f32, uv_x: vec2<f32>, uv_y: vec2<f32>) -> vec3<f32> {
+    let kind = i32(in.mat.z + 0.5);
+    let size = vec3<f32>(in.color.a, in.side.a, in.mat.y);
+    let at = in.local * size;
+    let glow = in.mat.w;
+    // From each of its sides. The nearest is the face this is on, the next the edge of that.
+    let off = (0.5 - abs(in.local)) * size;
+    var edge = max(min(off.x, off.y), min(max(off.x, off.y), off.z));
+    let r = length(in.local.xy) * 2.0;
+    if (kind == 5) { edge = (1.0 - r) * 0.5 * size.x; }
+    // One that is round about y has only a top and a foot.
+    if (abs(length(in.local.xz) - 0.5) < 0.014) { edge = off.y; }
+    let fine = 1.0 - smoothstep(0.35, 0.9, run / 0.055);
+    let lines = mix(1.0, 0.35 + 1.3 * sq(0.5 + 0.5 * cos(at.y * TAU / 0.055)), fine);
+    var c = vec3<f32>(0.004) + in.color.rgb * 0.012 * lines;
+    var frame = 1.0;
+    var inset = 0.06;
+    if (kind == 0) {
+        // Its corners are round: the line runs where it is flat again.
+        inset = max(0.06, 0.075 * min(size.x, size.y));
+        // Words stand before it: hardly more than the glass, a breath of its colour at its edge.
+        c = c * 0.4 + in.color.rgb * glow * lines * (0.06 * exp(-edge * 3.4) + 0.002);
+    } else if (kind == 1) {
+        // How loud one part of the sound is, lamp over lamp; the topmost one white.
+        let h = (at.y + size.y * 0.5) / 0.3;
+        let id = floor(h);
+        let much = level(in.fx.w) * size.y / 0.3;
+        let lamp = smoothstep(0.08, 0.08 + run * 4.0, fract(h)) * smoothstep(0.98, 0.98 - run * 4.0, fract(h));
+        let tint = mix(in.color.rgb, in.side.rgb, smoothstep(0.35, 0.75, id * 0.3 / size.y));
+        let tip = step(abs(id - floor(much)), 0.5);
+        c = c + (tint * step(id, much) + vec3<f32>(0.5) * tip) * lamp * glow + tint * lamp * 0.006;
+        frame = 0.0;
+    } else if (kind == 2) {
+        // A bar of light: brightest at its foot, and with the beat a drop of light runs down it.
+        let y = in.local.y + 0.5;
+        let drop = fract(g.beat.y * 0.5 + y * 0.7 + in.fx.w);
+        let run_down = exp(-drop * 5.0) * smoothstep(0.0, 0.03, drop) * min(g.song.z, 1.0);
+        c = c + mix(in.color.rgb, vec3<f32>(1.0), 0.45 * run_down) * glow * (0.16 + 0.6 * sq(1.0 - y) + 1.1 * run_down);
+        frame = 0.0;
+    } else if (kind == 3) {
+        // A picture in dots, in the two colours it has.
+        let grid = vec2<f32>(0.11);
+        let cell = (floor(at.xy / grid) + 0.5) * grid / size.xy;
+        let seen = textureSampleGrad(pictures, smp, 0.5 + vec2<f32>(cell.x, -cell.y) * vec2<f32>(min(size.x / size.y, 1.0), min(size.y / size.x, 1.0)), i32(max(in.fx.z, 0.0) + 0.5), uv_x * 6.0, uv_y * 6.0).rgb;
+        let l = sqrt(dot(seen, vec3<f32>(0.3, 0.59, 0.11)));
+        let d = length(fract(at.xy / grid) - 0.5);
+        let dot_ = mix(1.0 - smoothstep(0.2, 0.2 + run * 8.0, d - 0.3 * l), l * l, smoothstep(0.3, 0.8, run / 0.11));
+        c = c + mix(in.side.rgb, in.color.rgb, smoothstep(0.25, 0.8, l)) * dot_ * (0.12 + l) * glow;
+    } else if (kind == 4) {
+        // Arrows that run up it, one a beat, each brightest at its tip.
+        let s = at.y * 0.5 - abs(at.x) * 0.42 - g.beat.y * 0.5 * min(g.song.z, 1.0);
+        let k = fract(s);
+        let w = run * 0.8;
+        let on = smoothstep(0.0, w, k) * smoothstep(0.62 + w, 0.62, k);
+        c = c + mix(in.side.rgb, in.color.rgb, in.local.y + 0.5) * on * glow * lines * (0.02 + 0.98 * sq(k / 0.62));
+    } else if (kind == 6) {
+        // Dots in rows that swell as rings run up through them from its foot.
+        let cell = (floor(at.xy / 0.42) + 0.5) * 0.42;
+        let d = length(at.xy - cell) / 0.42;
+        let wave = sq(0.5 + 0.5 * cos(TAU * (length(cell + vec2<f32>(0.0, size.y * 0.5)) / 4.6 - g.beat.y * 0.25 * min(g.song.z, 1.0))));
+        let big = 0.07 + 0.38 * wave * (0.5 + 0.5 * g.song.x);
+        c = c + mix(in.side.rgb, in.color.rgb, wave) * (1.0 - smoothstep(big, big + run * 2.6, d)) * glow * (0.2 + 0.8 * wave);
+    } else if (kind == 5) {
+        // Round: rings that spread from its middle with the beat.
+        let s = fract(g.beat.y * 0.5 - r * 1.6);
+        c = c + in.color.rgb * glow * lines * (0.02 + 0.32 * exp(-s * 5.0) * r * r);
+    }
+    // The glass, with the room in it.
+    let fresnel = pow(1.0 - sat(dot(n, v)), 4.0);
+    c = c + room(reflect(-v, n)) * (0.015 + 0.3 * fresnel);
+    // The edge of a large one is not a hair.
+    let w = clamp(0.007 * min(size.x, size.y), 0.022, 0.05);
+    return c + in.color.rgb * glow * 1.7 * frame * line(edge - inset, w, max(run, 0.004)) * min(1.0, 2.0 * w / run);
+}
+
+fn sq(x: f32) -> f32 { return x * x; }
+
 // Yellow paint goes toward orange where it is dark; with only less light on it, it would be olive.
 fn shaded(c: vec3<f32>, dark: f32) -> vec3<f32> {
     let yellow = sat((c.g - c.b) / max(c.r, 1e-4)) * sat((c.r / max(c.g, 1e-4) - 0.85) * 4.0);
@@ -885,6 +1083,24 @@ fn heavens(d: vec3<f32>) -> vec3<f32> {
         let w = g.beat.x * 0.03;
         let n = cloud(q + vec2<f32>(w, cloud(q * 0.7 - w) * 1.3));
         c = mix(c, g.sun_col.rgb, smoothstep(0.35, 0.85, n) * 0.55);
+    } else if (kind > 6.5 && kind < 7.5) {
+        // Five lines waving all across it, with light that stands up from them.
+        let turn = atan2(d.x, -d.z);
+        // Another wave for each song.
+        let t = g.beat.x + g.song.w * 31.0;
+        let mid = 0.44 + 0.12 * sin(turn * 2.0 + t * 0.09) + 0.05 * sin(turn * 5.0 - t * 0.14);
+        let gap = 0.03 + 0.012 * sin(turn * 3.0 + t * 0.11);
+        let up = (d.y - mid) / gap;
+        let run = 2.0 * length(g.up.xyz) * g.screen.w / gap;
+        let near = abs(fract(up + 0.5) - 0.5);
+        let on = (1.0 - smoothstep(0.04, 0.04 + run * 1.2, near)) * step(abs(up), 2.5);
+        let drawn = min(1.0, 0.1 / max(run, 0.001));
+        // As if there were folds in it.
+        let q = turn * 9.0 + 0.8 * sin(turn * 4.0 + t * 0.2);
+        let fold = 0.35 + 0.65 * sq(noise2(vec2<f32>(q, t * 0.12)) * 0.6 + noise2(vec2<f32>(q * 3.7, t * 0.2)) * 0.5);
+        let veil = exp(-max(up + 2.0, 0.0) * 0.2) * smoothstep(-2.6, -1.6, up) * fold;
+        let much = (0.3 + 0.5 * g.cues[1].y + 0.25 * g.beat.z * g.cues[1].y) * g.cues[0].x * smoothstep(0.0, 0.2, d.y);
+        c = c + mix(g.ground_b.rgb, g.sun_col.rgb, sat(0.5 + 0.5 * sin(turn * 1.5 + 1.0))) * (veil * 0.3 + on * drawn * 0.8) * much;
     }
     return c;
 }
@@ -1046,8 +1262,36 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         let across = line(0.5 - abs(fract(beats) - 0.5), 0.008, wide.y * 0.25) * (1.0 - smoothstep(0.1, 0.5, wide.y * 0.25));
         let since = fract((beats + g.beat.y) * 0.125) * 8.0;
         let run = max(exp(-since * 2.4), 1.0 - smoothstep(0.0, 0.05, 8.0 - since)) * min(g.song.z, 1.0);
-        glow = g.ground_b.rgb * g.ground_b.w * (line(0.5 - f, 0.018, px) * fade * 0.22 + across * 0.35 + run * 0.32);
+        // Under whoever stands there it is calm.
+        var calm = 1.0;
+        for (var i = 0; i < 2; i = i + 1) {
+            let on = g.feet[i];
+            calm = min(calm, mix(1.0, smoothstep(0.5, 0.75, length(p - on.xy) / max(on.w, 0.1)), on.z));
+        }
+        glow = g.ground_b.rgb * g.ground_b.w * (line(0.5 - f, 0.018, px) * fade * 0.22 + across * 0.35 + run * 0.5) * calm;
+        base = mix(g.ground_a.rgb * 0.6, base, calm);
         rough = 0.22;
+    } else if (kind == 10) {
+        // A floor made of squares of lamps under black glass. With each beat a ring of light runs
+        // out from under whoever sings, square after square.
+        let f = abs(fract(q) - 0.5);
+        let seam = max(line(0.5 - f.x, 0.012, px), line(0.5 - f.y, 0.012, px)) * fade;
+        base = base * (1.0 - 0.6 * seam);
+        let square = (floor(q) + 0.5) * g.ground.w;
+        // Brightest along its own edge.
+        let inner = mix(0.55, 0.3 + 0.9 * smoothstep(0.1, 0.46, max(f.x, f.y)), fade) * (1.0 - seam);
+        for (var i = 0; i < 2; i = i + 1) {
+            let on = g.feet[i];
+            let to_square = square - on.xy;
+            let r = length(to_square);
+            let since = fract(g.beat.y * 0.5 - r / 7.0) * 2.0;
+            let ring = exp(-since * 3.6) * smoothstep(0.0, 0.06, since) * exp(-r * 0.13) * smoothstep(0.7, 1.6, r);
+            // Ways that lead up to them, for a song that has come farther.
+            let lane = min(abs(to_square.x), min(abs(to_square.y), abs(abs(to_square.x) - abs(to_square.y))));
+            let ways = step(lane, 0.5 * g.ground.w) * g.ground_b.w * g.cues[1].y * exp(-r * 0.07) * (0.25 + 0.75 * exp(-fract(g.beat.y - r / 5.0) * 3.0));
+            glow = glow + g.feet_col[i].rgb * on.z * inner * (ring * 0.5 + ways * 0.4) * min(g.song.z, 1.0) * g.cues[0].x;
+        }
+        rough = 0.12;
     } else if (kind == 8) {
         // A road through open land, lines on it; past them the land, or a grid of light.
         let x = abs(p.x);

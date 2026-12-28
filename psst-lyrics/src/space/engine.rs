@@ -83,8 +83,33 @@ pub enum Stuff {
     /// No thing at all but print on the picture: its own colour whatever the light, and sharp
     /// however fast the camera goes.
     Overlay = 15,
+    /// A stand full of people far off, on a quad: `fx[2]` side by side in `fx[3]` rows, swung as
+    /// [`Act::Lean`] says though the act itself is none; `side` is held by `mat[1]` of them.
+    Stands = 16,
+    /// A wall or a bar of little lamps, drawn to its own size: `mat[2]` is one of [`Shows`].
+    Lamps = 17,
+    /// A long box of which only the edges and the struts between them are there.
+    Truss = 18,
     /// One colour printed over another, thinning out into dots toward its foot.
-    Halftone = 16,
+    Halftone = 19,
+}
+
+/// What is to be seen on a wall of lamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shows {
+    /// Next to nothing, for words to stand before.
+    Glass = 0,
+    /// How loud a part of the sound is, `fx[3]` which.
+    Level = 1,
+    /// A drop of light running down it every other beat, `fx[3]` how much of that later.
+    Drop = 2,
+    /// Picture `fx[2]` in dots.
+    Picture = 3,
+    Arrows = 4,
+    /// Rings from the middle of something round.
+    Rings = 5,
+    /// Rows of dots with a wave running through them.
+    Dots = 6,
 }
 
 /// Things made of light or air rather than matter.
@@ -336,6 +361,10 @@ pub struct Globals {
     /// How far up each group of lights is, and how far down what hangs over the stage.
     pub cues: [[f32; 4]; 3],
     pub hung: [f32; 4],
+    /// Where on the floor whoever sings stands, how much of them is there and how large they
+    /// are, and the colour of their light.
+    pub feet: [[f32; 4]; 2],
+    pub feet_col: [[f32; 4]; 2],
 }
 
 #[repr(C)]

@@ -72,6 +72,10 @@ impl Finish {
     /// The same colour on every side, for what is read all round.
     pub fn all_round(&self) -> Body {
         let mut b = self.body(Mat4::IDENTITY);
+        if self.stuff == Stuff::Lamps {
+            // A screen is one on every side as it is.
+            return b;
+        }
         b.side = [self.face[0], self.face[1], self.face[2], 0.0];
         b.mat[2] = 1.0 + self.keep.max(0.01);
         b

@@ -852,6 +852,8 @@ impl Show {
                 break;
             }
         }
+        // Where each of them stands, how much of them is there, and their light.
+        let mut feet: Vec<([f32; 4], [f32; 3])> = Vec::new();
         // They are got ready off to the side: until then the words are there without them.
         if !film.voices.is_empty() && engine.has_dolls(false) {
             let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, self.music_shift, &singers::dancers(film)));
@@ -891,6 +893,10 @@ impl Show {
                     // One with every beat, and one as they land.
                     let rings = [(beat.rem_euclid(1.0), hard), (p.landed(t) / 0.4, if motion > 0.0 { 1.0 } else { 0.0 })];
                     singers::limelight(&mut self.list, &self.kit, p, &singers::Spot { foot: light, ..spot }, gone, &rings, s.print);
+                    feet.push(([light.x, light.z, 1.0 - gone, spot.size], p.who.colors()[0]));
+                    if let (Some(lamps), None) = (&built.rig.follow, apart) {
+                        arena::follow(&mut self.list, &self.kit, lamps, p, light, camera.eye, 1.0 - gone);
+                    }
                 }
             }
         }
@@ -963,6 +969,18 @@ impl Show {
         }
         g.beat = [air, beats, pulse, bar];
         (g.cues, g.hung) = desk::Now { film, music, t, mt, heard, hit: hit * motion.min(1.0), calm, steady: options.no_flashes }.levels();
+        feet.sort_by(|a, b| b.0[2].total_cmp(&a.0[2]));
+        for (k, (at, color)) in feet.into_iter().take(2).enumerate() {
+            g.feet[k] = at;
+            g.feet_col[k] = world::four(color, 1.0);
+        }
+        if rig.lit {
+            let up = 0.12 * g.cues[0][0] + 0.5 * g.cues[0][1] + 0.38 * g.cues[1][1];
+            for c in [&mut g.sky_high, &mut g.sky_low, &mut g.dust_col] {
+                c.iter_mut().take(3).for_each(|v| *v *= up);
+            }
+            g.rim.iter_mut().take(3).for_each(|v| *v *= motion::lerp(0.12, 1.0, up.min(1.0)));
+        }
         g.song = [loud, hit, motion.min(1.2) * if heard { 1.0 } else { 0.55 }, (act.seed % 97) as f32];
         let mut waves = 0;
         for s in built.stations[..=index].iter().rev().take(if apart.is_some() { 1 } else { 3 }).filter(|s| s.apart.is_some() == apart.is_some()) {
