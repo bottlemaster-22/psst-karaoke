@@ -1167,17 +1167,24 @@ pub fn film_load(shot: &FilmShot) -> Result<String, String> {
     let end = film.duration as f64;
     let only = |name: &str| std::env::var(name).unwrap_or_default();
     player.rehearse(&only("PSST_WORLD"), &only("PSST_STAGING"));
+    kinetic::wake(&film);
     player.set_film(Some(Arc::new(film)), &photos);
     player.gather();
     let mut frames: Vec<([crate::space::Tally; 3], String, f64)> = Vec::new();
+    let mut held: Vec<(f64, usize)> = Vec::new();
     let mut t = 0.0;
     while t < end {
         player.sync(t, false);
+        let started = Instant::now();
         player.build_frame();
+        held.push((started.elapsed().as_secs_f64() * 1e3, frames.len()));
         frames.push((player.tally(), player.describe(t as f32), t));
         t += 0.1;
     }
     let mut out = Vec::new();
+    held.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let longest: Vec<String> = held.iter().take(6).map(|(ms, k)| format!("{ms:.1} ms at {:.1} s", frames[*k].2)).collect();
+    out.push(format!("  longest to lay out: {}", longest.join(", ")));
     let n = frames.len().max(1);
     for (k, name) in ["shadows", "mirror", "picture"].iter().enumerate() {
         let mean = |f: &dyn Fn(&crate::space::Tally) -> usize| frames.iter().map(|x| f(&x.0[k])).sum::<usize>() / n;
@@ -1213,6 +1220,7 @@ pub fn film_bench(shot: &FilmShot, frames: usize) -> Result<String, String> {
     player.set_options(shot.options);
     let start = film.shots.get(1).map_or(0.0, |s| s.start as f64);
     let end = film.duration as f64;
+    kinetic::wake(&film);
     player.set_film(Some(Arc::new(film)), &photos);
     player.gather();
     // Played for the first time, everything still to be made: what holds a frame up.

@@ -13,7 +13,7 @@ use crate::{
         show::{
             kit::Kit,
             motion::{either, rand, smooth},
-            sight::Solids,
+            sight::{Guest, Solids},
             station::{boxed, Station, Travel},
             walk::Keep,
         },
@@ -473,7 +473,7 @@ pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, 
 
 /// The room that whoever sings a line needs in the world when a dance takes them as far as `goes`
 /// from where they stand, and what the camera sees of them: the ways from its eye to them.
-pub fn keeps(st: &Station, goes: f32, aspect: f32) -> (Vec<Keep>, Vec<(Vec3, Vec3)>) {
+pub fn keeps(st: &Station, goes: f32, aspect: f32) -> (Vec<Keep>, Vec<Guest>) {
     let (mut clear, mut ways) = (Vec::new(), Vec::new());
     for p in &st.places {
         let (mid, r) = p.room();
@@ -488,7 +488,7 @@ pub fn keeps(st: &Station, goes: f32, aspect: f32) -> (Vec<Keep>, Vec<(Vec3, Vec
                 clear.push((camera.eye, 0.2, mid, 0.55 * p.spot.size));
             }
             let at = |high: f32, side: f32| p.spot.foot + (Vec3::Y * high + right * side) * p.spot.size;
-            ways.extend([(EYES, 0.0), (1.55, 0.14), (1.55, -0.14), (1.2, 0.0), (WAIST, 0.2), (WAIST, -0.2), (0.6, 0.08), (0.6, -0.08), (0.2, 0.0)].map(|(h, s)| (camera.eye, at(h, s))));
+            ways.push(Guest::new(camera.eye, [(EYES, 0.0), (1.55, 0.14), (1.55, -0.14), (1.2, 0.0), (WAIST, 0.2), (WAIST, -0.2), (0.6, 0.08), (0.6, -0.08), (0.2, 0.0)].map(|(h, s)| at(h, s))));
         }
     }
     (clear, ways)

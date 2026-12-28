@@ -29,6 +29,7 @@ mod watch;
 mod world;
 
 use std::{
+    ops::ControlFlow,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -150,6 +151,31 @@ struct Built {
     solids: Vec<(MeshId, Body)>,
 }
 
+/// An act on its way, a few steps from being built: its lines stand, and the world is put up
+/// round them. All at once would hold up the picture that is on.
+struct Making {
+    act: usize,
+    stations: Vec<Station>,
+    /// The lines on a ground of their own, and where they belong among the others.
+    away: Vec<(usize, Station)>,
+    tones: Tones,
+    /// What has to stay clear, and how the camera sees whoever sings.
+    clear: Vec<walk::Keep>,
+    guests: Vec<sight::Guest>,
+    dressed: Option<Dressed>,
+}
+
+/// The world of an act before the graphics card has it.
+struct Dressed {
+    rig: Rig,
+    list: List,
+    ways: Vec<sight::Way>,
+    /// Where each thing that stands about is, with the room it takes.
+    wholes: Vec<(Vec3, f32)>,
+    /// How many steps it has been through since it was put up.
+    steps: u8,
+}
+
 /// A frame ready to draw.
 struct Still {
     camera: Camera,
@@ -172,6 +198,7 @@ pub struct Show {
     letters: Letters,
     cast: Cast,
     built: Vec<Built>,
+    making: Option<Making>,
     /// The shape of the window the lines are laid out for, and whether calmly.
     aspect: f32,
     calm: bool,
@@ -205,6 +232,7 @@ impl Show {
             letters: Letters::default(),
             cast: Cast::default(),
             built: Vec::new(),
+            making: None,
             aspect: 0.0,
             calm: false,
             steady: false,
@@ -224,7 +252,7 @@ impl Show {
 
     /// Gets ready for another film.
     pub fn set_film(&mut self, film: Option<&Film>, engine: &mut Engine) {
-        self.built.clear();
+        self.unbuild();
         self.still = None;
         self.letters = Letters::default();
         engine.forget_from(self.songs);
@@ -235,8 +263,14 @@ impl Show {
         self.recast(film);
     }
 
-    fn recast(&mut self, film: Option<&Film>) {
+    /// Lets go of every act that is built or being built.
+    fn unbuild(&mut self) {
         self.built.clear();
+        self.making = None;
+    }
+
+    fn recast(&mut self, film: Option<&Film>) {
+        self.unbuild();
         self.cast = film.map(cast).unwrap_or_default();
         if let (true, Some(film)) = (self.calm, film) {
             still::calmed(&mut self.cast, film);
@@ -287,6 +321,7 @@ impl Show {
     pub fn set_live(&mut self, live: Option<Arc<Music>>) {
         self.live = live;
         self.steps = None;
+        self.making = None;
         let on = self.still.as_ref().map(|s| s.act);
         self.built.retain(|b| Some(b.act) == on);
     }
@@ -309,13 +344,29 @@ impl Show {
         if self.act(index).is_some() || index >= self.cast.acts.len() {
             return;
         }
-        self.built.retain(|b| b.act + 1 >= on && b.act <= on + 1);
-        let act = self.cast.acts[index].clone();
-        let built = self.build(film, index, &act, engine, text);
-        self.built.push(built);
+        while !self.further(film, index, on, engine, text) {}
     }
 
-    fn build(&mut self, film: &Film, index: usize, act: &Act, engine: &mut Engine, text: &mut TextEngine) -> Built {
+    /// Takes one step towards act `index`, and says whether it is there now. None of them holds
+    /// a frame up for long.
+    fn further(&mut self, film: &Film, index: usize, on: usize, engine: &mut Engine, text: &mut TextEngine) -> bool {
+        let act = self.cast.acts[index].clone();
+        let made = match self.making.take().filter(|m| m.act == index) {
+            Some(making) => self.build(film, &act, making, engine, text),
+            None => ControlFlow::Continue(self.stand(film, index, &act, text)),
+        };
+        match made {
+            ControlFlow::Continue(making) => self.making = Some(making),
+            ControlFlow::Break(built) => {
+                self.built.retain(|b| b.act + 1 >= on && b.act <= on + 1);
+                self.built.push(built);
+            }
+        }
+        self.making.is_none()
+    }
+
+    /// The first step towards an act: its lines, and whoever sings them, in their places.
+    fn stand(&mut self, film: &Film, index: usize, act: &Act, text: &mut TextEngine) -> Making {
         text.speak(film.tongue);
         let live = self.live.clone().filter(|_| film.music.source != Source::Audio);
         let tones = tones(act.world, film, &film.shots[act.shots.start], None);
@@ -430,51 +481,66 @@ impl Show {
                 singers::freed(st, steps, music, shift, self.aspect);
             }
         }
-        let mut b = Builder {
-            kit: &self.kit,
-            list: List::default(),
-            rng: Rng::new(act.seed as u64),
-            tones,
-            film,
-            stations: &stations,
-            letters: &mut self.letters,
-            text,
-            engine,
-            clear,
-            energy: act.energy,
-            aspect: self.aspect,
+        Making { act: index, stations, away, tones, clear, guests, dressed: None }
+    }
+
+    /// The steps after that: the world round the lines, a free view of them, and all of it to
+    /// the graphics card.
+    fn build(&mut self, film: &Film, act: &Act, mut making: Making, engine: &mut Engine, text: &mut TextEngine) -> ControlFlow<Built, Making> {
+        let (stations, tones) = (&making.stations, making.tones);
+        let Some(world) = &mut making.dressed else {
+            let mut b = Builder {
+                kit: &self.kit,
+                list: List::default(),
+                rng: Rng::new(act.seed as u64),
+                tones,
+                film,
+                stations,
+                letters: &mut self.letters,
+                text,
+                engine,
+                clear: std::mem::take(&mut making.clear),
+                energy: act.energy,
+                aspect: self.aspect,
+            };
+            // What stands about is given its room first; the place is built round it.
+            let spots = gear::plan(act.world, &mut b, act.seed as u64);
+            let rig = world::dress(act.world, &mut b);
+            let ways = sight::Way::all(stations, self.aspect);
+            gear::build(act.world, &mut b, &spots, &ways, act.seed as u64);
+            let wholes = spots.iter().map(|s| (s.mid, s.r)).collect();
+            making.dressed = Some(Dressed { rig, list: b.list, ways, wholes, steps: 0 });
+            return ControlFlow::Continue(making);
         };
-        // What stands about is given its room first; the place is built round it.
-        let spots = gear::plan(act.world, &mut b, act.seed as u64);
-        let rig = world::dress(act.world, &mut b);
-        let ways = sight::Way::all(&stations, self.aspect);
-        gear::build(act.world, &mut b, &spots, &ways, act.seed as u64);
-        let mut list = b.list;
-        let wholes: Vec<(Vec3, f32)> = spots.iter().map(|s| (s.mid, s.r)).collect();
-        sight::clear_view(&mut list, &stations, &ways, &guests, &self.kit, &wholes);
-        if act.world.flat() && act.world != World::Wall {
-            sight::stand_out(&mut list, &stations, &ways, &wholes);
-        } else {
-            sight::dim(&mut list, &stations, &ways, &self.kit);
+        world.steps += 1;
+        match world.steps {
+            1 => {
+                sight::clear_view(&mut world.list, stations, &world.ways, &making.guests, &self.kit, &world.wholes);
+                return ControlFlow::Continue(making);
+            }
+            2 => {
+                if act.world.flat() && act.world != World::Wall {
+                    sight::stand_out(&mut world.list, stations, &world.ways, &world.wholes);
+                } else {
+                    sight::dim(&mut world.list, stations, &world.ways, &self.kit);
+                }
+                return ControlFlow::Continue(making);
+            }
+            _ => (),
         }
-        for (k, st) in away {
+        let set = engine.bake(&mut world.list);
+        let solids = if self.watched { world.list.items().filter(|i| !i.1.clear).map(|(m, _, b)| (m, *b)).collect() } else { Vec::new() };
+        let rig = world.rig;
+        let mut stations = making.stations;
+        for (k, st) in making.away {
             stations.insert(k, st);
         }
-        let set = engine.bake(&mut list);
-        let solids = if self.watched { list.items().filter(|i| !i.1.clear).map(|(m, _, b)| (m, *b)).collect() } else { Vec::new() };
-        Built {
-            act: index,
-            stations,
-            tones,
-            rig,
-            set,
-            solids,
-        }
+        ControlFlow::Break(Built { act: making.act, stations, tones: making.tones, rig, set, solids })
     }
 
     /// Gives whoever sings the lines of an act their places, those in its world and those `away`
     /// from it, and says which room they need there and how the camera sees them.
-    fn enter(&self, film: &Film, act: &Act, stations: &mut [Station], away: &mut [(usize, Station)], clear: &mut Vec<walk::Keep>) -> Vec<(Vec3, Vec3)> {
+    fn enter(&self, film: &Film, act: &Act, stations: &mut [Station], away: &mut [(usize, Station)], clear: &mut Vec<walk::Keep>) -> Vec<sight::Guest> {
         let mut order: Vec<(usize, f32, Travel)> = stations.iter().chain(away.iter().map(|a| &a.1)).map(|s| (s.shot, s.start, s.travel)).collect();
         order.sort_by_key(|o| o.0);
         // When the camera goes on from a line, and whether that is a cut.
@@ -505,7 +571,7 @@ impl Show {
         if self.aspect <= 0.0 || (self.aspect / aspect).ln().abs() > 0.07 || self.calm != options.reduce_motion || self.steady != options.no_flashes {
             self.aspect = aspect;
             self.steady = options.no_flashes;
-            self.built.clear();
+            self.unbuild();
             if self.calm != options.reduce_motion {
                 self.calm = options.reduce_motion;
                 self.recast(Some(film));
@@ -970,7 +1036,10 @@ impl Show {
     fn prepare(&mut self, film: &Film, t: f32, on: usize, engine: &mut Engine, text: &mut TextEngine, start: Instant) {
         let next = on + 1;
         if self.cast.acts.get(next).is_some_and(|a| a.start - t < AHEAD) && self.act(next).is_none() {
-            self.ensure(film, next, on, engine, text);
+            if !self.further(film, next, on, engine, text) {
+                // The rest of it soon, though nothing in the picture may ask for another.
+                self.pace.next = self.pace.next.min(t + 1.0 / 30.0);
+            }
             return;
         }
         for b in self.built.iter().filter(|b| b.act == on || b.act == next) {

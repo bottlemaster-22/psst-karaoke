@@ -687,8 +687,12 @@ fn models() -> &'static Models {
     })
 }
 
-/// Has the band modelled if a film plays in their house, on whatever thread this is.
+/// Has the band modelled if a film plays in their house, and the dances of whoever sings it
+/// read, on whatever thread this is.
 pub fn wake(film: &Film) {
+    for who in &film.voices {
+        who.dancer();
+    }
     if film.theme.is_some() {
         models();
     }

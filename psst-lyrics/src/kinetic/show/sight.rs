@@ -258,6 +258,30 @@ impl Way {
     }
 }
 
+/// Whoever sings, as the camera sees them at one moment: what of them is to be free.
+pub struct Guest {
+    eye: Vec3,
+    at: [Vec3; 9],
+    /// A ball round all of that.
+    middle: Vec3,
+    r: f32,
+}
+
+impl Guest {
+    pub fn new(eye: Vec3, at: [Vec3; 9]) -> Self {
+        let middle = at.iter().sum::<Vec3>() / at.len() as f32;
+        Self { eye, at, middle, r: at.iter().map(|p| p.distance(middle)).fold(0.0, f32::max) }
+    }
+
+    /// Whether something stands before any of it.
+    fn behind(&self, lump: &Lump) -> bool {
+        // Most of what a place is made of is nowhere near the way there.
+        let d = self.middle - self.eye;
+        let k = ((lump.middle - self.eye).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+        (self.eye + d * k).distance_squared(lump.middle) <= (lump.radius + self.r).powi(2) && self.at.iter().any(|at| lump.hides(self.eye, *at))
+    }
+}
+
 /// How far apart two colours look, by their brightness more than by their hue.
 pub(super) fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
     let (a, b) = (palette::oklab(encoded(a)), palette::oklab(encoded(b)));
@@ -407,7 +431,7 @@ const EDGES: [[f32; 2]; 11] = [
 
 /// Takes away what stands between the camera and a word as it is sung, or whoever sings it, and
 /// what hangs on it. Of `wholes`, each a ball with one thing in it, all goes when a part of it does.
-pub(super) fn clear_view(list: &mut List, stations: &[Station], ways: &[Way], guests: &[(Vec3, Vec3)], kit: &Kit, wholes: &[(Vec3, f32)]) -> usize {
+pub(super) fn clear_view(list: &mut List, stations: &[Station], ways: &[Way], guests: &[Guest], kit: &Kit, wholes: &[(Vec3, f32)]) -> usize {
     let mut gone: Vec<Lump> = Vec::new();
     let mut broken = vec![false; wholes.len()];
     let inside = |at: Vec3| wholes.iter().position(|(m, r)| m.distance(at) < *r);
@@ -429,7 +453,7 @@ pub(super) fn clear_view(list: &mut List, stations: &[Station], ways: &[Way], gu
             }
             let p = &stations[w.station].pieces[w.piece];
             POINTS.iter().chain(&EDGES).any(|[x, y]| lump.hides(w.eye, w.spin.transform_point3(point(p, *x, *y, 0.0))))
-        }) || guests.iter().any(|(eye, at)| lump.hides(*eye, *at));
+        }) || guests.iter().any(|g| g.behind(&lump));
         if blocks {
             match inside(body.at()) {
                 Some(k) => broken[k] = true,
@@ -682,7 +706,7 @@ impl Show {
     /// Keeps what [`Self::sights`] needs of every frame from here on.
     pub fn watch(&mut self) {
         self.watched = true;
-        self.built.clear();
+        self.unbuild();
     }
 
     /// How well every word of the line that is on can be read in the frame laid out last, of
