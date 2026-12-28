@@ -22,23 +22,11 @@ pub const SHAPES: [&str; 19] = [
 #[derive(Deserialize)]
 struct Head {
     joints: Vec<[f32; 3]>,
-    chains: Vec<Hangs>,
-    girth: Vec<[f32; 4]>,
-    thigh: [f32; 4],
+    parents: Vec<i32>,
     shapes: Vec<String>,
     corners: usize,
     movers: u32,
     cuts: Vec<Slice>,
-}
-
-/// Something that hangs: `count` joints from `first` on, and where the last one ends.
-#[derive(Deserialize)]
-pub struct Hangs {
-    pub kind: String,
-    pub parent: usize,
-    pub first: usize,
-    pub count: usize,
-    pub tip: [f32; 3],
 }
 
 #[derive(Deserialize)]
@@ -64,12 +52,13 @@ fn read(who: usize) -> Option<(Head, &'static [u8])> {
 /// What it stands on, and which row of its faces each of [`SHAPES`] is.
 pub fn skeleton(who: usize) -> Option<(Skeleton, [Option<u8>; SHAPES.len()])> {
     let (head, _) = read(who)?;
-    if head.joints.len() > BONES {
+    if head.joints.len() > BONES || head.parents.len() != head.joints.len() {
         return None;
     }
     let rows = SHAPES.map(|s| head.shapes.iter().position(|own| own == s).map(|at| at as u8));
     let joints: Vec<Vec3> = head.joints.iter().map(|&j| Vec3::from(j)).collect();
-    Some((Skeleton::new(joints, &head.chains, head.girth, head.thigh), rows))
+    let parents = head.parents.iter().map(|&p| p.max(0) as usize).collect();
+    Some((Skeleton::new(joints, parents), rows))
 }
 
 /// All of it, for the graphics card. Unpacking the picture takes a moment.

@@ -1,16 +1,23 @@
 //! Two places for those who sing by themselves: a hall with thousands of sticks of light swung
 //! in time, and a world made of a song's notes, each lit as it is played.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
 use super::{
     folk,
     motion::{lerp, rand},
+    singers::{hex, Who},
     world::{four, luma, mix, mul, rx, rz, Builder, Rig},
 };
-use crate::space::{Act as Moves, Air, How, Stuff};
+use crate::{
+    kinetic::{
+        director::hash,
+        film::{Mood, Role},
+    },
+    space::{Act as Moves, Air, How, Stuff},
+};
 
 /// How far the beat runs over the floor of [`roll`] each time, and after how many of them it is
 /// back. The shader has the same.
@@ -19,32 +26,68 @@ const ROUND: f32 = 8.0;
 /// How wide one of its lanes is.
 const LANE: f32 = 1.1;
 
-/// The colours of whoever sings: her own three, or both of theirs and one between.
-fn own(b: &Builder) -> [[f32; 3]; 3] {
+/// What shines behind Miku, behind Teto and behind both of them: never a colour of their own,
+/// which would swallow them.
+const LIT: [[[u32; 3]; 4]; 3] = [
+    [[0xFF2E93, 0x7A3BFF, 0xFFD23F], [0x5A3BFF, 0xFF4FA8, 0x3D9BFF], [0xFF6A2A, 0xFF2E7A, 0xFFE04A], [0xB03BFF, 0xFF3D8B, 0x3D7BFF]],
+    [[0x2D6BFF, 0x12D9E8, 0xFFD23F], [0x18C4F0, 0x6A3BFF, 0xFFE04A], [0x7A3BFF, 0x22D8FF, 0xFFB02A], [0x2F4BFF, 0x9A3BFF, 0x3DE8F0]],
+    [[0x7A3BFF, 0xFFC53A, 0x3D7BFF], [0x3D5BFF, 0xFFD84A, 0x9A3BFF], [0xFFA02A, 0x7A3BFF, 0xFFE45A], [0x9A3BFF, 0x3D7BFF, 0xFFD23F]],
+];
+
+/// The light of the stage: another one for each kind of part a song has, and the same whenever
+/// that is back.
+fn lit(b: &Builder) -> [[f32; 3]; 3] {
+    let film = b.film;
+    let own = match film.voices[..] {
+        [_, _, ..] => 2,
+        [Who::Miku] => 0,
+        [Who::Teto] => 1,
+        [] => return [b.tones.pop, b.tones.pop2, b.tones.air],
+    };
+    let at = b.stations.first().map_or(0.0, |s| s.start) + 0.01;
+    let part = match film.scenes.get(film.scene_at(at)).map(|s| s.role) {
+        Some(Role::Chorus) => 0,
+        Some(Role::Verse) | None => 1,
+        Some(Role::Bridge | Role::Break) => 2,
+        _ => 3,
+    };
+    let turn = hash(&film.track_id) as usize;
+    let k = if film.mood == Mood::Bleak { [3, 1][(part + turn) % 2] } else { (part + turn) % 4 };
+    LIT[own][k].map(hex)
+}
+
+/// The darkest of them, for the air and whatever is in the shade.
+fn deep(all: [[f32; 3]; 3]) -> [f32; 3] {
+    all.into_iter().min_by(|a, b| luma(*a).total_cmp(&luma(*b))).unwrap_or(all[0])
+}
+
+/// The colour everybody holds up: that of whoever sings.
+fn theirs(b: &Builder) -> [[f32; 3]; 2] {
     match b.film.voices[..] {
-        [a, c, ..] => [a.colors()[0], c.colors()[0], a.colors()[1]],
-        [a] => a.colors(),
-        [] => [b.tones.pop, b.tones.pop2, b.tones.air],
+        [a, c, ..] => [a.colors()[0], c.colors()[0]],
+        [a] => [a.colors()[0]; 2],
+        [] => [b.tones.pop, b.tones.pop2],
     }
 }
 
 /// A sun of sound over the stage, towers of light to its sides, lamps through the haze; before
 /// it all and round behind it everybody with a stick of light, swung on the beat.
 pub fn arena(b: &mut Builder) -> Rig {
-    let t = b.tones;
     let kit = *b.kit;
-    let [first, second, third] = own(b);
+    let [first, second, third] = lit(b);
+    let own = theirs(b);
+    let deep = deep([first, second, third]);
     let mut rig = Rig::new();
-    let dark = mix([0.0025; 3], mul(second, 0.016), 0.8);
+    let dark = mix([0.0025; 3], mul(deep, 0.016), 0.8);
     {
         let g = &mut rig.globals;
         g.light = four(Vec3::new(-0.35, 0.85, 0.65).normalize().to_array(), 0.8);
         g.key = [0.74, 0.72, 0.76, 0.007];
-        g.high = four(mix(mul(second, 0.2), [0.05; 3], 0.45), 0.0);
+        g.high = four(mix(mul(deep, 0.2), [0.05; 3], 0.45), 0.0);
         g.low = four(mix(mul(first, 0.09), [0.03; 3], 0.5), 0.0);
         g.rim = four(mix(first, [1.0; 3], 0.25), 1.2);
         g.sky_high = four(mul(dark, 0.5), 0.0);
-        g.sky_low = four(mix(dark, mul(second, 0.035), 0.7), 3.0);
+        g.sky_low = four(mix(dark, mul(deep, 0.035), 0.7), 3.0);
         g.sun_col = four(mul(first, 0.05), 30.0);
         g.fog = [0.008, 26.0, 0.55, 0.0];
         g.ground = [0.0, 0.78, 6.0, 1.5];
@@ -102,7 +145,7 @@ pub fn arena(b: &mut Builder) -> Rig {
         for k in 0..5 {
             let foot = Vec3::new(x0 + s * (9.6 + k as f32 * 0.7), 0.25, back + 2.2);
             let lean = s * (-34.0 + 15.0 * k as f32);
-            let c = [first, second, first, third, first][k];
+            let c = [first, second, own[0], third, first][k];
             let act = [Moves::Sweep as u32 as f32, k as f32 * 0.55 + if s > 0.0 { PI } else { 0.0 }, 0.16, 0.8 + 0.4 * b.energy];
             b.air(Air::Beam, kit.ray, How::LIGHT, foot, rz(180.0 + lean), Vec3::new(0.9, 24.0, 0.9), c, 0.32, 1.0).act = act;
             b.solid(kit.drum, How::SET, foot - Vec3::Y * 0.12, Quat::IDENTITY, Vec3::new(0.42, 0.26, 0.42), [0.02; 3], [0.02; 3], Stuff::Gloss, 0.5);
@@ -116,7 +159,7 @@ pub fn arena(b: &mut Builder) -> Rig {
     for k in 0..9 {
         let a = lerp(-1.35, 1.35, k as f32 / 8.0);
         let head = over + Vec3::new(a.sin() * 12.4, -0.35, -a.cos() * 6.4);
-        let c = [first, mix(first, [1.0; 3], 0.6), second][k % 3];
+        let c = [first, mix(first, [1.0; 3], 0.7), second, own[k % 2]][k % 4];
         let act = [Moves::Sweep as u32 as f32, k as f32 * 0.8, 0.42, 0.6 + 0.5 * b.energy];
         b.solid(kit.drum, How::SET, head, Quat::IDENTITY, Vec3::new(0.55, 0.65, 0.55), [0.02; 3], [0.02; 3], Stuff::Gloss, 0.5).act = act;
         b.air(Air::Glow, kit.quad, How::LIGHT, head - Vec3::Y * 0.4, Quat::IDENTITY, Vec3::splat(1.9), c, 0.9, 1.0);
@@ -130,7 +173,7 @@ pub fn arena(b: &mut Builder) -> Rig {
     let pace = if bpm > 150.0 { 0.25 } else { 0.5 };
     let stick = |b: &mut Builder, at: Vec3, size: f32, late: f32| {
         let r = b.rng.f();
-        let c = if r < 0.7 { first } else if r < 0.88 { mix(first, [1.0; 3], 0.55) } else { second };
+        let c = if r < 0.62 { own[0] } else if r < 0.8 { mix(own[0], [1.0; 3], 0.55) } else { own[1] };
         let how = How { clear: false, casts: false, mirrored: false };
         let shine = b.rng.range(0.7, 1.15);
         let body = b.put(kit.cube, how, at, Quat::IDENTITY, Vec3::new(0.085, 0.62, 0.085) * size);
@@ -160,7 +203,7 @@ pub fn arena(b: &mut Builder) -> Rig {
     rig.globals.low[3] = edge;
     let wide = half * 2.0 + 60.0;
     b.solid(kit.cube, How::SET, Vec3::new(x0, -1.5, edge - 0.2), Quat::IDENTITY, Vec3::new(wide, 3.0, 0.4), [0.01; 3], [0.01; 3], Stuff::Gloss, 0.3);
-    b.lamp(kit.cube, Vec3::new(x0, -0.1, edge + 0.01), Quat::IDENTITY, Vec3::new(wide, 0.06, 0.05), first, 1.9, 0.6);
+    b.lamp(kit.cube, Vec3::new(x0, -0.1, edge + 0.01), Quat::IDENTITY, Vec3::new(wide, 0.06, 0.05), own[0], 1.9, 0.6);
     folk::crowd(b, Some((x0, half, edge)));
     // Farther back only what they hold up.
     for row in 0..14 {
@@ -175,7 +218,6 @@ pub fn arena(b: &mut Builder) -> Rig {
             }
         }
     }
-    let _ = t;
     rig
 }
 
@@ -184,22 +226,23 @@ pub fn arena(b: &mut Builder) -> Rig {
 /// end of it all is the voice itself.
 pub fn roll(b: &mut Builder) -> Rig {
     let kit = *b.kit;
-    let [first, second, third] = own(b);
+    let [first, second, third] = lit(b);
+    let deep = deep([first, second, third]);
     let mut rig = Rig::new();
-    let dark = mix([0.004; 3], mul(second, 0.03), 0.8);
-    let haze = mix(mul(second, 0.12), mul(first, 0.05), 0.35);
+    let dark = mix([0.004; 3], mul(deep, 0.03), 0.8);
+    let haze = mix(mul(deep, 0.12), mul(first, 0.05), 0.35);
     {
         let g = &mut rig.globals;
         g.light = four(Vec3::new(-0.45, 0.8, 0.6).normalize().to_array(), 0.85);
         g.key = [0.72, 0.7, 0.76, 0.006];
-        g.high = four(mix(mul(second, 0.32), [0.08; 3], 0.4), 0.0);
+        g.high = four(mix(mul(deep, 0.32), [0.08; 3], 0.4), 0.0);
         g.low = four(mix(mul(first, 0.12), [0.05; 3], 0.4), 0.0);
         g.rim = four(mix(first, [1.0; 3], 0.3), 0.9);
         g.sky_high = four(mul(dark, 0.7), 1.0);
         g.sky_low = four(mix(dark, haze, 0.8), 2.6);
         g.fog = [0.017, 22.0, 0.92, 0.0];
         g.ground = [0.0, 0.42, 9.0, LANE];
-        g.ground_a = four(mix([0.03; 3], mul(second, 0.07), 0.6), 0.0);
+        g.ground_a = four(mix([0.03; 3], mul(deep, 0.07), 0.6), 0.0);
         g.ground_b = four(first, 0.5);
         g.dust = [1.0, 0.025, 0.5, 13.0];
         g.dust_col = four(mix(first, [1.0; 3], 0.3), 0.5);
@@ -212,7 +255,7 @@ pub fn roll(b: &mut Builder) -> Rig {
     let half = ((hi.x - lo.x) * 0.5 + 3.4).max(9.5);
     let (from, to) = (hi.z + 12.0, lo.z - 58.0);
     let play = |z: f32, much: f32| [Moves::Play as u32 as f32, z / STEP, much, ROUND];
-    let seed = crate::kinetic::director::hash(&b.film.track_id) as u32;
+    let seed = hash(&b.film.track_id) as u32;
 
     // The tune on the floor: a voice that wanders up and down, and chords below it.
     let lanes = ((half + 16.0) / LANE) as i32;
@@ -297,6 +340,5 @@ pub fn roll(b: &mut Builder) -> Rig {
         }
     }
     b.air(Air::Glow, kit.quad, How::LIGHT, Vec3::new(mid, 11.0, end - 1.0), Quat::IDENTITY, Vec3::new(half * 5.0 + 60.0, 38.0, 1.0), mix(first, second, 0.4), 0.3, 1.0);
-    let _ = FRAC_PI_2;
     rig
 }

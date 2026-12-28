@@ -753,6 +753,8 @@ pub fn prop(p: &Prop, now: &Now, list: &mut List) {
             }
             // One side of a column, whose middle is at `from`.
             Come::Turn => place *= Mat4::from_translation(p.from) * Mat4::from_rotation_y((past(a / TURN) - 1.0) * std::f32::consts::FRAC_PI_2) * Mat4::from_translation(-p.from),
+            // There on the cut.
+            Come::Light => {}
             _ => grow = past(a / 0.34).max(0.01),
         }
     }

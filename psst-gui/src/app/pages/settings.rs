@@ -1976,4 +1976,49 @@ fn about(app: &mut App, ui: &mut Ui) {
             .font(theme::body(12.0))
             .color(theme::TEXT_FAINT),
     );
+    ui.add_space(26.0);
+    title(ui, "The singers", "Who dances in Dynamic Lyrics, and whose work that is.");
+    for (text, link, to) in SINGERS {
+        ui.label(egui::RichText::new(*text).font(theme::body(13.0)).color(theme::TEXT_DIM));
+        ui.add_space(3.0);
+        if widgets::link(ui, link, app.accent, 13.0).clicked() {
+            let _ = open::that_in_background(to);
+        }
+        ui.add_space(12.0);
+    }
 }
+
+/// The figures on stage: what is said of each, and where it comes from.
+const SINGERS: &[(&str, &str, &str)] = &[
+    (
+        "Hatsune Miku: the model \u{201c}Hatsune Miku - Idle Animation\u{201d} by fatymazali, under CC BY 4.0. \
+         Changed: joints for her hair and clothes, a mouth and eyes that move, plain dark shorts \
+         under her skirt, smaller pictures and coarser cuts.",
+        "sketchfab.com/fatymazali",
+        "https://sketchfab.com/3d-models/hatsune-miku-idle-animation-b06131c534314462b43005a404c6e84b",
+    ),
+    (
+        "Kasane Teto: the model \u{201c}Kasane Teto\u{201d} by xunbile, under CC BY 4.0. Changed: joints for \
+         her hair and clothes, smaller pictures and coarser cuts.",
+        "sketchfab.com: Kasane Teto",
+        "https://sketchfab.com/3d-models/kasane-teto-c29fb90fb1dc49ca8bd750efe569be4b",
+    ),
+    (
+        "Their dances: moves of real dancers from AIST++ by Google LLC, under CC BY 4.0. Changed: \
+         fitted to the two models, smoothed, laid onto the beat and kept clear of hair and clothes.",
+        "google.github.io/aistplusplus_dataset",
+        "https://google.github.io/aistplusplus_dataset/",
+    ),
+    (
+        "This app features an adaptation of Hatsune Miku, \u{a9} Crypton Future Media, Inc. 2007, \
+         licensed under a CC BY-NC.",
+        "piapro.net",
+        "https://piapro.net/intl/en_for_creators.html",
+    ),
+    (
+        "Kasane Teto was drawn by \u{7dda} and voiced by \u{5c0f}\u{5c71}\u{4e43}\u{821e}\u{4e16}, and is looked after by TWINDRILL. With the two \
+         of them in it, this app is not for sale.",
+        "kasaneteto.jp",
+        "https://kasaneteto.jp/guidelines/character.html",
+    ),
+];

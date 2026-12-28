@@ -20,6 +20,7 @@ import meshoptimizer as mo
 import numpy as np
 from meshoptimizer._loader import lib
 from PIL import Image, ImageDraw
+from scipy.interpolate import CubicSpline
 from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 
@@ -182,11 +183,16 @@ def miku(path):
 
     hands = hand_axes(f, pieces["hands"], scale)
 
-    # Joints for what had none: her tails, her skirt and her tie.
-    tails = []
-    for i, k in enumerate((1, -1)):
-        line = [(40, 553, -20), (60, 500, -33), (70, 440, -41), (83, 380, -49), (97, 318, -58), (111, 255, -65), (121, 192, -71), (117, 128, -68), (98, 58, -62)]
-        tails.append(f.chain("tail", i, HEAD, [place(np.array([middle + k * x, y, z])) for x, y, z in line]))
+    # Joints for what had none: her tails, her fringe, her skirt and her tie.
+    tails = [Tail(f, i, pieces["Vert.011"]["at"], [place(np.array([middle + k * x, y, z])) for x, y, z in TAIL]) for i, k in enumerate((1, -1))]
+    fringe = {}
+    for i, names in enumerate((("Vert.008",), ("Vert.009",), ("Vert.005", "Vert.013"), ("Vert.006", "Vert.010", "Vert.021"), ("Vert.004", "Vert.007", "Vert.012"))):
+        v = np.concatenate([pieces[n]["at"] for n in names])
+        top, tip = v[:, 1].max(), v[:, 1].min()
+        ends = [top + (tip - top) * h for h in (0.42, 0.72, 1.0)]
+        around = lambda y: v[np.abs(v[:, 1] - y) < 0.12 * (top - tip)].mean(0)
+        first = f.chain("fringe", i, HEAD, [np.array([*around(y)[:1], y, around(y)[2]]) for y in ends])
+        fringe.update({n: (first, ends) for n in names})
     skirt = Skirt(f, pieces["skirt"]["at"], [place(np.array([middle, y, 0.0]))[1] for y in (352.0, 282.0)])
     tie = f.chain("tie", 0, CHEST, [place(np.array([middle + x, y, z])) for x, y, z in ((0, 464, 40), (-1, 426, 50), (-1.5, 388, 51), (-1.5, 350, 47))])
     chain = {c["first"]: c for c in f.chains}
@@ -203,22 +209,28 @@ def miku(path):
         tris, uv, normal, shapes = p["tris"], p["uv"], p["normal"], {}
         if name == "Vert.011":
             # Finer, so that it can bend.
-            v, normal, uv, tris = halved(v, normal, uv, tris)
+            for _ in range(2):
+                v, normal, uv, tris = halved(v, normal, uv, tris)
             w = np.zeros((len(v), bones))
             rows = np.arange(len(v))
             kind, line = np.full(len(v), HAIR), np.full(len(v), 0.8)
             for i in range(2):
-                c = chain[tails[i]]
-                heights = [f.joints[c["first"] + j][1] for j in range(c["count"])] + [c["tip"][1]]
                 own = (v[:, 0] > 0) == (i == 0)
-                t = np.interp(-v[own][:, 1], -np.array(heights), np.arange(len(heights)))
-                top = v[own][:, 1] > heights[0]
-                t = np.where(top, -0.4 * smooth((v[own][:, 1] - heights[0]) / (12 * scale)), t)
-                a, b, x, y = along(c, t)
-                spread(w, rows[own], a, x)
-                spread(w, rows[own], b, y)
+                tails[i].weigh(w, rows[own], v[own])
+        elif name in fringe:
+            first, ends = fringe[name]
+            c = chain[first]
+            a, b, x, y = along(c, np.where(v[:, 1] > ends[0], -0.5, np.interp(-v[:, 1], -np.array(ends), [0, 1, 2])))
+            w = np.zeros((n, bones))
+            spread(w, rows, a, x)
+            spread(w, rows, b, y)
         elif name in ("skirt", "ribbonbelt"):
             w = skirt.weights(v, w, 1.0)
+            if name == "skirt":
+                # What her shirt covers keeps well under it, or it comes through when she moves.
+                h = (skirt.high - v[:, 1]) / (skirt.high - skirt.low)
+                flat = (v - [0.0, 0.0, skirt.middle[1]]) * [1.0, 0.0, 1.0]
+                v = v - unit(flat) * (0.013 * (1 - smooth((h - 0.3) / 0.4)))[:, None]
         elif name == "shirt":
             w = skirt.weights(v, w, 1.0)
         elif name in ("bluetie", "tiepin", "tiepin1"):
@@ -311,6 +323,58 @@ def halved(at, normal, uv, tris):
     ab, bc, ca = which
     fine = np.concatenate([np.stack(t, 1) for t in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
     return middle(at), unit(middle(normal)), middle(uv), fine
+
+
+# Where the middle of a tail runs, in the units of the download.
+TAIL = [(40, 553, -20), (60, 500, -33), (70, 440, -41), (83, 380, -49), (97, 318, -58), (111, 255, -65), (121, 192, -71), (117, 128, -68), (98, 58, -62)]
+
+
+class Tail:
+    """One of her two tails: strands side by side round its middle, so that it can fan out, roll
+    and fall in on itself, each with joints all the way down."""
+
+    STRANDS, LINKS = 3, 14
+
+    def __init__(self, f, side, at, line):
+        self.f, self.sign = f, 1 - 2 * side
+        line = np.array(line)
+        far = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
+        t = np.linspace(0, far[-1], self.LINKS + 1)
+        self.middle = np.stack([CubicSpline(far, line[:, k])(t) for k in range(3)], 1)
+        own = at[at[:, 0] * self.sign > 0]
+        # How far it reaches to the side and to the back round each joint.
+        wide = []
+        for p in self.middle:
+            near = own[np.abs(own[:, 1] - p[1]) < 0.09]
+            wide.append(np.percentile(np.abs(near[:, [0, 2]] - p[[0, 2]]), 80, axis=0))
+        wide = np.array(wide)
+        self.wide = np.stack([np.convolve(np.pad(wide[:, k], 2, "edge"), np.ones(5) / 5, "valid") for k in range(2)], 1)
+        self.first = []
+        for k in range(self.STRANDS):
+            way = np.pi / 2 + 2 * np.pi * k / self.STRANDS
+            off = 0.6 * self.wide * np.array([np.cos(way) * self.sign, np.sin(way)])
+            off[0] *= 0.5
+            self.first.append(f.chain("tail", side * self.STRANDS + k, HEAD, self.middle + np.stack([off[:, 0], 0 * off[:, 0], off[:, 1]], 1)))
+
+    def weigh(self, w, rows, v):
+        """A corner goes with the two strands it lies between, and with two joints of each."""
+        high = self.middle[:, 1]
+        t = np.interp(-v[:, 1], -high, np.arange(len(high)))
+        t = np.where(v[:, 1] > high[0], -0.4 * smooth((v[:, 1] - high[0]) / 0.034), t)
+        i = np.clip(t, 0, self.LINKS)
+        c = np.stack([np.interp(i, np.arange(len(high)), self.middle[:, k]) for k in (0, 2)], 1)
+        r = np.stack([np.interp(i, np.arange(len(high)), self.wide[:, k]) for k in range(2)], 1)
+        q = (v[:, [0, 2]] - c) / r
+        turn = ((np.arctan2(q[:, 1], q[:, 0] * self.sign) - np.pi / 2) / (2 * np.pi / self.STRANDS)) % self.STRANDS
+        low = np.floor(turn).astype(int) % self.STRANDS
+        k = smooth(turn - np.floor(turn))
+        for which, share in ((low, 1 - k), ((low + 1) % self.STRANDS, k)):
+            for j, first in enumerate(self.first):
+                s = which == j
+                chain = next(c for c in self.f.chains if c["first"] == first)
+                a, b, x, y = along(chain, t[s])
+                spread(w, rows[s], a, x * share[s])
+                spread(w, rows[s], b, y * share[s])
 
 
 class Skirt:

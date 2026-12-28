@@ -115,8 +115,12 @@ pub fn sing(face: &mut Face, shot: &Shot, t: f32, line: bool, aside: bool) {
     if let Some(w) = now {
         // Held until the next one at the longest.
         if let Some(shapes) = mouth(&w.text, t - w.at, w.hold.clamp(0.1, 3.5)) {
+            // What hits hard is shouted, as far as a mouth can with that vowel.
+            let loud = if shot.heavy && !w.aside { 0.55 } else { 0.0 };
             for (shape, much) in shapes {
-                face.shapes[shape] = face.shapes[shape].max(much);
+                let shout = if shape == shape::I || shape == shape::U { 0.0 } else { loud * much };
+                face.shapes[shape] = face.shapes[shape].max(much - shout);
+                face.shapes[shape::SHOUT] = face.shapes[shape::SHOUT].max(shout);
                 open = open.max(much);
             }
             if w.hold > 0.7 {
@@ -127,6 +131,8 @@ pub fn sing(face: &mut Face, shot: &Shot, t: f32, line: bool, aside: bool) {
         }
     }
     face.shapes[shape::SMILE] *= 1.0 - 0.6 * open;
+    // Nobody sings through a grin.
+    face.shapes[shape::GRIN] *= 1.0 - open;
 }
 
 #[cfg(test)]

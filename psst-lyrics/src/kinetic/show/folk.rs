@@ -1,19 +1,19 @@
 //! The people in front of a stage: outlines seen from behind, cut once like the rest of the kit.
 //! What kind of night it is says how they stand, what they wear and what they hold up.
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
-    kit::smooth_ring,
-    motion::lerp,
-    station::Piece,
+    kit::{smooth_ring, Kit},
+    motion::{lerp, rand},
+    station::{Come, Go, Piece, Prop},
     world::{four, mix, mul, Builder},
 };
 use crate::{
     kinetic::genre::Genre,
     space::{
         mesh::{self, Body as Solid, Mesh},
-        Act as Moves, Camera, Engine, How, MeshId, Stuff,
+        Act as Moves, Body, Camera, Engine, How, MeshId, Stuff,
     },
 };
 
@@ -406,6 +406,52 @@ fn stand(b: &mut Builder, fan: &Fan, at: Vec3, turn: Quat, size: f32) {
     body.side = four(c, 0.0);
     body.mat = [Stuff::Glow as u32 as f32, 0.0, white, glow];
     body.act = fan.act;
+}
+
+/// Three rows of people with sticks of light in `colors`, seen from behind along the lower edge of
+/// what `camera` sees, for a take from `on` to `off`: as if it was filmed from among them. Nobody
+/// has an arm up right before `keep`, across the picture.
+#[allow(clippy::too_many_arguments)]
+pub fn before(kit: &Kit, camera: &Camera, aspect: f32, far: f32, keep: &[f32], colors: [[f32; 3]; 2], beat: f32, on: f32, off: f32, seed: u32) -> Vec<Prop> {
+    let folk = kit.folk;
+    let how = How { clear: false, casts: false, mirrored: false };
+    let [r, u, f] = camera.axes();
+    let mut out = Vec::new();
+    // Two beats there and two back, no faster than anybody sways.
+    let mut sway = beat * 4.0;
+    while sway < 2.2 {
+        sway *= 2.0;
+    }
+    for (row, (near, high)) in [(0.82f32, -0.7f32), (0.71, -0.79), (0.6, -0.9)].into_iter().enumerate() {
+        let k = far * near * camera.spread;
+        let n = (k * aspect * 2.2 / 0.92).ceil().min(14.0) as i32;
+        for j in 0..n {
+            let id = (row as u32 * 40 + j as u32) * 7;
+            let any = |i: u32| rand(seed, id + i);
+            let x = ((j as f32 + 0.5 + (any(0) - 0.5) * 0.5) / n as f32 * 2.0 - 1.0) * 1.1;
+            let size = lerp(0.92, 1.08, any(1));
+            let clear = keep.iter().all(|at| (x - at).abs() > 0.62 / (k * aspect) + 0.1);
+            let who = if clear && any(2) < 0.8 { FISTS[(any(3) * 2.0) as usize % 2] } else { [0, 1, 2, 1, 3][(any(3) * 5.0) as usize % 5] };
+            let flip = usize::from(any(4) > 0.5);
+            let at = camera.eye + f * (far * near) + r * (x * k * aspect) + u * ((high + (any(5) - 0.5) * 0.06) * k) - Vec3::Y * HEAD * size;
+            let place = Mat4::from_scale_rotation_translation(Vec3::new(size, size, size * 0.3), Quat::from_rotation_y(camera.yaw + (any(6) - 0.5) * 0.3), at);
+            let up = who >= STILL;
+            let act = [Moves::Swing as u32 as f32, (x + any(1) * 0.4) * 0.5, if up { 0.085 } else { 0.035 }, std::f32::consts::TAU / sway];
+            let mut put = |mesh, color: [f32; 3], mat| {
+                let mut body = Body::new(Mat4::IDENTITY);
+                body.color = four(color, 1.0);
+                body.side = four(color, 0.0);
+                body.mat = mat;
+                body.act = act;
+                out.push(Prop { mesh, how, body, place, on, off, come: Come::Light, go: Go::Cut, from: Vec3::ZERO, seed: 0 });
+            };
+            put(folk.all[who][flip], [0.006, 0.006, 0.009], [Stuff::Matte as u32 as f32, 0.0, 0.0, 0.0]);
+            if up {
+                put(folk.sticks[who - FISTS[0]][flip], colors[usize::from(any(2) > 0.62)], [Stuff::Glow as u32 as f32, 0.0, 0.5, 2.0]);
+            }
+        }
+    }
+    out
 }
 
 /// What the camera sees at one moment: where words stand in the picture and how far off each

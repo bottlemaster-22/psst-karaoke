@@ -1352,6 +1352,7 @@ impl Engine {
         m.vp = (cam.matrix(aspect) * flip).to_cols_array_2d();
         m.eye[1] = 2.0 * y - cam.eye.y;
         m.fwd[1] = -f.y;
+        m.fwd[3] = 1.0;
         (g, m)
     }
 

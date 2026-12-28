@@ -3,7 +3,7 @@
 // This goes after space.wgsl and uses what is said there.
 
 struct Doll {
-    bones: array<vec4<f32>, 432>, // three rows a bone
+    bones: array<vec4<f32>, 576>, // three rows a bone
     // Which shapes the face takes and how much of each, two a row.
     shapes: array<vec4<f32>, 4>,
     look: vec4<f32>,  // how far gone, how much of the light's colour it takes, its edge, its line

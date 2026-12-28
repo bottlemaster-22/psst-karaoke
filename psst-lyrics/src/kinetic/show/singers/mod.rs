@@ -4,8 +4,8 @@
 
 mod bones;
 mod dance;
-mod loose;
 mod model;
+mod moves;
 mod part;
 mod place;
 mod voice;
@@ -15,8 +15,8 @@ use std::sync::OnceLock;
 use glam::{Mat3, Quat, Vec3};
 
 pub use self::{
+    bones::Whole,
     dance::Dancer,
-    loose::Whole,
     part::{look, share, Steps},
     place::{keeps, settle, Place, Share},
 };
@@ -31,8 +31,9 @@ impl Who {
         static BOTH: [OnceLock<Option<Dancer>>; 2] = [OnceLock::new(), OnceLock::new()];
         BOTH[self as usize]
             .get_or_init(|| {
-                let (bones, rows) = model::skeleton(self as usize)?;
-                Some(Dancer::new(bones, rows))
+                let (bones, shapes) = model::skeleton(self as usize)?;
+                let moves = moves::Moves::read(self as usize, &bones)?;
+                Some(Dancer { bones, shapes, moves })
             })
             .as_ref()
     }
@@ -130,13 +131,11 @@ pub fn figure(who: Who, dancer: &Dancer, whole: &Whole, face: &Face, spot: &Spot
             out[r][3] += spot.foot[r];
         }
     }
-    // Those that show, in the pairs the shader takes.
-    let mut free = doll.shapes.as_flattened_mut().chunks_exact_mut(2);
-    for (row, much) in dancer.shapes.iter().zip(face.shapes) {
-        if let (Some(row), true) = (row, much.abs() > 0.004) {
-            let Some(pair) = free.next() else { break };
-            pair.copy_from_slice(&[*row as f32, much]);
-        }
+    // Those that show, in the pairs the shader takes; the strongest where there are too many.
+    let mut show: Vec<[f32; 2]> = dancer.shapes.iter().zip(face.shapes).filter_map(|(row, much)| row.filter(|_| much.abs() > 0.004).map(|row| [row as f32, much])).collect();
+    show.sort_by(|a, b| b[1].abs().total_cmp(&a[1].abs()));
+    for (pair, own) in doll.shapes.as_flattened_mut().chunks_exact_mut(2).zip(&show) {
+        pair.copy_from_slice(own);
     }
     let middle = spot.foot + turn * (whole.at[bones::HIPS as usize] + Vec3::Y * 0.02);
     Figure { model: who as usize, doll, size: spot.size, middle, radius: 1.35 * spot.size }
@@ -194,7 +193,7 @@ pub fn limelight(list: &mut List, kit: &super::kit::Kit, place: &Place, gone: f3
 }
 
 /// A colour as a screen has it, as light.
-fn hex(c: u32) -> [f32; 3] {
+pub fn hex(c: u32) -> [f32; 3] {
     [16, 8, 0].map(|s| {
         let x = (c >> s & 255) as f32 / 255.0;
         if x <= 0.04045 {

@@ -254,6 +254,8 @@ pub struct Look {
     pub cut: bool,
     /// So close that what stands beside is meant to be cut off.
     pub tight: bool,
+    /// Goes along with whoever dances there: with where they are at 0, with their head at 1.
+    pub near: Option<f32>,
 }
 
 impl Look {
@@ -269,6 +271,7 @@ impl Look {
             lens: 1.0,
             cut: false,
             tight: false,
+            near: None,
         }
     }
 }
@@ -512,6 +515,22 @@ impl Station {
             true => p.off,
             false => p.off.min(self.looks.get(p.level as usize + 1).map_or(f32::MAX, |l| l.at + 0.06)),
         }
+    }
+
+    /// How the camera goes along with whoever dances here at `t`.
+    pub fn follows(&self, t: f32) -> Option<f32> {
+        let mut near: Option<f32> = None;
+        for look in &self.looks {
+            // The same way the looks themselves follow each other.
+            let k = match near {
+                None => 1.0,
+                Some(_) if t < look.at || (t == look.at && !look.cut) => break,
+                Some(_) if look.cut => 1.0,
+                Some(_) => smoother((t - look.at) / look.dur.max(0.01)),
+            };
+            near = Some(lerp(near.unwrap_or(0.0), look.near?, k));
+        }
+        near
     }
 
     /// Whether the camera has cut within the line between `t0` and `t`.

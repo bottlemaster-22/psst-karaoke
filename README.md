@@ -30,6 +30,8 @@ Press **Lyrics** in the player bar, or Ctrl+L (⌘L on macOS). There are two vie
   Indie pop and drum and bass look nothing alike.
 - Songs have to be processed once, which happens on your computer.
   Use the button on a song, album, playlist or your Liked Songs, or turn on *Process songs as they play* in Settings → Dynamic Lyrics.
+- Songs that Hatsune Miku or Kasane Teto sing have them on stage: they dance to the beat, sing the words and look at you.
+  [Whose models and whose moves those are](#credits) is said below.
 - *Intensity*, *Reduce motion* and *No flashes* are in the same place.
 
 ### Simple
@@ -202,6 +204,15 @@ This project would not exist without the following:
 - [BudouX](https://github.com/google/budoux), whose models (Apache License 2.0, in `psst-lyrics/assets/budoux`) tell where a line of Japanese, Chinese or Thai may be broken.
 - [`ncspot`](https://github.com/hrkfdn/ncspot) cross-platform ncurses Spotify client written in Rust, using `librespot`.
 - ...and of course other libraries and projects.
+
+### Credits
+
+The singers on stage in Dynamic Lyrics are the work of others. What was changed about each is in [`psst-lyrics/assets/singers`](./psst-lyrics/assets/singers/README.md).
+
+- **Hatsune Miku**: the model ["Hatsune Miku - Idle Animation"](https://sketchfab.com/3d-models/hatsune-miku-idle-animation-b06131c534314462b43005a404c6e84b) by [fatymazali](https://sketchfab.com/fatymazali), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with changes.
+- **Kasane Teto**: the model ["Kasane Teto"](https://sketchfab.com/3d-models/kasane-teto-c29fb90fb1dc49ca8bd750efe569be4b) by xunbile, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with changes.
+- **Their dances**: moves of real dancers from [AIST++](https://google.github.io/aistplusplus_dataset/) by Google LLC, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), fitted to the two models. (R. Li, S. Yang, D. A. Ross, A. Kanazawa: *AI Choreographer: Music Conditioned 3D Dance Generation with AIST++*, ICCV 2021; S. Tsuchida, S. Fukayama, M. Hamasaki, M. Goto: *AIST Dance Video Database*, ISMIR 2019.)
+- **The characters**: this app features an adaptation of Hatsune Miku, © Crypton Future Media, Inc. 2007, licensed under a [CC BY-NC](https://creativecommons.org/licenses/by-nc/3.0/). Kasane Teto was drawn by 線 and voiced by 小山乃舞世, and is looked after by [TWINDRILL](https://kasaneteto.jp/guidelines/character.html). Whoever passes this app on keeps to [both](https://piapro.net/intl/en_for_creators.html) owners' terms: not for money, and nothing violent or sexual with them.
 
 ## License
 

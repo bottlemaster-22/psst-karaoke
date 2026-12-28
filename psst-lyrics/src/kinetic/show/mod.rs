@@ -553,6 +553,17 @@ impl Show {
         };
         let turn = |t: f32| turned(acts, on, t, motion);
         let mut pose_now = pose;
+        // Whoever dances where there is nothing to read has the camera go along with them.
+        let shift = self.music_shift;
+        let dancer = film.voices.first().and_then(|who| who.dancer()).filter(|_| motion > 0.0);
+        let steps = dancer.map(|d| &*self.steps.get_or_insert_with(|| Steps::of(film, music, shift, &d.moves.pieces)));
+        let along = |index: usize, t: f32| -> Vec3 {
+            let st = &built.stations[index];
+            let (Some(steps), Some(near)) = (steps, st.follows(t)) else { return Vec3::ZERO };
+            let all = st.places.iter().filter_map(|p| Some(p.goes(st, p.who.dancer()?, steps, music, t, t + shift, near)));
+            all.sum::<Vec3>() / st.places.len().max(1) as f32
+        };
+        pose_now.focus += along(index, t);
         turn(t).apply(&mut pose_now);
         let camera = eye.held(pose_now, t, &kick);
         // The shutter opened a moment ago, unless there was a cut since.
@@ -564,6 +575,7 @@ impl Show {
         let before = if cut || self.held || motion <= 0.0 {
             camera
         } else {
+            was.focus += along(was_index, t0);
             turn(t0).apply(&mut was);
             // What a dive has made larger was as good as farther off.
             was.dist *= st.grown(t0, t, aspect);
@@ -691,10 +703,9 @@ impl Show {
         }
         // They are got ready off to the side: until then the words are there without them.
         if !film.voices.is_empty() && engine.has_dolls(false) {
-            let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, self.music_shift));
-            let beat = steps.beat(music, mt);
-            // Somebody who wants it still has them in one pose a line, one that is reached on a beat.
-            let beat = if calm { beat.round() } else { beat };
+            let pieces = film.voices[0].dancer().map_or(&[][..], |d| &d.moves.pieces);
+            let steps = self.steps.get_or_insert_with(|| Steps::of(film, music, self.music_shift, pieces));
+            let beat = steps.count(music, mt);
             for (j, s) in built.stations.iter().enumerate().skip(index.saturating_sub(1)).take(3) {
                 if j != index && (calm || apart.is_some() || s.apart.is_some()) {
                     continue;
@@ -707,13 +718,12 @@ impl Show {
                     }
                     soon = soon.min(next);
                     let (Some(gone), Some(dancer)) = (p.gone(t), p.who.dancer()) else { continue };
-                    let other = film.voices.first() != Some(&p.who);
-                    let (whole, mut face) = dancer.at(&steps.plan(other), &steps.drive(beat, loud, p.sees(camera.eye)));
+                    // Somebody who wants it still has them in one pose a line.
+                    let step = steps.at(music, [p.from, p.to], &s.looks, t, mt, pieces, calm);
+                    let (whole, mut face) = dancer.at(&step, if calm { 1.0 } else { t }, p.sees(camera.eye));
                     if !calm {
                         singers::look(&mut face, film, &film.shots[s.shot], t, p.who, &own);
-                        if steps.lively(beat) {
-                            busy = busy.max(t + 0.1);
-                        }
+                        busy = busy.max(t + 0.1);
                     }
                     self.figures.push(singers::figure(p.who, dancer, &whole, &face, &p.spot, &p.who.light(gone, 0.2 * pulse)));
                     let hard = if heard && motion > 0.0 { 0.3 + 0.7 * loud } else { 0.0 };
@@ -1439,7 +1449,7 @@ pub(super) mod tests {
         film_of(&LINES, artist)
     }
 
-    const LINES: [&str; 16] = [
+    pub const LINES: [&str; 16] = [
         "Paper lanterns over the canal tonight",
         "I kept your number in a coat I never wear",
         "Seven seconds till the traffic light",
@@ -1536,7 +1546,7 @@ pub(super) mod tests {
                         steady: false,
                         calm: false,
                         world,
-                        share: None,
+                        share: singers::share(film, i, part.staging, act.role, part.seed, aspect, false),
                     }
                     .build(part.staging);
                     st.shot = i;
@@ -1611,6 +1621,68 @@ pub(super) mod tests {
             }
         }
         assert!(under.is_empty(), "{} times:\n{}", under.len(), under[..under.len().min(20)].join("\n"));
+    }
+
+    /// Whoever dances where there is nothing to read has their head in the picture, and is never
+    /// looked at from lower down than their knees.
+    #[test]
+    fn nobody_who_dances_is_looked_at_from_below() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        for artist in ["Somebody, Hatsune Miku", "Hatsune Miku, Kasane Teto"] {
+            let film = film_of(&LINES, artist);
+            assert!(!film.voices.is_empty());
+            for (aspect, world) in [0.7, 1.53, 1.78].into_iter().flat_map(|a| [World::Arena, World::Roll, World::Stage, World::Sky].map(|w| (a, w))) {
+                for (stations, _) in stood(&film, world, Some(Staging::Solo), false, aspect, &mut text) {
+                    for st in stations.iter().filter(|s| s.staging == Staging::Solo) {
+                        assert!(!st.places.is_empty() && st.looks.iter().all(|l| l.near.is_some()));
+                        for i in 0..=20 {
+                            let t = motion::lerp(st.start, st.end - 0.03, i as f32 / 20.0);
+                            let camera = st.pose(t, aspect).camera();
+                            let mut there = 0;
+                            for p in &st.places {
+                                let high = (camera.eye.y - p.spot.foot.y) / p.spot.size;
+                                assert!(high > 0.55, "{world:?} at {aspect}: seen from {high:.2} of her size at {t:.2}");
+                                let (x, y, far) = camera.project(p.eyes(), aspect);
+                                there += usize::from(far > 0.5 && x.abs() < 0.9 && y.abs() < 0.92);
+                            }
+                            assert!(there > 0, "{world:?} at {aspect}: nobody's face is in the picture at {t:.2}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whoever sings is there for most of a song, dances wherever nobody sings, and is nowhere
+    /// in a song of somebody else.
+    #[test]
+    fn whoever_sings_is_there_for_most_of_it() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let mut there = |artist: &str, aspect: f32| {
+            let film = film_of(&LINES, artist);
+            let (mut all, mut with, mut bare, mut danced) = (0.0, 0.0, 0.0, 0.0);
+            for (stations, parts) in stood(&film, World::Arena, None, false, aspect, &mut text) {
+                for (st, part) in stations.iter().zip(&parts) {
+                    let long = st.end - st.start;
+                    let on = if st.places.is_empty() && st.share.is_none() { 0.0 } else { long };
+                    all += long;
+                    with += on;
+                    if part.staging.wordless() && !matches!(part.staging, Staging::Title | Staging::Break | Staging::Outro) {
+                        bare += long;
+                        danced += on;
+                    }
+                }
+            }
+            (with / all, danced / f32::max(bare, 0.01))
+        };
+        for artist in ["Somebody, Hatsune Miku", "Kasane Teto", "Hatsune Miku, Kasane Teto"] {
+            for aspect in [1.0, 1.53, 1.78] {
+                let (with, danced) = there(artist, aspect);
+                assert!(with > 0.6, "{artist} at {aspect}: there for {:.0}% of it", with * 100.0);
+                assert!(danced > 0.6, "{artist} at {aspect}: {:.0}% of what is left without words is danced", danced * 100.0);
+            }
+        }
+        assert_eq!(there("Somebody", 1.53).0, 0.0);
     }
 
     /// The same words by two artists who have nothing in common: other places, other letters,

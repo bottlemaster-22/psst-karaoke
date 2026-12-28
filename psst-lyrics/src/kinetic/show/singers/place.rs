@@ -2,16 +2,19 @@
 //! picture that is left for whoever sings, out there in the world with them. When the camera
 //! goes on she is gone, and there again where it comes to rest.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
-use super::{Spot, Who};
+use super::{bones::HEAD, Dancer, Spot, Steps, Who};
 use crate::{
-    kinetic::show::{
-        kit::Kit,
-        motion::{either, rand, smooth},
-        sight::Solids,
-        station::{boxed, Station, Travel},
-        walk::Keep,
+    kinetic::{
+        music::Music,
+        show::{
+            kit::Kit,
+            motion::{either, rand, smooth},
+            sight::Solids,
+            station::{boxed, Station, Travel},
+            walk::Keep,
+        },
     },
     space::Camera,
 };
@@ -132,6 +135,18 @@ impl Place {
         let ways = [(self.from - self.fade[0], self.from), (self.to, self.to + self.fade[1])];
         let on = ways.iter().any(|(a, b)| t >= *a && t < *b);
         (on, ways.iter().map(|w| w.0).filter(|a| *a > t).fold(f32::MAX, f32::min))
+    }
+
+    /// Where `dancer` has gone from here at `t`, `mt` of the music: how the camera of `st` goes
+    /// along, with where they are for `near` 0 and with their head for 1.
+    #[allow(clippy::too_many_arguments)]
+    pub fn goes(&self, st: &Station, dancer: &Dancer, steps: &Steps, music: &Music, t: f32, mt: f32, near: f32) -> Vec3 {
+        let step = steps.at(music, [self.from, self.to], &st.looks, t, mt, &dancer.moves.pieces, false);
+        let [hips, head] = dancer.moves.way(&dancer.bones, &step);
+        // Their head is over where they stand: only how it leans and sinks is to be followed.
+        let low = (head.y - dancer.bones.at(HEAD).y) * near;
+        let flat = (hips + (head - hips) * near) * Vec3::new(1.0, 0.0, 1.0);
+        Quat::from_rotation_y(self.spot.yaw) * (flat + Vec3::Y * low) * self.spot.size
     }
 
     pub fn eyes(&self) -> Vec3 {

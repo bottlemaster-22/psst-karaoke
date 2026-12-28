@@ -10,7 +10,7 @@ struct Globals {
     eye: vec4<f32>,
     right: vec4<f32>,
     up: vec4<f32>,
-    fwd: vec4<f32>,
+    fwd: vec4<f32>,       // `w` is 1 for what the floor sees
     // Toward the key light, and how dark its shadows are; its colour, and how soft they are.
     light: vec4<f32>,
     key: vec4<f32>,
@@ -484,8 +484,9 @@ fn fogged(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     return mix(color, sky(vec3<f32>(0.0, max(to.y / max(far, 0.01), 0.0) * 0.5, -1.0)), f);
 }
 
+// What a solid leaves in alpha: how far off it is, or, in the floor's picture, that it is there.
 fn depth_of(world: vec3<f32>) -> f32 {
-    return dot(world - g.eye.xyz, g.fwd.xyz);
+    return mix(dot(world - g.eye.xyz, g.fwd.xyz), 1.0, g.fwd.w);
 }
 
 // ----------------------------------------------------------------------------------- solids
@@ -1061,11 +1062,11 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
             }
             seen = mix(seen, soft * 0.2, smoothstep(0.05, 0.4, rough));
         }
-        var there = seen.rgb / max(seen.a, 0.02);
+        // Light in the air is in it wherever it is; the sky only where nothing stands before it.
+        var there = seen.rgb;
         if (seen.a < 0.996) {
-            // The sky, where nothing stands before it.
             let r = reflect(-v, n);
-            there = mix(heavens(normalize(vec3<f32>(r.x, max(r.y, 0.01), r.z))), there, sat(seen.a));
+            there = there + heavens(normalize(vec3<f32>(r.x, max(r.y, 0.01), r.z))) * (1.0 - sat(seen.a));
         }
         c = mix(c, there, share);
     }

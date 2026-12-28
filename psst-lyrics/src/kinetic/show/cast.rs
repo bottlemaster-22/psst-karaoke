@@ -524,10 +524,11 @@ fn take(film: &Film, world: World, len: f32, first: bool, on: bool, before: &[St
     use Staging::*;
     let soft = matches!(film.look, Look::Dream | Look::Editorial | Look::Film) || film.mood == Mood::Bleak;
     if !film.voices.is_empty() {
-        // Whoever sings dances it, now and then with something else between.
+        // Whoever sings dances it, now and then with something else between, and never for long:
+        // nobody looks away from a dance.
         let run = before.iter().rev().take_while(|s| **s == Solo).count();
-        let other = if on && run > 0 { [0.0, 0.5, 1.6][run.min(2)] } else { 0.0 };
-        let mut fit = vec![(Solo, 2.0), (Vista, 0.7 * other), (Break, if len > 2.4 && !title_near(before) { 0.5 * other } else { 0.0 })];
+        let other = if on && run > 0 { [0.0, 0.5, 1.6][run.min(2)] } else { 0.0 } * if len > 2.6 { 0.15 } else { 1.0 };
+        let mut fit = vec![(Solo, 2.0), (Break, if len > 1.4 && !title_near(before) { 0.5 * other } else { 0.0 })];
         if !first {
             fit.extend([(Faces, if film.photos() == 0 { 0.0 } else { 0.5 * other }), (Rings, if soft { 0.0 } else { 0.5 * other }), (Banner, if soft { 0.1 } else { 0.7 } * other)]);
         }
