@@ -514,7 +514,7 @@ fn holds(st: &Station, leaves: f32, cut: bool) -> Vec<Hold> {
 #[allow(clippy::too_many_arguments)]
 pub fn settle(st: &mut Station, kit: &Kit, aspect: f32, seed: u32, leaves: f32, cut: bool, before: Option<Before>, dance: Option<&Dance>) {
     let Some(share) = st.share else {
-        alone(st, leaves, cut, dance);
+        alone(st, aspect, leaves, cut, before, dance);
         return;
     };
     st.places.clear();
@@ -662,7 +662,7 @@ fn joined(st: &Station, mut mine: Vec<(Place, Comes)>, first: Option<Place>, was
     let mut out: Vec<Place> = Vec::new();
     for (k, (p, comes)) in mine.iter().enumerate() {
         let (here, on) = (*comes != Comes::Anew, mine.get(k + 1).is_some_and(|next| next.1 != Comes::Anew));
-        let mut parts = shown(st, Place { fade: [if here { 0.0 } else { p.fade[0] }, if on { 0.0 } else { p.fade[1] }], ..*p }, dance, aspect);
+        let mut parts = shown(st, Place { fade: [if here { 0.0 } else { p.fade[0] }, if on { 0.0 } else { p.fade[1] }], ..*p }, [here, on], dance, aspect);
         let from_here = k > 0;
         let left = if from_here { Some(mine[k - 1].0.to) } else { first.map(|f| f.to) };
         let before = if from_here { out.last_mut() } else { was.iter_mut().rev().find(|w| w.who == p.who) };
@@ -708,22 +708,39 @@ pub fn tied(stations: &mut [Station]) {
 }
 
 /// The same for whoever has the picture to themselves.
-fn alone(st: &mut Station, leaves: f32, cut: bool, dance: Option<&Dance>) {
+fn alone(st: &mut Station, aspect: f32, leaves: f32, cut: bool, before: Option<Before>, dance: Option<&Dance>) {
     let there = st.travel.there(st.start);
     let fade = [if st.travel == Travel::Cut { 0.0 } else { COMES }, if cut { 0.0 } else { GOES }];
+    let (was, flight) = before.map_or((&mut [][..], Vec::new()), |b| (b.places, b.flight));
+    let cuts: Vec<f32> = st.looks.iter().skip(1).filter(|l| l.cut && l.at > there + 0.05 && l.at < leaves - 0.05).map(|l| l.at).collect();
     for p in std::mem::take(&mut st.places) {
-        let mut p = Place { from: there, to: leaves, stay: [there, leaves], fade, ..p };
-        let Some(dance) = dance.filter(|_| p.stays) else {
+        let mut p = Place { from: there, to: leaves, stay: [there, leaves], cut, fade, ..p };
+        // Whoever was there for the line before comes over from there along with the camera, and
+        // dances on until that cuts.
+        let mut on = false;
+        if let Some(was) = was.iter_mut().rev().find(|w| w.who == p.who && w.to + 0.1 >= st.travel.sets_off(st.start)) {
+            let over = Over { from: was.spot, at: was.to, dur: (there - was.to).max(0.01) };
+            if dance.is_some() && over.dur < FAR && over.seen(&p.spot, &flight, aspect) {
+                on = true;
+                was.fade[1] = 0.0;
+                (p.came, p.fade[0], p.stay[0]) = (Some(Over { from: was.stands(was.to), ..over }), 0.0, was.stay[0]);
+            }
+        }
+        let Some(dance) = dance.filter(|_| p.stays || on) else {
             st.places.push(p);
             continue;
         };
         // Each time the camera looks from somewhere else she may be somewhere else in the dance.
-        for cut in st.looks.iter().skip(1).filter(|l| l.cut && l.at > there + 0.05 && l.at < leaves - 0.05).map(|l| l.at) {
-            let one = Place { to: cut, fade: [p.fade[0], 0.0], ..p };
-            st.places.push(Place { mid: one.middle(st, dance), ..one });
-            (p.from, p.fade[0]) = (cut, 0.0);
+        let mid = |p: &Place, st: &Station| if p.stays { p.middle(st, dance) } else { Vec3::ZERO };
+        for &cut in if p.stays || on { &cuts[..] } else { &[] } {
+            let mut one = Place { to: cut, fade: [p.fade[0], 0.0], ..p };
+            if on {
+                (one.stay[1], one.cut, p.stay[0], on) = (cut, true, cut, false);
+            }
+            st.places.push(Place { mid: mid(&one, st), ..one });
+            (p.from, p.fade[0], p.came) = (cut, 0.0, None);
         }
-        p.mid = p.middle(st, dance);
+        p.mid = mid(&p, st);
         st.places.push(p);
     }
 }
@@ -736,10 +753,12 @@ pub fn anew(stations: &mut [Station], dance: &Dance, t: f32) {
         let mut places = std::mem::take(&mut st.places);
         for p in &mut places {
             let was = before[p.who as usize];
-            if p.stays && p.begins() > t {
-                // Where she only stays she goes on as she did.
-                let same = was.filter(|b| b.stay[0] == p.stay[0] && b.spot.foot == p.spot.foot);
-                p.mid = same.map_or_else(|| p.middle(st, dance), |b| b.mid);
+            if p.begins() > t {
+                if p.stays {
+                    // Where she only stays she goes on as she did.
+                    let same = was.filter(|b| b.stay[0] == p.stay[0] && b.spot.foot == p.spot.foot);
+                    p.mid = same.map_or_else(|| p.middle(st, dance), |b| b.mid);
+                }
                 if let (Some(over), Some(was)) = (&mut p.came, was) {
                     over.from = was.stands(over.at);
                 }
@@ -751,7 +770,8 @@ pub fn anew(stations: &mut [Station], dance: &Dance, t: f32) {
 }
 
 /// The parts of the time in a place in which all of her head is in the picture, but for a moment.
-fn shown(st: &Station, p: Place, dance: Option<&Dance>, aspect: f32) -> Vec<Place> {
+/// `goes_on` is whether she comes there from another place, and whether she goes on to one.
+fn shown(st: &Station, p: Place, goes_on: [bool; 2], dance: Option<&Dance>, aspect: f32) -> Vec<Place> {
     const STEP: f32 = 0.08;
     let n = ((p.to - p.from) / STEP).ceil().max(1.0);
     let at = |k: usize| lerp(p.from, p.to, k as f32 / n);
@@ -769,8 +789,11 @@ fn shown(st: &Station, p: Place, dance: Option<&Dance>, aspect: f32) -> Vec<Plac
     for o in &mut out {
         o.fade = [if o.from > p.from + 1e-3 { COMES } else { p.fade[0] }, if o.to < p.to - 1e-3 { GOES } else { p.fade[1] }];
     }
-    // Too short to be anything but a flicker.
-    out.retain(|o| o.to - o.from > 0.2 + BEAM * o.fade.iter().filter(|f| **f > 0.0).count() as f32 * 0.6);
+    // Too short to be anything but a flicker, unless she is only on her way.
+    out.retain(|o| {
+        let on = goes_on[0] && o.from - p.from < 0.35 || goes_on[1] && p.to - o.to < 0.35;
+        on || o.to - o.from > 0.2 + BEAM * o.fade.iter().filter(|f| **f > 0.0).count() as f32 * 0.6
+    });
     out
 }
 
