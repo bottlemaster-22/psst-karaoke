@@ -326,6 +326,9 @@ pub fn cast(film: &Film) -> Cast {
             // Whoever watches a house over its cameras only ever switches from one to the next.
             let enter = if i == 0 || world.haunted() {
                 Trans::Cut
+            } else if !film.voices.is_empty() {
+                // Nobody is flown through or cut into slices.
+                rng.weighted(&[(Trans::Cut, 1.2), (Trans::Whip, if hard { 1.0 } else { 0.3 }), (Trans::Wipe, 0.8), (Trans::Iris, if hard { 0.4 } else { 0.8 })])
             } else if role == Role::Chorus {
                 rng.weighted(&[(Trans::Zoom, 1.2), (Trans::Wipe, 0.9), (Trans::Whip, 1.0), (Trans::Blinds, 0.7), (Trans::Cut, 0.8)])
             } else if hard {

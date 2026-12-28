@@ -567,9 +567,8 @@ impl Stager<'_> {
         let edge = at - gap / wide;
         let rect = if side > 0.0 { [-0.93, low, edge, top] } else { [-edge, low, 0.93, top] };
         let floor = 0.05 * SIZE;
-        // A little behind them, but never under the ground.
-        let behind = far + lerp(0.4, 0.75, r(6)) * SIZE;
-        let behind = ground(&cam, self.aspect, 0.0, low).map_or(behind, |(d, _)| behind.min(d.max(far)));
+        // So far behind them that nobody kicks it or swings their hair through it.
+        let behind = far + (lerp(0.72, 0.95, r(6)) + hair * 2.0) * SIZE;
         let lean = -side * lerp(4.0, if close { 12.0 } else { 18.0 }, r(7));
         let pane = pane(&cam, self.aspect, rect, behind, lean, floor);
         let most = if close { 3 } else { 5 };
@@ -699,7 +698,7 @@ impl Stager<'_> {
         } + self.hair(take.who);
         let inner = inner / wide;
         let (first, second) = self.halves(words);
-        let behind = far + 0.5 * SIZE;
+        let behind = far + 0.8 * SIZE;
         let lean = lerp(4.0, 16.0, r(7));
         let cap = SIZE * 0.42;
         for (words, rect, lean, across) in [(first, [-0.94, low, -inner, top], lean, 0.7), (second, [inner, low, 0.94, top], -lean, -0.7)] {
@@ -931,7 +930,9 @@ impl Stager<'_> {
         let view = View { half, mid, at: 0.0, yaw, pitch: -lerp(2.0, 6.0, rand(take.seed, 903)), roll: 0.0, spread: LENS };
         let (cam, far) = view.camera(foot, self.aspect);
         let (low, line) = (-0.9, if from > 0.0 { line - 0.06 } else { line - 0.1 });
-        let near = ground(&cam, self.aspect, 0.0, low).map_or(far * 0.82, |(d, _)| (d * 0.98).min(far * 0.82));
+        // Before them, out of reach.
+        let near = (far - 0.6 * SIZE).max(far * 0.4);
+        let near = ground(&cam, self.aspect, 0.0, low).map_or(near, |(d, _)| (d * 0.98).min(near));
         let pane = pane(&cam, self.aspect, [-0.92, low, 0.92, line], near, 0.0, 0.0);
         let rows = self.rows(words, 4);
         self.fill(st, words, &pane, rows, 0.0, 1.0, SIZE * 0.5);
@@ -1174,5 +1175,57 @@ mod tests {
             println!("{artist} at {aspect}: {off} of {all} without anybody whole ({longest:.2} s at most); of {words} words {out} out of it, {over} over a face, {behind} behind a head");
         }
         assert!(wrong == 0, "{wrong} times something is out of the picture or in the way:\n{}", bad.join("\n"));
+    }
+
+    /// Nobody dances through letters that are there to be read, or swings their hair through them.
+    #[test]
+    fn nobody_dances_through_the_words() {
+        let mut text = TextEngine::with_fonts(&FONT_FILES);
+        let kit = kit::tests::kit();
+        let (mut all, mut bad) = (0, Vec::new());
+        for artist in ["Somebody, Hatsune Miku", "Kasane Teto", "Hatsune Miku, Kasane Teto"] {
+            for (id, aspect) in [1.78, 1.6, 1.0, 1.78, 2.2, 0.6].into_iter().enumerate() {
+                let mut film = film_of(&LINES, artist);
+                film.track_id = format!("through{id}");
+                let steps = Steps::of(&film, &film.music, 0.0, &singers::dancers(&film));
+                let dance = Dance { steps: &steps, music: &film.music, shift: 0.0 };
+                let world = [World::Arena, World::Roll, World::City][id % 3];
+                for (act, (mut stations, _)) in cast(&film).acts.iter().zip(stood(&film, world, None, false, aspect, &mut text)) {
+                    enter(&film, act, &kit, aspect, &mut stations, &mut [], &mut Vec::new(), Some(&dance));
+                    for (n, st) in stations.iter().enumerate().filter(|s| s.1.home) {
+                        let leaves = stations.get(n + 1).map_or(st.end, |next| next.travel.sets_off(next.start).min(st.end));
+                        let from = st.travel.there(st.start);
+                        for i in 0..((leaves - from) / 0.12).max(0.0) as usize {
+                            let t = from + i as f32 * 0.12 + 0.02;
+                            let mut camera = st.pose(t, aspect).camera();
+                            camera.eye += along(st, &dance, t);
+                            for p in st.places.iter().filter(|p| t >= p.from && t < p.to) {
+                                all += 1;
+                                let dancer = p.who.dancer().expect("one who dances");
+                                let (whole, face) = dancer.at(&dance.step(p, st, dancer, t, false), t, [0.0; 2]);
+                                let lumps = singers::lumps(&singers::figure(p.who, dancer, &whole, &face, &p.stands(t), &p.who.light(0.0, 0.0, 0.0)));
+                                let mut worst = 0.0f32;
+                                for q in st.pieces.iter().filter(|q| q.ghost <= 0.0 && t >= q.sung.max(q.on) && t < q.off) {
+                                    let (into, k) = (q.place.inverse(), q.place.x_axis.truncate().length());
+                                    let half = Vec3::new(q.word.width() * q.size, q.word.height() * q.size, q.deep) * 0.5;
+                                    for on in lumps.iter().flat_map(|(a, b, r)| (0..4).map(move |s| (a.lerp(*b, s as f32 / 3.0), *r))) {
+                                        let (x, y, far) = camera.project(on.0, aspect);
+                                        if far > 0.3 && x.abs() < 1.0 && y.abs() < 1.0 {
+                                            let at = into.transform_point3(on.0) + Vec3::Z * half.z;
+                                            worst = worst.max(on.1 - (at.abs() - half).max(Vec3::ZERO).length() * k);
+                                        }
+                                    }
+                                }
+                                if worst > 0.03 {
+                                    bad.push(format!("{artist} at {aspect}: {worst:.2} deep in a word at {t:.2} of {}", film.track_id));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("{} of {all}", bad.len());
+        assert!(all > 10_000 && bad.len() * 500 < all, "{} of {all}:\n{}", bad.len(), bad.join("\n"));
     }
 }
