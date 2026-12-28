@@ -11,7 +11,7 @@ use super::{
     kit::Kit,
     letters::{Letters, Make},
     motion::{lerp, rand},
-    night, places,
+    night, onair, pads, places,
     staging::Style,
     station::{boxed, overlaid, Come, Finish, Station},
 };
@@ -513,7 +513,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         deep: 0.42,
         shade: match world {
             World::Tunnel | World::Screens | World::Office => 0.72,
-            World::Arena | World::Roll => 0.5,
+            World::Arena | World::Roll | World::Pads => 0.5,
             World::Stage | World::Rave | World::Den | World::Parlour | World::Showtime | World::Passage => 0.6,
             World::City | World::Blocks | World::Nave => 0.42,
             _ => 0.0,
@@ -522,7 +522,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         key_come: Come::Slam,
     };
     match world {
-        World::Studio => {
+        World::Studio | World::OnAir => {
             let (word_side, key_side) = match kind {
                 0 => (black, black),
                 1 => (t.pop, t.ink),
@@ -577,7 +577,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             s.come = pick(&[Come::Rise, Come::Fade, Come::Rise]);
             s.key_come = hard(&[Come::Drop, Come::Rise, Come::Slam], Come::Rise);
         }
-        World::Stage | World::Arena | World::Roll => {
+        World::Stage | World::Arena | World::Roll | World::Pads => {
             s.word = night(t.ink, mul(t.pop2, 0.25));
             s.key = lit(t.pop, 1.6);
             s.come = pick(&[Come::Drop, Come::Swing, Come::Pop]);
@@ -757,6 +757,8 @@ fn place(world: World, b: &mut Builder) -> Rig {
         World::Office => night::office(b),
         World::Arena => arena::arena(b),
         World::Roll => arena::roll(b),
+        World::OnAir => onair::onair(b),
+        World::Pads => pads::pads(b),
     }
 }
 

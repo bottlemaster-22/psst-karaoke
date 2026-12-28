@@ -52,13 +52,16 @@ pub enum World {
     Showtime,
     Passage,
     Office,
-    /// For those who are only a voice: a hall full of sticks of light, and a world made of notes.
+    /// For those who are only a voice: a hall full of sticks of light, a world made of notes, the
+    /// set of a music show, and the pads of the very machine that plays the song.
     Arena,
     Roll,
+    OnAir,
+    Pads,
 }
 
 impl World {
-    pub const ALL: [World; 20] = [
+    pub const ALL: [World; 22] = [
         World::Studio,
         World::City,
         World::Tunnel,
@@ -79,11 +82,13 @@ impl World {
         World::Office,
         World::Arena,
         World::Roll,
+        World::OnAir,
+        World::Pads,
     ];
 
     /// Whether the page's own colour fills it, rather than the dark.
     pub fn flat(self) -> bool {
-        matches!(self, World::Studio | World::Wall | World::Sky | World::Road)
+        matches!(self, World::Studio | World::Wall | World::Sky | World::Road | World::OnAir)
     }
 
     /// Whether it is a room of the house that keeps its robots: no song plays there but those
@@ -253,7 +258,7 @@ fn halls(film: &Film, rng: &mut Rng) -> [World; 5] {
     let mut fit = match film.mood {
         Mood::Bleak => vec![(Roll, 1.0), (City, 1.1), (Water, 1.3), (Sky, 0.7 * light), (Room, 0.5)],
         Mood::Grim => vec![(Roll, 1.0), (City, 1.3), (Screens, 0.9), (Tunnel, 0.7), (Water, 0.8)],
-        _ => vec![(Roll, 1.5), (Studio, 1.2 * light), (Blocks, 1.0), (City, 0.8), (Screens, 0.6), (Sky, 0.8 * light)],
+        _ => vec![(Roll, 1.3), (OnAir, 1.4), (Pads, 1.3), (City, 0.8), (Screens, 0.5), (Sky, 0.6 * light)],
     };
     let mut take = || {
         let world = rng.weighted(&fit);
@@ -649,7 +654,8 @@ pub fn room(world: World, staging: Staging) -> f32 {
         (World::Water, Floor | Cube) => 0.0,
         (World::Stage | World::Showtime | World::Arena, Queue | Corridor | Track | Stairs | Floor) => 0.0,
         // The notes lie there, and stand at its sides.
-        (World::Roll, Floor | Track | Corridor) => 0.0,
+        (World::Roll | World::Pads, Floor | Track | Corridor) => 0.0,
+        (World::OnAir, Queue | Corridor | Track | Stairs) => 0.0,
         (World::Screens | World::Office, Queue | Corridor | Stairs | Track) => 0.0,
         // Nothing as large as a wall between the reader and who is there.
         (World::Parlour | World::Showtime | World::Passage | World::Office, Track | Ring | Cube | Stairs) => 0.0,

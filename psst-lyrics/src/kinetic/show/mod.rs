@@ -16,6 +16,8 @@ mod kit;
 mod letters;
 mod motion;
 mod night;
+mod onair;
+mod pads;
 mod places;
 mod play;
 mod sight;
@@ -1486,7 +1488,7 @@ fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones
     }
     let tones = dark_tones(scheme, film.mood, film.genre.map(Genre::tint).as_ref());
     match arena::lights(film, shot.start + 0.01) {
-        Some(lights) if matches!(world, World::Arena | World::Roll) => singers::before(film, tones, lights),
+        Some(lights) if matches!(world, World::Arena | World::Roll | World::Pads) => singers::before(film, tones, lights),
         _ => tones,
     }
 }

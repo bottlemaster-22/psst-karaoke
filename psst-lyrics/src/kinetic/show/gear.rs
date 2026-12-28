@@ -123,7 +123,7 @@ fn room_for(world: World) -> Option<(usize, [f32; 2], f32)> {
         World::Passage => (4, [1.7, 2.1], 4.4),
         World::Office => (4, [1.6, 2.0], f32::MAX),
         // The band is on already.
-        World::Wall | World::Showtime | World::Arena | World::Roll => return None,
+        World::Wall | World::Showtime | World::Arena | World::Roll | World::OnAir | World::Pads => return None,
     })
 }
 
