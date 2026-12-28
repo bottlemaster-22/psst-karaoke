@@ -42,6 +42,13 @@ pub fn mul(c: [f32; 3], k: f32) -> [f32; 3] {
     c.map(|v| v * k)
 }
 
+/// `c` in the shade, with `k` of its light: a yellow goes toward orange on the way, as paint
+/// does, where only darker it would be olive. The shader has the same.
+pub fn shaded(c: [f32; 3], k: f32) -> [f32; 3] {
+    let yellow = ((c[1] - c[2]) / c[0].max(1e-4)).clamp(0.0, 1.0) * ((c[0] / c[1].max(1e-4) - 0.85) * 4.0).clamp(0.0, 1.0);
+    [c[0] * k, c[1] * k * (1.0 - 0.7 * yellow * (1.0 - k)), c[2] * k]
+}
+
 pub fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| lerp(a[i], b[i], k))
 }
@@ -466,7 +473,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
     let night = |face: [f32; 3], side: [f32; 3]| Finish { gloss: 0.5, ..print(face, side) };
     let lit = |face: [f32; 3], glow: f32| Finish {
         face,
-        side: mul(face, 0.32),
+        side: shaded(face, 0.32),
         stuff: Stuff::Glow,
         gloss: 0.0,
         keep: 0.012,
@@ -485,7 +492,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         make: Make::Solid,
     };
     let black = mul(t.ground, 0.12);
-    let shade = |c: [f32; 3]| mul(c, 0.3);
+    let shade = |c: [f32; 3]| shaded(c, 0.3);
     // One choice of sides for the whole film.
     let kind = (rand(crate::kinetic::director::hash(&film.track_id) as u32, 5) * 3.0) as u32;
     let pick = |options: &[Come]| options[(rand(seed, 77) * options.len() as f32) as usize % options.len()];
@@ -540,7 +547,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         }
         World::Wall => {
             s.word = print(t.ink, mul(t.ink, 0.3));
-            s.key = print(t.pop, mul(t.pop, 0.35));
+            s.key = print(t.pop, shaded(t.pop, 0.35));
             s.deep = 0.26;
             s.come = pick(&[Come::Pop, Come::Flip, Come::Swing, Come::Type]);
             s.key_come = hard(&[Come::Slam, Come::Flip], Come::Flip);
@@ -652,7 +659,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         s.block = Finish {
             gloss: 0.5,
             keep: 0.8,
-            ..print(block, mul(block, 0.5))
+            ..print(block, shaded(block, 0.5))
         };
         s.on_block = print(face, mul(face, 0.4));
         s.on_block.side = strong;

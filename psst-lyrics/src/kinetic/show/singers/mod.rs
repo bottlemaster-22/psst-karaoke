@@ -21,7 +21,7 @@ pub use self::{
     bones::Whole,
     dance::Dancer,
     free::{along, freed},
-    hues::{before, beside},
+    hues::{before, day, lights, night},
     part::{look, room, share, Dance, Steps},
     place::{anew, keeps, settle, tied, Before, Place, Share},
 };
@@ -303,7 +303,7 @@ pub fn alone(engine: &mut Engine, who: usize, beat: f32, number: usize, stage: b
     let mut list = List::default();
     let mut rig = super::world::Rig::new();
     if stage {
-        lights(engine, &mut list, who.colors());
+        shine(engine, &mut list, who.colors());
     }
     list.seal();
     let g = &mut rig.globals;
@@ -335,7 +335,7 @@ pub fn alone(engine: &mut Engine, who: usize, beat: f32, number: usize, stage: b
 }
 
 /// A few lamps behind whoever is looked at alone.
-fn lights(engine: &mut Engine, list: &mut List, [own, blue, pink]: [[f32; 3]; 3]) {
+fn shine(engine: &mut Engine, list: &mut List, [own, blue, pink]: [[f32; 3]; 3]) {
     use glam::Mat4;
     let kit = super::kit::Kit::new(engine);
     let mut put = |mesh, how, at: Vec3, turn: Quat, size: Vec3, color: [f32; 3], alpha: f32, mat: [f32; 4], act: [f32; 4]| {

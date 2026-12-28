@@ -10,15 +10,15 @@ use super::{
     camera::frame,
     letters::{Make, Word as Cut},
     motion::{either, rand},
+    singers,
     staging::{angle, crop, leads, Block, Stager, Staging, Style, DEG},
     station::{Come, Finish, Go, Level, Look, Piece, Prop, Station},
-    world::{luma, mix, mul, Rig, Tones},
+    world::{luma, mix, mul, shaded, Rig, Tones},
 };
 use crate::{
     kinetic::{
         art,
         film::{Film, Fx, Mood, Tie},
-        genre::Genre,
         palette,
     },
     space::{Air, Body, How, Stuff},
@@ -91,7 +91,14 @@ fn paint(ground: [f32; 3], loud: [f32; 3], flip: bool) -> Paint {
 
 /// The grounds a line of this film can stand on, the one that is most the song's first.
 pub fn paints(film: &Film, at: f32, seed: u32) -> Vec<Paint> {
-    let t = super::dark_tones(&super::scheme_of(film, at + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
+    let t = super::dark(film, at + 0.01);
+    if !film.voices.is_empty() {
+        // The song's own three, and black in their light.
+        let first = (rand(seed, 502) * 3.0) as usize;
+        let mut all: Vec<Paint> = (0..3).filter_map(|k| singers::day(film, (first + k) % 3)).map(|d| Paint { ground: d.ground, ink: d.ink, key: d.pop }).collect();
+        all.insert(1, paint(BLACK, t.pop, rand(seed, 501) < 0.6));
+        return all;
+    }
     let loud = whole(t.pop, film.mood);
     let second = whole(t.pop2, film.mood);
     let flip = rand(seed, 501) < 0.6;
@@ -133,12 +140,12 @@ pub(super) fn cut(face: [f32; 3], ground: [f32; 3]) -> Finish {
     let side = if luma(face) < 0.03 {
         // Black letters: the ground's own colour, in shade.
         if luma(ground) > 0.3 {
-            mul(ground, 0.42)
+            shaded(ground, 0.42)
         } else {
             mix(mul(ground, 0.5), BONE, 0.12)
         }
     } else if luma(ground) < 0.03 {
-        mul(face, 0.26)
+        shaded(face, 0.26)
     } else {
         BLACK
     };

@@ -763,13 +763,19 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
 
 fn on_face(part: f32) -> f32 { return 1.0 - sat(part * 2.0); }
 
+// Yellow paint goes toward orange where it is dark; with only less light on it, it would be olive.
+fn shaded(c: vec3<f32>, dark: f32) -> vec3<f32> {
+    let yellow = sat((c.g - c.b) / max(c.r, 1e-4)) * sat((c.r / max(c.g, 1e-4) - 0.85) * 4.0);
+    return vec3<f32>(c.r, c.g * (1.0 - 0.7 * yellow * dark), c.b);
+}
+
 fn shade(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, pix: vec2<f32>, gloss: f32, keep: f32, deep: f32) -> vec3<f32> {
     let facing = max(dot(n, g.light.xyz), 0.0);
     var lit = 0.0;
     // What is read is hardly crossed by the pattern in the light.
     if (facing > 0.0) { lit = shadow(world, n, pix) * mix(gobo(world), 1.0, sat(keep * 1.45)); }
-    let around = mix(g.low.rgb, g.high.rgb, n.y * 0.5 + 0.5);
-    var c = base * (around + g.key.rgb * facing * lit);
+    let light = mix(g.low.rgb, g.high.rgb, n.y * 0.5 + 0.5) + g.key.rgb * facing * lit;
+    var c = shaded(base, 1.0 - sat(dot(light, vec3<f32>(0.3333)))) * light;
     // A face that is read keeps its own colour, only shaded by what falls across it. Round
     // things turn away from the light little by little.
     c = mix(c, base * (0.5 + 0.5 * mix(0.35, lit, smoothstep(0.0, 0.18, facing))), keep);

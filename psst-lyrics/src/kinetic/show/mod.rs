@@ -1457,7 +1457,15 @@ fn lifted(c: [f32; 3], ground: [f32; 3], least: f32) -> [f32; 3] {
 
 /// The colours a shot has in a world.
 fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones {
-    let scheme = &scheme_of(film, shot.start + 0.01);
+    let at = shot.start + 0.01;
+    if let Some(night) = singers::night(film, at) {
+        return match (world.flat(), singers::lights(film, at)) {
+            (true, _) => day(film, at).unwrap_or(night),
+            (_, Some(lights)) if matches!(world, World::Arena | World::Roll | World::Pads) => singers::before(film, night, lights),
+            _ => night,
+        };
+    }
+    let scheme = film.scheme_at(at);
     if world.flat() {
         let readable = |s: Swatch| Swatch::ALL.iter().any(|&o| o != s && art::contrast(scheme.get(o), scheme.get(s)) >= 4.5);
         let mut ground = if readable(shot.page.ground) { shot.page.ground } else { Swatch::Bg };
@@ -1486,16 +1494,27 @@ fn tones(world: World, film: &Film, shot: &Shot, before: Option<Tones>) -> Tones
             air: night_air(linear(i.pop), film.mood),
         };
     }
-    let tones = dark_tones(scheme, film.mood, film.genre.map(Genre::tint).as_ref());
-    match arena::lights(film, shot.start + 0.01) {
-        Some(lights) if matches!(world, World::Arena | World::Roll | World::Pads) => singers::before(film, tones, lights),
-        _ => tones,
-    }
+    dark(film, at)
 }
 
-/// The colours the song has at `t`, with room for the hair of whoever sings.
-fn scheme_of(film: &Film, t: f32) -> Scheme {
-    singers::beside(film, film.scheme_at(t))
+/// The colours of a bright place in a song of the singers', another for each part of it; a
+/// break and what leads to another part are dark.
+fn day(film: &Film, at: f32) -> Option<Tones> {
+    let on = film.scene_at(at);
+    let role = film.scenes.get(on)?.role;
+    let same = film.scenes[..on].iter().filter(|s| s.role == role).count();
+    let turn = crate::kinetic::director::hash(&film.track_id) as usize >> 5;
+    let which = match role {
+        Role::Bridge | Role::Break => return None,
+        Role::Verse => [1, 0, 2][(same + turn % 2) % if film.mood.dark() { 2 } else { 3 }],
+        _ => (same + turn) % 2,
+    };
+    singers::day(film, which)
+}
+
+/// The colours of a dark place at `at`.
+fn dark(film: &Film, at: f32) -> Tones {
+    singers::night(film, at).unwrap_or_else(|| dark_tones(film.scheme_at(at), film.mood, film.genre.map(Genre::tint).as_ref()))
 }
 
 fn rand_of(shot: &Shot) -> f32 {
@@ -1586,7 +1605,7 @@ fn night_air(pop: [f32; 3], mood: Mood) -> [f32; 3] {
 
 /// A line that hits hard: black, bone, and the scheme's strongest colour.
 fn heavy_tones(film: &Film, shot: &Shot) -> Tones {
-    let mut t = dark_tones(&scheme_of(film, shot.start + 0.01), film.mood, film.genre.map(Genre::tint).as_ref());
+    let mut t = dark(film, shot.start + 0.01);
     t.ground = mul(t.ground, 0.35);
     t.ink = linear([0.94, 0.92, 0.88]);
     t

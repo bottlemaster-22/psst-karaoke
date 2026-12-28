@@ -8,14 +8,11 @@ use glam::{Quat, Vec3};
 use super::{
     folk,
     motion::{lerp, rand},
-    singers::{hex, Who},
+    singers,
     world::{four, luma, mix, mul, rx, rz, Builder, Rig},
 };
 use crate::{
-    kinetic::{
-        director::hash,
-        film::{Film, Mood, Role},
-    },
+    kinetic::director::hash,
     space::{Act as Moves, Air, How, Stuff},
 };
 
@@ -26,36 +23,8 @@ const ROUND: f32 = 8.0;
 /// How wide one of its lanes is.
 const LANE: f32 = 1.1;
 
-/// What shines behind Miku, behind Teto and behind both of them: never a colour of their own,
-/// which would swallow them.
-const LIT: [[[u32; 3]; 4]; 3] = [
-    [[0xFF2E93, 0x7A3BFF, 0xFFD23F], [0x5A3BFF, 0xFF4FA8, 0x3D9BFF], [0xFF6A2A, 0xFF2E7A, 0xFFE04A], [0xB03BFF, 0xFF3D8B, 0x3D7BFF]],
-    [[0x2D6BFF, 0x12D9E8, 0xFFD23F], [0x18C4F0, 0x6A3BFF, 0xFFE04A], [0x7A3BFF, 0x22D8FF, 0xFFB02A], [0x2F4BFF, 0x9A3BFF, 0x3DE8F0]],
-    [[0x7A3BFF, 0xFFC53A, 0x3D7BFF], [0x3D5BFF, 0xFFD84A, 0x9A3BFF], [0xFFA02A, 0x7A3BFF, 0xFFE45A], [0x9A3BFF, 0x3D7BFF, 0xFFD23F]],
-];
-
-/// The light of a stage of theirs at `at`: another one for each kind of part a song has, and
-/// the same whenever that is back.
-pub fn lights(film: &Film, at: f32) -> Option<[[f32; 3]; 3]> {
-    let own = match film.voices[..] {
-        [_, _, ..] => 2,
-        [Who::Miku] => 0,
-        [Who::Teto] => 1,
-        [] => return None,
-    };
-    let part = match film.scenes.get(film.scene_at(at)).map(|s| s.role) {
-        Some(Role::Chorus) => 0,
-        Some(Role::Verse) | None => 1,
-        Some(Role::Bridge | Role::Break) => 2,
-        _ => 3,
-    };
-    let turn = hash(&film.track_id) as usize;
-    let k = if film.mood == Mood::Bleak { [3, 1][(part + turn) % 2] } else { (part + turn) % 4 };
-    Some(LIT[own][k].map(hex))
-}
-
 fn lit(b: &Builder) -> [[f32; 3]; 3] {
-    lights(b.film, b.stations.first().map_or(0.0, |s| s.start) + 0.01).unwrap_or([b.tones.pop, b.tones.pop2, b.tones.air])
+    singers::lights(b.film, b.stations.first().map_or(0.0, |s| s.start) + 0.01).unwrap_or([b.tones.pop, b.tones.pop2, b.tones.air])
 }
 
 /// The darkest of them, for the air and whatever is in the shade.
