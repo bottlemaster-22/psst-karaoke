@@ -125,6 +125,12 @@ pub enum Act {
     /// Hangs over the stage and comes down for a part of the song: which of the four that do
     /// (`Globals::hung`), and how far up it is before.
     Lower = 15,
+    /// A slat in a row that turns to its other side: at which beat, how far round each time, and
+    /// after how many beats again.
+    Slat = 16,
+    /// A lamp in a row that flashes as the beat runs past it: at which beat, how much brighter,
+    /// and after how many beats again.
+    Chase = 17,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

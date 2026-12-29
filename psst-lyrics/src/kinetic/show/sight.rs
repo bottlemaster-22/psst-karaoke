@@ -53,7 +53,7 @@ impl Lump {
 
     /// The solids of one of the kit's meshes, when it hides anything.
     fn of(kit: &Kit, mesh: MeshId, m: Mat4) -> Option<Self> {
-        if [kit.pipe, kit.arch, kit.gothic, kit.hoop, kit.donut, kit.frame, kit.ray, kit.frond].contains(&mesh) || m.determinant().abs() < 1e-9 {
+        if [kit.pipe, kit.arch, kit.gothic, kit.hoop, kit.donut, kit.frame, kit.ray, kit.frond].contains(&mesh) || kit.gates.has(mesh) || m.determinant().abs() < 1e-9 {
             return None;
         }
         if let Some((lo, hi)) = kit.crew.and_then(|c| c.bounds(mesh)) {
@@ -375,7 +375,8 @@ pub(super) fn dim(list: &mut List, stations: &[Station], ways: &[Way], kit: &Kit
     let mut turned = 0;
     for (mesh, how, body) in list.bodies_mut() {
         let screen = body.mat[0] as u32 == Stuff::Screen as u32;
-        if how.clear || !screen && body.mat[3] < 0.4 {
+        // Words are seen through a gate.
+        if how.clear || !screen && body.mat[3] < 0.4 || kit.gates.has(mesh) {
             continue;
         }
         let own = [body.color[0], body.color[1], body.color[2]];

@@ -304,6 +304,15 @@ fn place(in: VIn) -> Placed {
             let s = sin(a);
             p = vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
             n = vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+        } else if (kind > 16.5) {
+            // Only its light follows the beat.
+        } else if (kind > 15.5) {
+            // A slat in a row: round to its other side as the beat runs past it, and back again
+            // so many beats later.
+            let b = (g.beat.y - in.act.y) / in.act.w;
+            let a = in.act.z * step(0.001, g.song.z) * (floor(b) + smoothstep(0.0, 1.0, sat(fract(b) * in.act.w * 0.6)));
+            p = about_y(p, a);
+            n = about_y(n, a);
         } else if (kind > 14.5) {
             // Drawn up out of the way until its part of the song.
             shift.y = in.act.z * (1.0 - g.hung[i32(in.act.y + 0.5)]);
@@ -391,11 +400,12 @@ fn vs_body(in: VIn) -> VOut {
         let up = g.cues[k / 4][k % 4];
         out.fx.y = fract(-in.fx.y) / 0.99;
         out.mat.w = in.mat.w * up;
-        // What isn't lit is dark glass.
-        out.color = vec4<f32>(out.color.rgb * mix(0.2, 1.0, sat(up)), out.color.a * up);
+        // What isn't lit is dark glass, but for the lines of a gate, which are painted.
+        let own = select(0.2, 1.0, in.act.x > 16.5);
+        out.color = vec4<f32>(out.color.rgb * mix(own, 1.0, sat(up)), out.color.a * up);
     }
     out.mat.w = out.mat.w * (1.0 + out.fx.y * (g.beat.z - 0.35) * step(out.fx.y, 1.0));
-    if (in.act.x > 12.5 && in.act.x < 13.5) {
+    if ((in.act.x > 12.5 && in.act.x < 13.5) || in.act.x > 16.5) {
         out.mat.w = out.mat.w * (1.0 + in.act.z * g.song.z * played(in.act.y, in.act.w));
     }
     out.local = in.pos;
@@ -1019,6 +1029,15 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         let w = (abs(dot(out, p_x)) + abs(dot(out, p_y))) / max(r * g.ground.w, 1e-3);
         let k = smoothstep(0.5 - w, 0.5 + w, abs(fract(s) - 0.5) * 2.0);
         base = mix(base, g.ground_b.rgb, k);
+    } else if (kind == 10) {
+        // Broad rays going out from one point, so many to half a turn.
+        let out = p - g.pool.xy;
+        let r2 = max(dot(out, out), 1e-3);
+        let turn = g.ground.w / 3.14159;
+        let w = (abs(out.x * p_x.y - out.y * p_x.x) + abs(out.x * p_y.y - out.y * p_y.x)) * turn * 2.0 / r2;
+        let f = abs(fract(atan2(out.x, out.y) * turn) - 0.5) * 2.0;
+        base = mix(base, g.ground_b.rgb, mix(0.5, smoothstep(0.5 - w, 0.5 + w, f), 1.0 - smoothstep(0.3, 1.0, w)));
+        rough = 0.05;
     } else if (kind == 7) {
         // Boards.
         let b = floor(q.x);

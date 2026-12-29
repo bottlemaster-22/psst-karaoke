@@ -529,7 +529,7 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
         key_come: Come::Slam,
     };
     match world {
-        World::Studio | World::OnAir => {
+        World::Studio => {
             let (word_side, key_side) = match kind {
                 0 => (black, black),
                 1 => (t.pop, t.ink),
@@ -544,6 +544,19 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             s.deep = 0.55;
             s.come = pick(&[Come::Pop, Come::Drop, Come::Flip, Come::Rise]);
             s.key_come = hard(&[Come::Slam, Come::Slam, Come::Drop], Come::Rise);
+        }
+        World::OnAir => {
+            // Pieces of the set: their sides are in the shade of its own colour, or of theirs.
+            let set = shaded(t.ground, if luma(t.ground) > 0.2 { 0.22 } else { 0.4 });
+            let apart = |c: [f32; 3]| if near(c, t.ground) { black } else { c };
+            s.word.side = if kind == 0 { black } else { apart(set) };
+            s.key.side = apart(shaded(t.pop, 0.35));
+            s.word.gloss = 0.4;
+            s.key.gloss = 0.4;
+            s.deep = 0.5;
+            // Up out of the floor or down from above, as a set is changed.
+            s.come = pick(&[Come::Rise, Come::Drop, Come::Pop]);
+            s.key_come = hard(&[Come::Slam, Come::Drop, Come::Slam], Come::Rise);
         }
         World::Wall => {
             s.word = print(t.ink, mul(t.ink, 0.3));

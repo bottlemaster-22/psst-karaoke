@@ -568,7 +568,7 @@ impl Show {
                 return ControlFlow::Continue(making);
             }
             2 => {
-                if act.world.flat() && act.world != World::Wall {
+                if act.world.flat() && !matches!(act.world, World::Wall | World::OnAir) {
                     sight::stand_out(&mut world.list, stations, &world.ways, &world.wholes);
                 } else {
                     sight::dim(&mut world.list, stations, &world.ways, &self.kit);
