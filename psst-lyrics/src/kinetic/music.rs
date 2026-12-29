@@ -27,6 +27,14 @@ pub struct Music {
     /// How hard each beat really hits, 0..255; empty when every beat counts in full.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strength: Vec<u8>,
+    /// How unsure the beat is, 0..1: 0 for one that is known, more where a song is heard for the
+    /// first time or only some of it was heard.
+    #[serde(default, skip_serializing_if = "sure")]
+    pub doubt: f32,
+}
+
+fn sure(doubt: &f32) -> bool {
+    *doubt == 0.0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,6 +431,7 @@ impl Analysis {
             energy,
             hits,
             strength: Vec::new(),
+            doubt: 0.0,
         };
         (music, feel, sections)
     }

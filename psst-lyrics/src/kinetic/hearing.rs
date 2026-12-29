@@ -19,6 +19,10 @@ use realfft::{RealFftPlanner, RealToComplex};
 
 use super::music::{shape_envelope, Feel, HeardSection, Music, Source, ENERGY_STEP};
 
+mod follow;
+
+pub use follow::Follower;
+
 /// Frames per second of song.
 pub const FPS: f32 = 100.0;
 /// One slow frame (notes and brightness) every this many frames.
@@ -31,8 +35,6 @@ const HIGH_HZ: f32 = 5000.0;
 /// The shortest and longest beat looked for, in frames: 150 down to 67 beats a minute.
 const MIN_PERIOD: f32 = 40.0;
 const MAX_PERIOD: f32 = 90.0;
-/// How much of the song the live beat is tracked over, in frames.
-const LIVE_SPAN: usize = 3000;
 /// How far past what was heard the live beat is carried on, in seconds.
 pub const CARRIED: f32 = 8.0;
 
@@ -625,29 +627,6 @@ impl Heard {
             coverage: self.coverage(duration),
         })
     }
-
-    /// The beat as far as it is known `now` seconds into the song, carried on a few seconds
-    /// past it: tracked over the last half minute heard. Pass the period it found last time as
-    /// `prefer` so it doesn't flip between double and half time.
-    pub fn live(&self, now: f32, prefer: Option<f32>) -> Option<(Music, f32)> {
-        let to = ((now.max(0.0) * FPS) as usize).min(self.frames());
-        let from = to.saturating_sub(LIVE_SPAN);
-        let known = self.known[from..to].iter().filter(|&&k| k).count();
-        if known < 600 {
-            return None;
-        }
-        let b = self.beats(from, to, prefer)?;
-        if b.clarity < 0.2 {
-            return None;
-        }
-        let duration = now + CARRIED;
-        let mut music = Music {
-            energy: self.energy(duration),
-            ..Music::default()
-        };
-        fill_beats(&mut music, &b, self, duration);
-        Some((music, b.period))
-    }
 }
 
 /// The scale that puts the loudest values that matter near 250.
@@ -672,6 +651,8 @@ struct Beats {
     period: f32,
     /// The frame of each beat.
     frames: Vec<usize>,
+    /// The same, to the fraction of a frame.
+    exact: Vec<f32>,
     /// How hard each beat hits, 0..1.
     strength: Vec<f32>,
     /// The beats that start a bar, as indices into `frames`.
@@ -683,7 +664,7 @@ struct Beats {
 
 /// Fills in `music`'s beat from `b`, carried on at the same pace to `duration`.
 fn fill_beats(music: &mut Music, b: &Beats, heard: &Heard, duration: f32) {
-    let mut times: Vec<f32> = b.frames.iter().map(|&f| f as f32 / FPS).collect();
+    let mut times: Vec<f32> = b.exact.iter().map(|f| f / FPS).collect();
     let mut strength: Vec<u8> = b
         .strength
         .iter()
@@ -751,12 +732,12 @@ fn fill_beats(music: &mut Music, b: &Beats, heard: &Heard, duration: f32) {
 }
 
 impl Heard {
-    /// Onsets with the slow swell taken out, so only what sticks out of its surroundings
-    /// counts, scaled so the typical onset is about 1.
-    fn novelty(&self, from: usize, to: usize) -> Vec<f32> {
+    /// Onsets, of all sound or of some of it, with the slow swell taken out, so only what
+    /// sticks out of its surroundings counts, scaled so the typical onset is about 1.
+    fn novelty(&self, onset: &[f32], from: usize, to: usize) -> Vec<f32> {
         let n = to - from;
         let x: Vec<f32> = (from..to)
-            .map(|i| if self.known[i] { self.onset[i] } else { 0.0 })
+            .map(|i| if self.known[i] { onset[i] } else { 0.0 })
             .collect();
         let mut sum = vec![0.0f64; n + 1];
         let mut count = vec![0u32; n + 1];
@@ -798,7 +779,8 @@ impl Heard {
             return None;
         }
         let known = &self.known[from..to];
-        let o = self.novelty(from, to);
+        let n = to - from;
+        let o = self.novelty(&self.onset, from, to);
         let max_lag = (MAX_PERIOD * 2.0) as usize + 4;
         let ac = autocorrelate(&o, known, max_lag);
         let (period, _) = find_period(&ac, prefer);
@@ -808,6 +790,25 @@ impl Heard {
             return None;
         }
         self.onto_the_kick(from, &mut frames, &o, period);
+        let mut exact: Option<Vec<f32>> = None;
+        let mut period = period;
+        if std::env::var("DP").is_err() {
+            if let Some(t) = follow::through(self) {
+                let sits = |frames: &mut dyn Iterator<Item = usize>| {
+                    let (mut on, mut all) = (0, 0);
+                    for f in frames.filter(|f| known[*f]) {
+                        on += (o[f.saturating_sub(2)..(f + 3).min(n)].iter().any(|o| *o > 1.0)) as usize;
+                        all += 1;
+                    }
+                    on as f32 / all.max(1) as f32
+                };
+                let (even, tracked) = (sits(&mut t.beats.iter().map(|b| (b.round() as usize).min(n - 1))), sits(&mut frames.iter().copied()));
+                if std::env::var("SITS").is_ok() { println!("     sure {:.2} sits {even:.2} tracked {tracked:.2}", t.sure); }
+                frames = t.beats.iter().map(|b| (b.round() as usize).min(n - 1)).collect();
+                exact = Some(t.beats);
+                period = t.period;
+            }
+        }
 
         // How hard each beat hits: the biggest onset right at it.
         let peak = |f: usize| -> f32 {
@@ -864,6 +865,7 @@ impl Heard {
         let downbeats = self.downbeats(from, &frames, &strength, period);
         Some(Beats {
             period,
+            exact: exact.unwrap_or_else(|| frames.iter().map(|&f| (f + from) as f32).collect()),
             frames: frames.iter().map(|&f| f + from).collect(),
             strength,
             downbeats,
@@ -927,13 +929,9 @@ impl Heard {
         }
     }
 
-    /// The beats that start a bar: the kick tends to land on one and three, the snare on two
-    /// and four, and the chords change on one. Bars of four, allowed to slip now and then.
-    fn downbeats(&self, from: usize, frames: &[usize], strength: &[f32], period: f32) -> Vec<u32> {
-        let n = frames.len();
-        if n < 8 {
-            return Vec::new();
-        }
+    /// How well each beat fits each place in a bar: the kick tends to land on one and three, the
+    /// snare on two and four, and the chords change on one.
+    fn places(&self, from: usize, frames: &[usize], strength: &[f32], period: f32) -> Vec<[f32; 4]> {
         let peak = |v: &[f32], f: usize| -> f32 {
             let f = f + from;
             let a = f.saturating_sub(4);
@@ -962,13 +960,22 @@ impl Heard {
             })
             .collect();
         let change_top = percentile(&change, 0.9).max(1e-6);
-        let emit: Vec<[f32; 4]> = (0..n)
+        (0..frames.len())
             .map(|i| {
                 let d = kick[i] / kick_top - snare[i] / snare_top;
                 let c = (change[i] / change_top).min(1.5);
                 [d + 0.8 * c + 0.2 * strength[i], -d, 0.5 * d, -d]
             })
-            .collect();
+            .collect()
+    }
+
+    /// The beats that start a bar: bars of four, allowed to slip now and then.
+    fn downbeats(&self, from: usize, frames: &[usize], strength: &[f32], period: f32) -> Vec<u32> {
+        let n = frames.len();
+        if n < 8 {
+            return Vec::new();
+        }
+        let emit = self.places(from, frames, strength, period);
         // Viterbi over where in the bar each beat falls.
         let slip = 2.5;
         let mut score = emit[0];
@@ -1019,42 +1026,28 @@ impl Heard {
         any.then_some(out)
     }
 
-    /// Loudness every [`ENERGY_STEP`] seconds, 0..255, over the whole song: what wasn't heard
-    /// takes the nearest that was.
-    fn energy(&self, duration: f32) -> Vec<u8> {
+    /// Loudness in decibels of the `k`th [`ENERGY_STEP`] of the song; NaN where none of it was heard.
+    fn decibels(&self, k: usize) -> f32 {
         let per = (ENERGY_STEP * FPS).round() as usize;
-        let steps = (duration / ENERGY_STEP).ceil() as usize + 1;
-        let mut db: Vec<f32> = (0..steps)
-            .map(|k| {
-                let a = k * per;
-                let b = ((k + 1) * per).min(self.loud.len());
-                let (mut p, mut c) = (0.0f64, 0);
-                for &v in self.loud.get(a..b).unwrap_or(&[]) {
-                    if v.is_finite() {
-                        p += 10f64.powf(v as f64 / 10.0);
-                        c += 1;
-                    }
-                }
-                if c == 0 {
-                    f32::NAN
-                } else {
-                    (10.0 * (p / c as f64).log10()) as f32
-                }
-            })
-            .collect();
-        let first = db.iter().position(|v| v.is_finite());
-        let Some(first) = first else {
-            return Vec::new();
-        };
-        let mut last = db[first];
-        for v in db.iter_mut() {
+        let (mut p, mut c) = (0.0f64, 0);
+        for &v in self.loud.iter().skip(k * per).take(per) {
             if v.is_finite() {
-                last = *v;
-            } else {
-                *v = last;
+                p += 10f64.powf(v as f64 / 10.0);
+                c += 1;
             }
         }
-        shape_envelope(&db)
+        if c == 0 {
+            f32::NAN
+        } else {
+            (10.0 * (p / c as f64).log10()) as f32
+        }
+    }
+
+    /// Loudness every [`ENERGY_STEP`] seconds, 0..255, over the whole song.
+    fn energy(&self, duration: f32) -> Vec<u8> {
+        let steps = (duration / ENERGY_STEP).ceil() as usize + 1;
+        let db: Vec<f32> = (0..steps).map(|k| self.decibels(k)).collect();
+        shaped(&db)
     }
 
     /// Sections: where the sound changes for good, on bar lines, at least four bars apart.
@@ -1214,7 +1207,7 @@ impl Heard {
             .collect();
         let heard_db: Vec<f32> = db.iter().copied().filter(|v| v.is_finite()).collect();
         let loud_enough = percentile(&heard_db, 0.55);
-        let o = self.novelty(0, self.frames());
+        let o = self.novelty(&self.onset, 0, self.frames());
         let snap = |t: f32| music.snap(t, 0.12).unwrap_or(t);
         let mean = |r: std::ops::Range<usize>| -> Option<f32> {
             let v = db.get(r)?;
@@ -1394,6 +1387,24 @@ impl Heard {
             heard: true,
         }
     }
+}
+
+/// Loudness in decibels made into 0..255: what wasn't heard takes the nearest that was.
+fn shaped(db: &[f32]) -> Vec<u8> {
+    let Some(first) = db.iter().copied().find(|v| v.is_finite()) else {
+        return Vec::new();
+    };
+    let mut last = first;
+    let whole: Vec<f32> = db
+        .iter()
+        .map(|&v| {
+            if v.is_finite() {
+                last = v;
+            }
+            last
+        })
+        .collect();
+    shape_envelope(&whole)
 }
 
 fn autocorrelate(o: &[f32], known: &[bool], max_lag: usize) -> Vec<f32> {
