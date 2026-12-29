@@ -839,7 +839,12 @@ impl Show {
                     let hard = if heard && motion > 0.0 { 0.3 + 0.7 * loud } else { 0.0 };
                     // One with every beat, and one as they land.
                     let rings = [(beat.rem_euclid(1.0), hard), (p.landed(t) / 0.4, if motion > 0.0 { 1.0 } else { 0.0 })];
-                    singers::limelight(&mut self.list, &self.kit, p, &singers::Spot { foot: light, ..spot }, gone, &rings);
+                    if act.world == World::Pads && apart.is_none() && !p.floats {
+                        // The very pads they are on.
+                        pads::stepped(&mut self.list, &self.kit, light, p.who.colors()[0], 1.0 - gone, beat, hard);
+                    } else {
+                        singers::limelight(&mut self.list, &self.kit, p, &singers::Spot { foot: light, ..spot }, gone, &rings);
+                    }
                 }
             }
         }

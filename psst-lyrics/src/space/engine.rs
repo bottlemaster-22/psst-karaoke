@@ -97,6 +97,9 @@ pub enum Air {
     Glint = 6,
     Picture = 7,
     Glass = 8,
+    /// A pad with a light in it. `fx` says how much wider its quad is than the pad, and how
+    /// bright the line round it is while it is dark.
+    Pad = 9,
 }
 
 /// How a body moves with the song without the CPU's help.

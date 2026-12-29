@@ -313,8 +313,8 @@ fn place(in: VIn) -> Placed {
             p = about_z(p + vec3<f32>(0.0, 0.5, 0.0), a) - vec3<f32>(0.0, 0.5, 0.0);
             n = about_z(n, a);
         } else if (kind > 12.5) {
-            // A note: up a little as it is played.
-            shift.y = 0.05 * much * played(in.act.y, in.act.w);
+            // A note: up a little as it is played. Light that lies on something stays there.
+            shift.y = 0.05 * min(much, 2.6) * played(in.act.y, in.act.w) * (1.0 - in.mat.y);
         } else if (kind > 11.5) {
             // The hand of a clock, as far round as the song says.
             let a = -(in.act.y + g.beat.x * in.act.w);
@@ -1041,6 +1041,22 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         let run = max(exp(-since * 2.4), 1.0 - smoothstep(0.0, 0.05, 8.0 - since)) * min(g.song.z, 1.0);
         glow = g.ground_b.rgb * g.ground_b.w * (line(0.5 - f, 0.018, px) * fade * 0.22 + across * 0.35 + run * 0.32);
         rough = 0.22;
+    } else if (kind == 10) {
+        // Square pads of rubber, a thin light round the edge of each: two columns of them to a
+        // beat, and the beat runs over them from left to right.
+        let f = abs(fract(q) - 0.5);
+        let over = max(f - vec2<f32>(0.39), vec2<f32>(0.0));
+        let d = length(over) - 0.065;
+        let pad = 1.0 - smoothstep(-px, px, d);
+        let since = fract((g.beat.y - floor(q.x) * 0.5) * 0.25) * 4.0;
+        let run = exp(-since * 2.6) * min(g.song.z, 1.0);
+        let rim = line(d + 0.02, 0.008, px) * fade;
+        base = base * mix(0.3, 1.0, pad);
+        mirror = mirror * mix(0.15, 1.0, pad);
+        glow = g.ground_b.rgb * g.ground_b.w * (rim * (0.3 + 1.7 * run) + pad * 0.035 * run);
+        // Their edges fall away a little, and what they mirror goes with them.
+        n = vec3<f32>(sign(fract(q.x) - 0.5) * smoothstep(0.38, 0.45, f.x), 1.0, sign(fract(q.y) - 0.5) * smoothstep(0.38, 0.45, f.y) * 0.6);
+        rough = 0.16;
     } else if (kind == 8) {
         // A road through open land, lines on it; past them the land, or a grid of light.
         let x = abs(p.x);
@@ -1154,6 +1170,20 @@ fn fs_clear(in: VOut) -> @location(0) vec4<f32> {
         let f = pow(1.0 - abs(dot(n, v)), 3.0);
         c = mix(c, room(reflect(-v, n)), 0.5) ;
         a = a * mix(0.18, 1.0, f);
+    } else if (kind == 9) {
+        // A pad with a light in it: a line round its edge that is always there, the whole of it as
+        // it is played, softer to its rim, and what falls on those beside it. The quad reaches
+        // `fx.z` times as far as the pad.
+        let s = q * in.fx.z;
+        let d = length(max(abs(s) - vec2<f32>(0.86), vec2<f32>(0.0))) - 0.14;
+        let w = (abs(uv_x) + abs(uv_y)) * in.fx.z * 2.0;
+        let px = max(max(w.x, w.y), 1e-4);
+        let on = 1.0 - smoothstep(-px, px, d);
+        let lit = in.mat.w;
+        let edge = line(d + 0.055, 0.02, px) * (1.0 - smoothstep(0.1, 0.5, px));
+        let spill = exp(-max(d, 0.0) * 4.5) * smoothstep(in.fx.z - 1.0, 0.0, d) * (1.0 - on);
+        c = shaded(c, 1.0 - sat(lit));
+        a = a * (edge * in.fx.w * (0.4 + 0.6 * lit) + (on * (0.5 + 0.5 * exp(-dot(s, s) * 1.1)) + spill * 0.28) * lit) / (1.0 + lit);
     }
     a = a * smoothstep(g.eye.w * 0.6, g.eye.w * 1.8, far);
     // The air dims lights as it does bodies.

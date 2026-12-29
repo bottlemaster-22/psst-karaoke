@@ -669,6 +669,14 @@ pub fn style(world: World, film: &Film, t: &Tones, seed: u32, energy: f32) -> St
             ..print(mix(mul(t.air, 0.4), mul(t.pop, 0.08), 0.3), mul(t.air, 0.12))
         };
         s.edge = lit(t.pop, 1.7);
+        if world == World::Pads {
+            // What stands on the machine is of the same dark glass, and its words are the light
+            // in it.
+            let glass = mix([0.006; 3], mul(t.air, 0.03), 0.6);
+            s.block = Finish { gloss: 0.9, keep: 0.1, ..print(glass, mul(glass, 0.6)) };
+            s.on_block = Finish { side: t.pop, ..lit(t.ink, 0.96) };
+            s.step = s.block;
+        }
     } else {
         // The loud word on a block: `side` carries its colour.
         s.on_block.side = if near(t.pop, t.deco) { s.on_block.face } else { t.pop };

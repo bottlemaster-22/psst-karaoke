@@ -113,7 +113,7 @@ fn moves(world: World) -> &'static [(Move, f32)] {
         World::Rave | World::Passage => &[(Through, 3.0), (Down, 1.0), (Here, 1.2)],
         World::Roll => &[(Through, 2.6), (Up, 0.5), (Down, 1.2), (Here, 1.0), (Right, 0.6), (Left, 0.6)],
         World::OnAir => &[(Through, 2.0), (Here, 1.4), (Down, 1.0), (Right, 0.5), (Left, 0.5)],
-        World::Pads => &[(Through, 1.6), (Here, 1.0), (Down, 0.8), (Right, 1.0), (Left, 1.0)],
+        World::Pads => &[(Through, 0.8), (Here, 1.1), (Down, 1.0), (Right, 1.1), (Left, 1.1)],
         World::Nave => &[(Through, 3.0), (Up, 0.6), (Down, 1.4), (Here, 0.9)],
         World::Room | World::Den | World::Parlour => &[(TurnLeft, 1.6), (TurnRight, 1.6), (Here, 0.8), (Right, 0.5), (Left, 0.5)],
         World::Stage | World::Showtime | World::Arena => &[(Here, 1.2), (Right, 1.0), (Left, 1.0), (Up, 0.3), (Down, 1.4)],
@@ -139,7 +139,8 @@ fn bounds(world: World) -> (f32, f32, f32) {
         World::Stage | World::Arena => (13.0, 0.7, 0.5),
         World::Roll => (6.0, 4.0, f32::MAX),
         World::OnAir => (4.0, 2.0, f32::MAX),
-        World::Pads => (12.0, 3.0, f32::MAX),
+        // Never far from the machine.
+        World::Pads => (11.0, 3.0, 9.0),
         World::Screens => (40.0, 3.0, 3.0),
         // Never far from the band.
         World::Showtime => (5.5, 0.9, 0.5),
