@@ -2,10 +2,10 @@
 directions as danced, lengths as modelled, soles on the floor, arms out of the body and the hair."""
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
-from scipy.ndimage import maximum_filter1d, gaussian_filter1d, distance_transform_edt, binary_fill_holes, binary_opening, binary_closing, map_coordinates
+from scipy.ndimage import maximum_filter1d, minimum_filter1d, gaussian_filter1d, distance_transform_edt, binary_fill_holes, binary_opening, binary_closing, map_coordinates
 from scipy.spatial.transform import Rotation as R
 from scipy.linalg import solveh_banded
-import aist, smpl, mend
+import aist, smpl, mend, beat, shapes
 from smpl import J
 from doll import Doll
 
@@ -108,12 +108,13 @@ class Field:
         self.d = ((distance_transform_edt(~solid) - distance_transform_edt(solid)) * cell).astype(np.float32)
         self.d += np.where(self.d > 0, -.5 * cell, .5 * cell)
         self.g = np.stack(np.gradient(gaussian_filter1d(gaussian_filter1d(gaussian_filter1d(self.d, 1.2, 0), 1.2, 1), 1.2, 2), cell), 0).astype(np.float32)
-    def __call__(self, p):
+    def __call__(self, p, near=None):
+        """How far each place is from the skin and which way out it is from there; that only for what is nearer than `near`."""
         q = ((p - self.lo) / self.cell).reshape(-1, 3).T; s = np.array(self.d.shape)[:, None]
         out = np.linalg.norm((q - np.clip(q, 0, s - 1)) * self.cell, axis=0)
-        d = map_coordinates(self.d, q, order=1, mode='nearest') + out
-        n = np.stack([map_coordinates(g, q, order=1, mode='nearest') for g in self.g], -1)
-        return d.reshape(p.shape[:-1]), unit(n).reshape(p.shape)
+        d = map_coordinates(self.d, q, order=1, mode='nearest') + out; n = np.zeros((len(d), 3)); k = slice(None) if near is None else np.flatnonzero(d < near)
+        if near is None or len(k): n[k] = unit(np.stack([map_coordinates(g, q[:, k], order=1, mode='nearest') for g in self.g], -1))
+        return d.reshape(p.shape[:-1]), n.reshape(p.shape)
 
 class Body(Doll):
     """One of the figures and what the fit has to know of it."""
@@ -168,10 +169,12 @@ def rolls(u, f, back, knee=False):
     bent, going on evenly where it is straight. `back` is where it would be of an arm nobody turns."""
     n = len(u); c = np.cross(u, f); sin = np.linalg.norm(c, axis=1)
     # A frame that goes along with the limb and never turns about it.
-    e = np.zeros((n, 3)); e[0] = unit(back[0] - u[0] * (back[0] @ u[0]))
-    for t in range(1, n):
-        v = np.cross(u[t - 1], u[t]); w = 1 + u[t - 1] @ u[t]; x = e[t - 1]
-        x = x + np.cross(v, x) + np.cross(v, np.cross(v, x)) / max(w, .05); e[t] = unit(x - u[t] * (x @ u[t]))
+    x, y, z = unit(back[0] - u[0] * (back[0] @ u[0])).tolist(); e = [(x, y, z)]; line = u.tolist()
+    for (a0, a1, a2), (b0, b1, b2) in zip(line, line[1:]):
+        v0, v1, v2 = a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0; w = max(1 + a0 * b0 + a1 * b1 + a2 * b2, .05)
+        c0, c1, c2 = v1 * z - v2 * y, v2 * x - v0 * z, v0 * y - v1 * x; x, y, z = x + c0 + (v1 * c2 - v2 * c1) / w, y + c1 + (v2 * c0 - v0 * c2) / w, z + c2 + (v0 * c1 - v1 * c0) / w
+        f = x * b0 + y * b1 + z * b2; x, y, z = x - b0 * f, y - b1 * f, z - b2 * f; f = 1 / max((x * x + y * y + z * z) ** .5, 1e-9); x, y, z = x * f, y * f, z * f; e.append((x, y, z))
+    e = np.array(e)
     o = np.cross(u, e)
     a = np.arctan2(dot(c, o), dot(c, e)); b = np.arctan2(dot(back, o), dot(back, e))
     sure = smooth((sin - .12) / .35) * 1.0
@@ -202,75 +205,79 @@ def spans(on, least):
 class Fit:
     """What comes out: `root`, and `g` (T, CORE, 3, 3): how each bone is turned in the room; `at` where it is."""
 
-def fit(body, name, look=.6, seed=0, clear=True, mirror=False, span=None):
-    poses, trans, scale, _ = mend.load(name)[:4]; G, P = smpl.fk(poses, trans); T = len(P); j = body.joint
+def fit(body, name, look=.6, clear=True, mirror=False, plan=None):
+    """A whole recording as it was danced, or `plan['beats']` beats of it from beat `plan['from']` on, put on the beat."""
+    poses, trans, scale, _ = mend.load(name)[:4]; G, P = smpl.fk(poses, trans); j = body.joint
     if mirror:
         S = np.diag([-1., 1, 1]); swap = [J[n[:-1] + {'L': 'R', 'R': 'L'}[n[-1]]] if n[-1] in 'LR' and n not in ('pelvis',) else J[n] for n in smpl.NAME]
         G = (S @ G @ S)[:, swap]; P = (P @ S)[:, swap]
     # Hits stay hits; what trembles is the measuring.
     for i in range(24): G[:, i] = low_turns(G[:, i], 9.0 if i not in (15, 12) else 6.5)
-    P = low(P, 9.5)
+    P = low(P, 9.5); soles = [J[n + S] for n in ('ankle', 'toe') for S in 'LR']
+    # The floor of a recording goes up and down a little: it is where the lower foot comes down to, again and again.
+    own = (P[:, soles, 1] - np.percentile(P[:, soles, 1], 8, axis=0)).min(1); P[..., 1] -= soft(maximum_filter1d(minimum_filter1d(own, 67), 67), 12)[:, None]
+    floor = np.percentile(P[:, [J['ankleL'], J['ankleR']], 1].min(1), 6); low_toe = [np.percentile(P[:, J['toe' + S], 1], 8) for S in 'LR']
+    # How fast each foot goes where it was danced: what is slower only because the beat is held there does not stand for that.
+    pace = [np.minimum(*[np.linalg.norm(np.gradient(P[:, J[n + S]], axis=0)[:, [0, 2]], axis=1) * 60 for n in ('ankle', 'toe')]) for S in 'LR']; pace = [soft(v, 1.5) for v in pace]
+    out = Fit(); plan = dict(plan or {}); out.bpm = plan.get('tempo') or aist.bpm(name); out.name = name; out.plan = plan; k = 3600 / out.bpm
+    if plan:
+        t, x, how = beat.clock(name, plan['from'], plan['beats'], **{a: plan[a] for a in ('bend', 'half', 'held', 'rest', 'stray', 'stiff', 'flow', 'tempo') if a in plan}); out.how = how
+        P = beat.pick(P, x); pace = [beat.pick(v, x) for v in pace]; q = R.from_matrix(G.reshape(-1, 3, 3)).as_quat().reshape(len(G), 24, 4); i = np.minimum(x.astype(int), len(q) - 2); f = (x - i)[:, None, None]; a, b = q[i], q[i + 1]; b = b * np.where((a * b).sum(-1, keepdims=True) < 0, -1, 1); G = R.from_quat(unit(a * (1 - f) + b * f).reshape(-1, 4)).as_matrix().reshape(len(i), 24, 3, 3)
+    else: t = np.arange(len(P)) / k
+    T = len(P); out.t = t
     # Facing the watcher all in all, in the middle of the stage.
-    fwd = unit(low(turn(G[:, 0], Z) * [1, 0, 1], .6)); yaw = np.arctan2(fwd[:, 0].mean(), fwd[:, 2].mean()); A = ry(-yaw); G = A @ G; P = P @ A.T
-    out = Fit(); out.bpm = aist.bpm(name); out.name = name; g = np.tile(np.eye(3), (T, CORE, 1, 1)); at = np.zeros((T, CORE, 3)); out.g, out.at = g, at
+    fwd = unit(low(turn(G[:, 0], Z) * [1, 0, 1], .6) + .5 * low(turn(G[:, 9], Z) * [1, 0, 1], .6)); on = (t >= 0) & (t <= plan.get('beats', 1e9)); yaw = np.arctan2(fwd[on, 0].mean(), fwd[on, 2].mean()) - np.radians(plan.get('turn', 0)); A = ry(-yaw); G = A @ G; P = P @ A.T
+    g = np.tile(np.eye(3), (T, CORE, 1, 1)); at = np.zeros((T, CORE, 3)); out.g, out.at = g, at
     src_leg = np.linalg.norm(smpl.OFF[J['kneeL']]) + np.linalg.norm(smpl.OFF[J['ankleL']]); k = sum(body.leg) / src_leg
-    ankles = P[:, [J['ankleL'], J['ankleR']]]; floor = np.percentile(ankles[..., 1].min(1), 6); high = j[FOOT, 1]
-    mid = np.median(P[:, 0], 0); mid[1] = floor
+    high = j[FOOT, 1]
+    mid = np.median(P[on, 0], 0); mid[1] = floor
+    # There is a place for everybody on a stage: who goes far goes there in shorter steps.
+    path = low(P[:, 0], .45) * [1, 0, 1]; middle = (path[on].min(0) + path[on].max(0)) / 2; far = np.linalg.norm(path[on] - middle, axis=1).max() * k; space = plan.get('space', .42); P = P - (path - middle)[:, None] * np.clip(1 - space / max(far, 1e-6), 0, .62)
+    if plan: P, G = staged(P, G, k, sum(body.leg), floor, on, plan.get('front', .6))
+    ankles = P[:, [J['ankleL'], J['ankleR']]]
     put = lambda p: (p - mid) * k + [0, high, 0]
     # -- trunk
-    g[:, HIPS], g[:, CHEST] = G[:, 0], G[:, 9]; g[:, SPINE] = mix(g[:, HIPS], g[:, CHEST], .5)
+    g[:, HIPS], g[:, CHEST] = G[:, 0], G[:, 9]
+    if 'still' in plan:
+        # Less of what the back does than was danced.
+        c = 1 - plan['still']; y = soft(np.unwrap(np.arctan2(*turn(g[:, HIPS], Z)[:, [0, 2]].T)), 6); base = ry(y); g[:, CHEST] = mix(base, g[:, CHEST], c); g[:, HIPS] = mix(base, g[:, HIPS], c)
+    g[:, SPINE] = mix(g[:, HIPS], g[:, CHEST], .5)
     head = G[:, 15]
     # The dancer looks into a mirror or at the floor; a singer looks at whoever watches, and nods all the same.
     # How far that is counts from the front, however often somebody has turned round before.
-    front = R.from_matrix(head).as_euler('YXZ'); body_yaw = np.arctan2(*low(turn(G[:, 9], Z), 1.2)[:, [0, 2]].T); face = smooth((np.cos(body_yaw) - .1) / .6)
+    front = R.from_matrix(head).as_euler('YXZ'); body_yaw = np.arctan2(*low(turn(g[:, CHEST], Z), 1.2)[:, [0, 2]].T); face = smooth((np.cos(body_yaw) - .1) / .6)
     keep = front - np.stack([low(front[:, 0] * face, .7) * look, (low(front[:, 1], .7) - .03) * .85, low(front[:, 2] * face, .7) * .3], 1)
+    # While a picture is held she looks at the audience.
+    if plan: w = (still(out) * face)[:, None]; keep = keep * (1 - w * [.75, .6, .3]); keep[:, 0] += (body_yaw * (1 - face) * w[:, 0]) * 0
     head = R.from_euler('YXZ', keep).as_matrix()
     # As far as a neck allows.
     d = R.from_matrix(np.swapaxes(g[:, CHEST], 1, 2) @ head).as_rotvec(); a = np.linalg.norm(d, axis=1); most = 1.05
     head = g[:, CHEST] @ R.from_rotvec(d * (np.where(a > most * .7, most * .7 + most * .3 * np.tanh((a - most * .7) / (most * .3)), a) / np.maximum(a, 1e-6))[:, None]).as_matrix()
     g[:, HEAD] = head; g[:, NECK] = mix(g[:, CHEST], head, .5)
-    # -- feet: where they stand they stand
-    root = put(P[:, 0]) + 0.0
-    feet, lifts, planted, stands = [], [], [], []
-    for s, S in enumerate('LR'):
-        a = put(ankles[:, s]); v = np.linalg.norm(np.gradient(a, axis=0)[:, [0, 2]], axis=1) * 60; up = a[:, 1] - high
-        on = (soft(v, 1.5) < .34) & (up < .075); lock = a.copy(); w = np.zeros(T)
-        for x, y in spans(on, 5):
-            p = np.median(a[x:y, :][:, [0, 2]], 0); ramp = np.minimum(np.arange(y - x) + 1, np.arange(y - x)[::-1] + 1) / 5; r = smooth(ramp)
-            lock[x:y, 0] += (p[0] - a[x:y, 0]) * r; lock[x:y, 2] += (p[1] - a[x:y, 2]) * r; w[x:y] = r
-        a[:, [0, 2]] = soft(lock[:, [0, 2]], 1.0) if len(spans(on, 5)) else lock[:, [0, 2]]
-        # Nobody floats a finger above the floor.
-        up = np.maximum(up, 0); up = np.where(up < .018, 0, np.where(up < .05, (up - .018) * 1.5625, up)); a[:, 1] = high + soft(up, 1.0)
-        feet.append(a); lifts.append(a[:, 1] - high); planted.append(w); stands.append(spans(on, 5))
-    # Which way the toes go: with the knee.
-    th, sh = [unit(P[:, J['knee' + S]] - P[:, J['hip' + S]]) for S in 'LR'], [unit(P[:, J['ankle' + S]] - P[:, J['knee' + S]]) for S in 'LR']
-    hinge = [rolls(th[s], sh[s], turn(G[:, J['hip' + S]], X), knee=True) for s, S in enumerate('LR')]
-    heel, yaws = [], []
+    # -- feet: which way the toes go, with the knee; then where they stand and how they step.
+    root = put(P[:, 0]) + 0.0; th, sh = [unit(P[:, J['knee' + S]] - P[:, J['hip' + S]]) for S in 'LR'], [unit(P[:, J['ankle' + S]] - P[:, J['knee' + S]]) for S in 'LR']
+    hinge = [rolls(th[s], sh[s], turn(G[:, J['hip' + S]], X), knee=True) for s, S in enumerate('LR')]; yaws = []
     for s, S in enumerate('LR'):
         ahead = np.cross(hinge[s], th[s] + sh[s]) * [1, 0, 1]; ahead = ahead * np.sign(dot(ahead, turn(G[:, J['knee' + S]], Z)))[:, None]
         own = turn(G[:, J['ankle' + S]], Z) * [1, 0, 1]
-        y0 = unit(unit(ahead) + .8 * unit(own)); y = np.unwrap(np.arctan2(y0[:, 0], y0[:, 2])) + np.radians(9) * SIGN[s]
-        y = soft(y, 5)
-        for x, z in spans(planted[s] > .3, 8):
-            r = smooth(np.minimum(np.arange(z - x) + 1, np.arange(z - x)[::-1] + 1) / 9); y[x:z] += (np.median(y[x:z]) - y[x:z]) * r
-        yaws.append(soft(y, 3))
-        # On its ball as far as that lifts the ankle; then the foot is in the air and hangs.
-        ball = j[TOE + s] - j[FOOT + s]; long = np.hypot(ball[1], ball[2]); rest = np.arcsin(-ball[1] / long)
-        p = np.arcsin(np.clip((-ball[1] + np.minimum(lifts[s], .085)) / long, -1, 1)) - rest
-        air = smooth((lifts[s] - .07) / .12); heel.append(soft(p * (1 - air) + np.radians(24) * air, 1.5))
+        y0 = unit(unit(ahead) + .8 * unit(own)); yaws.append(soft(np.unwrap(np.arctan2(y0[:, 0], y0[:, 2])) + np.radians(9) * SIGN[s], 5))
+    feet, lifts, planted, stands = [], [], [], []
+    for s, (a, yaw, pitch, lift, stand) in enumerate(tread(body, [put(ankles[:, s]) for s in range(2)], [(P[:, J['toe' + S], 1] - low_toe[s]) * k for s, S in enumerate('LR')], yaws, pace)):
+        turned = ry(yaw); tilt = turned @ rx(pitch); g[:, FOOT + s] = tilt; g[:, TOE + s] = mix(tilt, turned, smooth(1 - lift / .03) * sat(pitch / .1)); at[:, FOOT + s] = a
+        w = np.zeros(T)
+        for x, y in stand: w[x:y] = smooth(np.minimum(np.arange(y - x) + 1, np.arange(y - x)[::-1] + 1) / 5)
+        feet.append(a); lifts.append(a[:, 1] - high); planted.append(w); stands.append(stand)
     # -- legs
-    for s in range(2):
-        turned = ry(yaws[s]); tilt = turned @ rx(heel[s]); g[:, FOOT + s] = tilt; g[:, TOE + s] = mix(tilt, turned, smooth(1 - lifts[s] / .12) * sat(heel[s] / .1)); at[:, FOOT + s] = feet[s]
     hip = lambda s: root + turn(g[:, HIPS], j[THIGH + s] - j[HIPS])
     root[:, 1] += turn(G[:, 0], (smpl.OFF[1] + smpl.OFF[2]) / 2 * k)[:, 1] - turn(g[:, HIPS], (j[THIGH] + j[THIGH + 1]) / 2 - j[HIPS])[:, 1]
     long = sum(body.leg) * .9985; high_ = root[:, 1].copy()
     def sit():
-        """No higher than both legs reach."""
-        root[:, 1] = high_
+        """No higher than the legs reach that stand; one in the air reaches as far as it can."""
+        root[:, 1] = high_; bears = [soft(maximum_filter1d(p, 5), 2) for p in planted]
         for _ in range(3):
             over = np.zeros(T)
             for s in range(2):
-                h = hip(s); f = at[:, FOOT + s]; flat = ((h - f)[:, [0, 2]] ** 2).sum(1); over = np.maximum(over, h[:, 1] - f[:, 1] - np.sqrt(np.maximum(long ** 2 - flat, 0)))
+                h = hip(s); f = at[:, FOOT + s]; flat = ((h - f)[:, [0, 2]] ** 2).sum(1); over = np.maximum(over, (h[:, 1] - f[:, 1] - np.sqrt(np.maximum(long ** 2 - flat, 0))) * bears[s])
             wide = np.maximum(over, 0); root[:, 1] -= soft(maximum_filter1d(wide, 7), 2.0)
         root[:] = low(root, 9.0)
     def legs(aside=None):
@@ -293,17 +300,135 @@ def fit(body, name, look=.6, seed=0, clear=True, mirror=False, span=None):
     for s in range(2): at[:, FOOT + s] = line[s][2]
     out.root = root; out.planted = planted; out.lifts = lifts
     carry(body, out, trunk=True)
-    # -- arms, only as much of them as is wanted: they are most of the work
-    out.arms = []; out.skip = 0
-    if span:
-        out.skip = x = max(0, int(span[0])); y = min(T, int(span[1])); T = y - x; G, P, root = G[x:y], P[x:y], root[x:y]; out.g, out.at, out.root = out.g[x:y].copy(), out.at[x:y].copy(), root
-        out.planted = [p[x:y] for p in planted]; out.lifts = [l[x:y] for l in lifts]
+    # -- arms: as they were danced, but clearer, or as they are set for this dance
+    out.arms = []
     for s, S in enumerate('LR'):
         u = unit(P[:, J['elbow' + S]] - P[:, J['shoulder' + S]]); f = unit(P[:, J['wrist' + S]] - P[:, J['elbow' + S]])
         out.arms.append((u, f, turn(G[:, J['shoulder' + S]], -Y * SIGN[s])))
+    if plan: pictures(body, out)
     arms(body, out, clear)
     carry(body, out)
     return out
+
+def capped(x, free, most):
+    """As it is up to `free`, and never more than `most`."""
+    return np.where(x > free, free + (most - free) * np.tanh((x - free) / (most - free)), x)
+
+def staged(P, G, k, leg, floor, on, front):
+    """A dance as it is done for people who sit in front: who stands sideways stands half as much so, and a turn goes quickly through the back;
+    feet no farther apart and knees no lower than suits a stage. `k` is how much longer the figure is than whoever danced."""
+    fwd = unit(turn(G[:, 0], Z) * [1, 0, 1]) + .5 * unit(turn(G[:, 9], Z) * [1, 0, 1]); y = low(np.unwrap(np.arctan2(fwd[:, 0], fwd[:, 2])), 2.5); A = ry(-front * np.sin(y)); root = P[:, :1] * [1, 0, 1]
+    P = np.einsum('tij,tnj->tni', A, P - root) + root; G = A[:, None] @ G
+    feet = [J['ankleL'], J['ankleR']]; up = np.maximum(P[:, feet, 1].min(1) - floor, 0) * k; P[..., 1] -= ((up - capped(up, .08, .2)) / k)[:, None]; apart_ = (P[:, feet[0]] - P[:, feet[1]]) * [1, 0, 1] * k; far = np.linalg.norm(apart_, axis=1); less = capped(far, .50 * leg, .74 * leg); way = unit(apart_) * ((far - less) / 2 / k)[:, None]
+    for S, sign in (('L', -1), ('R', 1)):
+        for n, much in (('ankle', 1), ('toe', 1), ('knee', .5)): P[:, J[n + S]] += way * sign * much
+    # A leg that goes more upright carries her higher.
+    high = np.maximum((P[:, 0, 1] - floor) * k, .1); air = np.ptp(P[:, feet, 1], axis=1) * k; high = high + (np.sqrt(high ** 2 + (far / 2) ** 2 - (less / 2) ** 2) - high) * soft(1 - smooth((air - .03) / .1), 2); top = np.percentile(high[on], 92); high = top - capped(top - high, .11 * leg, .25 * leg)
+    P[:, 0, 1] = floor + low(high, 9.0) / k; return P, G
+
+def still(o):
+    """How much of a picture is held at each moment, 0..1: where the dance has nearly come to a stand."""
+    return soft(smooth((.28 - o.how['rate']) / .2), 3)
+
+def steps(go, high, change=2.2):
+    """When each foot stands, from how fast it goes and how high it is: whatever fits best all in all, with no more steps than it takes. Neither of
+    them does only where both are well off the floor."""
+    T = len(go[0]); stands = [np.minimum((v / .55) ** 2, 4) + np.minimum((h / .04) ** 2, 6) for v, h in zip(go, high)]; air = 5.0 * (1 - smooth((np.minimum(*high) - .035) / .045))
+    cost = np.stack([(stands[0] if k & 1 else 1.0) + (stands[1] if k & 2 else 1.0) + (air if k == 0 else 0) for k in range(4)], 1); step = np.array([[change * bin(a ^ b).count('1') for b in range(4)] for a in range(4)]); best = cost[0]; back = np.zeros((T, 4), int)
+    for t in range(1, T): x = best[:, None] + step; back[t] = x.argmin(0); best = x.min(0) + cost[t]
+    k = int(best.argmin()); way = np.zeros(T, int)
+    for t in range(T - 1, -1, -1): way[t] = k; k = back[t, k]
+    return (way & 1) > 0, (way & 2) > 0
+
+def tread(body, ankles, toes, yaws, pace):
+    """Both feet: where each stands it stands, on its ball where it turns; on its way to the next place it is off the floor. One of the two
+    always stands, or both are in the air. `toes` is how high the front of each is. For each foot: where the ankle is, which way the toes go,
+    how far the heel is up, how far off the floor it is, and from when to when it stands."""
+    j = body.joint; T = len(yaws[0]); high = j[FOOT, 1]; ball = [j[TOE + s] - j[FOOT + s] for s in range(2)]; flat = lambda p: p[:, [0, 2]]
+    B = [flat(a + turn(ry(y), b * [1, 0, 1])) for a, y, b in zip(ankles, yaws, ball)]; ups = [np.maximum(a[:, 1] - high, 0) for a in ankles]; ups = [np.where(u < .018, 0, np.where(u < .05, (u - .018) * 1.5625, u)) for u in ups]
+    front = [np.minimum(np.maximum(t - .012, 0), u) for t, u in zip(toes, ups)]
+    # What is as good as still where it is danced, or is so on the beat it is held on, stands.
+    slow = [soft(np.linalg.norm(np.gradient(b, axis=0), axis=1) * 60, 1.5) for b in B]; stand = [[], []]; go = [np.minimum(v, np.maximum(1.3 * w, .3 * v)) for v, w in zip(pace, slow)]
+    for s, on in enumerate(steps(go, front)):
+        for x, y in spans(on, 1):
+            p = np.median(B[s][x:y], 0); own = stand[s]
+            if own and x - own[-1][1] <= 7 and np.linalg.norm(p - own[-1][2]) < .035: own[-1][1] = y; own[-1][2] = np.median(B[s][own[-1][0]:y], 0)
+            else: own.append([x, y, p])
+    out = []; steep = np.radians(36)
+    for s in range(2):
+        b, yaw, lift = B[s].copy(), yaws[s].copy(), np.zeros(T); l = stand[s]; off = np.zeros((T, 2)); turnoff = np.zeros(T); held = np.zeros(T, bool); yaw = soft(yaw, 2); long = np.hypot(ball[s][1], ball[s][2]); rest = np.arcsin(-ball[s][1] / long); most = long * np.sin(rest + steep) + ball[s][1]
+        for x, y, p in l:
+            held[x:y] = True; r = np.ptp(yaw[x:y])
+            if r < np.radians(16): turnoff[x:y] = np.median(yaw[x:y]) - yaw[x:y]
+            off[x:y] = p - B[s][x:y]
+        # As long as it takes to go that far.
+        for a, c in zip(l, l[1:]):
+            less = int(np.ceil((np.linalg.norm(c[2] - a[2]) * 60 * 1.7 / 5.5 - (c[0] - a[1])) / 2)); q = max(min(less, a[1] - a[0] - 8), 0); r = max(min(less, c[1] - c[0] - 8), 0)
+            held[a[1] - q:a[1]] = held[c[0]:c[0] + r] = False; a[1] -= q; c[0] += r
+        ends = [(None, l[0][0])] + [(a[1], c[0]) for a, c in zip(l, l[1:])] + [(l[-1][1], None)] if l else []; up = np.maximum(soft(ups[s], 1.2), 0); air = smooth((front[s] - .02) / .07) * ~held
+        # A foot that turns where it stands does so on its ball; one that has left the floor hangs.
+        p = np.arcsin(np.clip((-ball[s][1] + np.clip(up, 0, most)) / long, -1, 1)) - rest; pitch = p * (1 - air) + np.radians(24) * air
+        for x, y in ends:
+            a, c = 0 if x is None else x, T if y is None else y
+            if c <= a: continue
+            n = c - a; u = (np.arange(n) + 1) / (n + 1); o0 = off[a - 1] if x is not None else off[c]; o1 = off[c] if y is not None else off[a - 1]; z0 = turnoff[a - 1] if x is not None else turnoff[c]; z1 = turnoff[c] if y is not None else turnoff[a - 1]
+            w = smooth(u)[:, None]; path = B[s][a:c] + o0 + (o1 - o0) * w; turnoff[a:c] = z0 + (z1 - z0) * w[:, 0]; tau = np.arange(n) + 1.0
+            # It sets out from a stand and comes to one.
+            v0 = B[s][min(a + 1, T - 1)] - B[s][max(a - 1, 0)] if x is not None else np.zeros(2); v1 = B[s][min(c, T - 1)] - B[s][max(c - 2, 0)] if y is not None else np.zeros(2); fade = min(4.0, n / 3)
+            b[a:c] = path - .5 * v0 * tau[:, None] * np.exp(-(tau / fade) ** 2)[:, None] + .5 * v1 * tau[::-1][:, None] * np.exp(-(tau[::-1] / fade) ** 2)[:, None]
+            # First it comes off the floor and then it goes, and it is there before it is down.
+            e = min(4.0, n / 3.2); go = smooth(tau / e) * smooth(tau[::-1] / e) + .06; go = (np.cumsum(go) - go / 2) / go.sum() * n + .5
+            if x is not None and y is not None: b[a:c] = np.stack([np.interp(go, np.r_[0, tau, n + 1], np.r_[l[[v[1] for v in l].index(a)][2][i], b[a:c, i], l[[v[0] for v in l].index(c)][2][i]]) for i in range(2)], 1)
+            far = np.linalg.norm(b[a:c] - (b[a - 1] if x is not None else b[c]), axis=1).max(); least = 0 if far < .012 and np.ptp(yaw[a:c]) < .25 else np.clip(.018 + .22 * far, .018, .05); ramp = np.minimum(tau, tau[::-1])
+            lift[a:c] = np.maximum(least * np.minimum(1, ramp / min(4, n / 3)) ** .7, (up[a:c] - long * np.sin(rest + pitch[a:c]) - ball[s][1]) * np.minimum(1, ramp / min(4, n / 3)))
+        if not l: lift = np.maximum(front[s], .02)
+        for x, y, p in l: b[x:y] = p
+        # Nor does it start or stop all at once.
+        b = even(b, np.where(held, 1e5, 1.0), 25.0)
+        yaw = soft(yaw + turnoff, 1.5); lift = np.maximum(soft(lift, 1.0), 0)
+        for x, y, p in l: lift[x + 1:y - 1] = 0
+        spin = np.abs(np.gradient(yaw)) * 60; pitch = np.maximum(pitch, np.radians(13) * smooth((spin - 1.2) / 2.5) * held); pitch = soft(pitch, 1.5)
+        q = np.stack([b[:, 0], np.full(T, j[TOE + s, 1]) + lift, b[:, 1]], 1); out.append((q - turn(ry(yaw) @ rx(pitch), ball[s]), yaw, pitch, lift, [(x, y) for x, y, _ in l]))
+    return out
+
+def pictures(body, o):
+    """The arms of a dance: where they are set beat by beat they go from picture to picture, and else they were danced and lean toward clear ones."""
+    p = o.plan; n = p['beats']; t = o.t; yaw = np.arctan2(*turn(o.g[:, CHEST], Z)[:, [0, 2]].T); yaw = soft(np.unwrap(yaw), 2); F = mix(ry(yaw), o.g[:, CHEST], .5); l = shapes.script(p['arms']) if p.get('arms') else [[], []]; half = p.get('half'); at = np.arange(0, n + .01, .5 if half else 1.0); o.said = [[], []]; o.roll = []; o.grip = []
+    danced = [(u.copy(), f.copy(), b.copy()) for u, f, b in o.arms]
+    for s in range(2):
+        u, f, back = danced[s]
+        for turn_ in range(2):
+            S = shoulder(body, o, s, o.arms[s][0]); room = shapes.Room(body, o, s, S, F); a, c, said = shapes.lean(room, u, f, t, at, p.get('lean', .8)); said = [(b, w) for b, w, _ in said]
+            if l[s]:
+                a, c, own = shapes.set_(room, t, l[s], a, c, p.get('quick', .62)); told = {b: (w, h) for b, w, h, _ in l[s]}
+            else: own = np.zeros(len(t)); told = {}
+            # The elbow bends about what it was danced to bend about, as far as the arm goes along with that.
+            r = shapes.rot(u, a); z = shapes.spun(r, back); o.arms[s] = (a, c, z)
+        marks_, now = [], None
+        for b in sorted(set(at) | set(told)):
+            if b in told: now = told[b][0]; marks_.append((b, now, told[b][1]) if now != '-' else (b, dict(said).get(b, ''), ''))
+            elif now in (None, '-'): marks_.append((b, dict(said).get(b, ''), ''))
+        o.said[s] = [(b, w, h or (shapes.own_grip(w) if w else 'easy')) for b, w, h in marks_]
+        o.roll.append(palms(body, o, s, room, [(b, w) for b, w, _ in o.said[s]])); o.grip.append(shapes.grips([(b, h) for b, _, h in o.said[s]], t, o.bpm))
+    o.own = None
+
+def laid(body, s, u, f, back):
+    """How the lower half of an arm is turned that bends the way it does."""
+    j = body.joint; h = rolls(u, f, back); h0 = np.cross(unit(j[FORE + s] - j[ARM + s]), Z); return between(frame(j[HAND + s] - j[FORE + s], h0), frame(f, h))
+
+def palms(body, o, s, room, said):
+    """How far the hand is turned about the arm at every moment, in degrees, so that the palm looks where it does in each picture."""
+    along, palm = body.hand[s]; fore = laid(body, s, *o.arms[s]); t = o.t; rest = 22.0; memo = {'': np.full(len(t), rest)}; a0, p0 = turn(fore, along), turn(fore, palm)
+    def of(name):
+        if name in memo: return memo[name]
+        n = room.palm(name)
+        if n is None: memo[name] = memo['']; return memo['']
+        n = n - a0 * dot(n, a0)[:, None]; sure = np.linalg.norm(n, axis=1); a = np.degrees(np.arctan2(dot(np.cross(p0, n), a0), dot(p0, n))) * -SIGN[s]; a = rest + (a - rest + 180) % 360 - 180
+        # As far as an arm turns; what it cannot do at all it does not half do.
+        a = np.where(a - rest > 150, a - 360, a); a = np.clip(a, -80, 112); memo[name] = rest + (a - rest) * smooth(sure / .5); return memo[name]
+    out = of(said[0][1]).copy()
+    for (b, w), (c, _) in zip(said[1:], said[:-1]): k = smooth(((t - c) / (b - c) - .3) / .65); out += (of(w) - out) * k
+    return soft(low(out, 5.0), 2)
 
 def shanks(body):
     """How thick a leg is along itself, in balls: from which joint, how far to the next one, how thick."""
@@ -421,7 +546,7 @@ def sunk(body, o, s):
 class Arm:
     """An arm on its way out of whatever it is in: how far its elbow and its wrist have been moved."""
     def __init__(self, body, o, s, S, u, f, back, ways=None):
-        l, m = body.arm; self.body, self.o, self.s, self.S, self.back, self.ways = body, o, s, S, back, ways; self.E, self.W = S + u * l, S + u * l + f * m; self.oe, self.ow = np.zeros_like(S), np.zeros_like(S); self.cur = None
+        l, m = body.arm; self.body, self.o, self.s, self.S, self.back, self.ways = body, o, s, S, back, ways; self.E, self.W = S + u * l, S + u * l + f * m; self.oe, self.ow = np.zeros_like(S), np.zeros_like(S); self.cur = None; self.seen = {}; self.on = None
     def place(self, anew):
         body, o, s, S = self.body, self.o, self.s, self.S; l, m = body.arm; T = len(S)
         e = S + unit(self.E + self.oe - S) * l
@@ -434,9 +559,39 @@ class Arm:
                 x, y = unit(p0), unit(p1); v = np.cross(x, y); c = 1 + dot(x, y); K = np.zeros((T, 3, 3)); K[:, 0, 1], K[:, 0, 2], K[:, 1, 0], K[:, 1, 2], K[:, 2, 0], K[:, 2, 1] = -v[:, 2], v[:, 1], v[:, 2], -v[:, 0], -v[:, 1], v[:, 0]
                 o.g[:, b] = (np.eye(3) + K + K @ K / np.maximum(c, .05)[:, None, None]) @ o.g[:, b]; o.at[:, b] = a0
         self.cur = (e, w)
-    def push(self):
-        self.o.detour = self.ways; return push(self.body, self.o, self.s, self.S, *self.cur, .009)
+    def push(self, anew=True):
+        o, s = self.o, self.s; o.detour = self.ways
+        if anew or self.on is None: pe, pw, deep = push(self.body, o, s, self.S, *self.cur, .009); self.on = maximum_filter1d(deep > 0, 21)
+        else:
+            # What nothing was near a moment ago nothing is near now.
+            i = np.flatnonzero(self.on); pe, pw, deep = np.zeros_like(self.S), np.zeros_like(self.S), np.zeros(len(self.S))
+            if len(i): some = Fit(); some.g, some.at = o.g[i], o.at[i]; some.detour = None if self.ways is None else self.ways[i]; pe[i], pw[i], deep[i] = push(self.body, some, s, self.S[i], self.cur[0][i], self.cur[1][i], .009)
+        if getattr(self.o, 'plan', None): e, w = kept(self.body, self.o, self.s, *self.cur, self.seen); pe, pw = pe + e, pw + w
+        return pe, pw, deep
     def ease(self, sig): self.oe, self.ow = soft(self.oe, sig), soft(self.ow, sig)
+
+def kept(body, o, s, E, W, seen):
+    """What keeps a lower arm and its hand out of two places: before the face, as seen from the front and up to 40 degrees to the side, and
+    before the skirt. It goes one way round each for as long as it is there."""
+    T = len(E); own = body.girth()[s]; tip = turn(o.g[:, HAND + s], body.hand[s][0]); at = [(E + (W - E) * t, 1 - t, t, r) for k, t, r in own if k == 1] + [(W + tip * d, 0.0, 1.0, .026) for d in (.05, .1, .155)] + [(E - (E - o.at[:, ARM + s]) * d, 1 - d, .0, .045) for d in (.1, .28, .46)]
+    p = np.stack([a[0] for a in at], 1); e, w, r = [np.array([a[i] for a in at]) for i in (1, 2, 3)]; pe, pw = np.zeros((T, 3)), np.zeros((T, 3)); side = SIGN[s]
+    face = o.at[:, HEAD] + turn(o.g[:, HEAD], np.array([0, .073, .05])); v = p - face[:, None]; fwd = turn(o.g[:, HIPS], Z); y = np.arctan2(fwd[:, 0], fwd[:, 2]); ax, az = np.stack([np.cos(y), 0 * y, -np.sin(y)], 1), np.stack([np.sin(y), 0 * y, np.cos(y)], 1); q = p - o.at[:, HIPS][:, None]; one = np.ones((T, 1))
+    qx, qz = np.einsum('tni,ti->tn', q, ax), np.einsum('tni,ti->tn', q, az); far = np.hypot(v[..., 0], v[..., 2]); cone = np.maximum(v[..., 2], 0) * .87 + r * .8 + .05
+    for name, in_, ways in (
+        ('face', (v[..., 2] > -.03) & (far < .27) & (np.abs(v[..., 0]) < cone) & (v[..., 1] > -.085 - r) & (v[..., 1] < .06 + r), (((v[..., 1] + .085 + r), -Y * one, .0), ((.06 + r - v[..., 1]), Y * one, .02), ((cone - side * v[..., 0]), X * side * one, .0))),
+        ('lap', (qz > .0) & (qz < .52) & (np.abs(qx) < .15 + .35 * r) & (q[..., 1] < .06) & (q[..., 1] > -.40), ((.15 + .35 * r - side * qx, ax * side, .0), (.07 + .5 * r - q[..., 1], Y * one, .0)))):
+        on = in_.any(1)
+        if not on.any(): continue
+        if name not in seen: seen[name] = np.full(T, -1)
+        mem = seen[name]; need = [np.where(in_, np.maximum(n, 0), 0) for n, _, _ in ways]
+        for x, z in spans(binary_closing(np.pad(on, 8), iterations=4)[8:-8], 1):
+            i = np.flatnonzero(mem[max(0, x - 8):z + 8] >= 0)
+            if len(i): k = np.flatnonzero(mem >= 0); mem[x:z] = mem[k[np.abs(np.arange(x, z)[:, None] - k[None]).argmin(1)]]; continue
+            mem[x:z] = int(np.argmin([n[x:z].max() + .3 * n[x:z].max(1).mean() + b for n, (_, _, b) in zip(need, ways)]))
+        for m, (_, way, _) in enumerate(ways):
+            n = np.where((mem == m)[:, None], need[m], 0); c = n * n; tot = np.maximum(c.sum(1), 1e-12); z = np.maximum(e * e + w * w, .3)
+            pe += way * ((c * n * e / z).sum(1) / tot)[:, None]; pw += way * ((c * n * w / z).sum(1) / tot)[:, None]
+    return pe, pw
 
 def freed(body, o, s, S, u, f, back, ways, rounds):
     """Lays an arm out of whatever it is in, on `ways` round the head where there are any."""
@@ -444,7 +599,7 @@ def freed(body, o, s, S, u, f, back, ways, rounds):
     for r in range(rounds + 1):
         arm.place(r % 6 == 0 or r == rounds)
         if r == rounds: break
-        pe, pw, deep = arm.push(); worst.append(deep.max()); arm.oe += .8 * pe; arm.ow += .8 * pw
+        pe, pw, deep = arm.push(r % 6 == 0); worst.append(deep.max()); arm.oe += .8 * pe; arm.ow += .8 * pw
         if r % 2 == 0 and r < rounds - 14: arm.ease(max(1.6, 7.0 * (1 - r / 30)))
         elif r % 2 == 0 and r < rounds - 2: arm.ease(.8)
     arm.worst = worst; return arm
@@ -500,7 +655,7 @@ def apart(body, o, pair, rounds=44, room=.002):
         both, deep = crossed(body, o, room, memo); worst.append(deep.max())
         if r == 0 and deep.max() < .004: break
         for n, arm in enumerate(pair):
-            pe, pw, _ = arm.push(); arm.oe += .8 * pe + .7 * both[2 * n]; arm.ow += .8 * pw + .7 * both[2 * n + 1]
+            pe, pw, _ = arm.push(r % 6 == 0); arm.oe += .8 * pe + .7 * both[2 * n]; arm.ow += .8 * pw + .7 * both[2 * n + 1]
             if r % 2 == 0 and r < rounds - 12: arm.ease(max(1.5, 5.0 * (1 - r / 20)))
             elif r % 2 == 0 and r < rounds - 2: arm.ease(.8)
     o.crossed = worst
@@ -517,11 +672,12 @@ def lay(body, o, s, S, u, f, h):
             v += ((f[t] - x) * w * w - 2 * z * w * v) * dt / 3; x = x + v * dt / 3
         x = unit(x); lag[t] = x
     lag = np.concatenate([lag[2:], lag[-1:], lag[-1:]])          # a hand is not that late
-    d = lag - f * dot(lag, f)[:, None]; n = np.linalg.norm(d, axis=1); most = .62; d = d * (most * np.tanh(n / most) / np.maximum(n, 1e-6))[:, None]
+    d = lag - f * dot(lag, f)[:, None]; n = np.linalg.norm(d, axis=1); most = .44 if getattr(o, 'plan', None) else .62; d = d * (most * np.tanh(n / most) / np.maximum(n, 1e-6))[:, None]
     way = unit(f + d); v = np.cross(f, way); K = np.zeros((len(f), 3, 3)); K[:, 0, 1], K[:, 0, 2], K[:, 1, 0], K[:, 1, 2], K[:, 2, 0], K[:, 2, 1] = -v[:, 2], v[:, 1], v[:, 2], -v[:, 0], -v[:, 1], v[:, 0]
     bent = np.eye(3) + K + K @ K / (1 + dot(f, way))[:, None, None]
-    # The palm: easy, a little toward the floor.
-    o.g[:, HAND + s] = bent @ fore @ R.from_rotvec(along * SIGN[s] * -np.radians(getattr(o, 'palm', 22.0))).as_matrix()
+    # The palm: easy, a little toward the floor, or where it looks in a picture.
+    roll = o.roll[s] if getattr(o, 'roll', None) else np.full(len(f), 22.0)
+    o.g[:, HAND + s] = bent @ fore @ R.from_rotvec(along * SIGN[s] * -np.radians(roll)[:, None]).as_matrix()
 
 ROUND = .14
 WAYS = [unit(np.array(v, float)) for v in ((0, 0, 1), (0, 1, 0), (1, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 0), (1, 1, 1), (0, 1, -.6), (1, .6, -.6))]
@@ -567,7 +723,7 @@ def push(body, o, s, S, E, W, room, whole=False):
             if g == CHEST and part == 0: continue
             own = np.einsum('tji,tnj->tni', o.g[:, g], p - o.at[:, g][:, None]) + j[g]
             # A hand on a hip lies on it; what is near the hair keeps well off, for that moves.
-            d, n = field(own); d = d - (room + {HIPS: -.004, CHEST: .004, HEAD: .016}[g])
+            least = room + {HIPS: -.004, CHEST: .004, HEAD: .016}[g]; d, n = field(own, least); d = d - least
             in_ = np.maximum(-d, 0); m = in_.max(1); deep = np.maximum(deep, m)
             if not (in_ > 0).any(): continue
             w = in_ ** 2

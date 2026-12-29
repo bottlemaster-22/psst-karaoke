@@ -17,11 +17,22 @@ dark shorts.
 
 **The dances.** AIST++ has the moves of street and jazz dancers in three dimensions, worked out from
 the videos of the AIST Dance Video Database (the videos themselves are not used here). The scripts in
-`dances` picked thirty-one stretches of 16 beats in which nothing went wrong with the tracking and
-nobody goes to the floor, then fitted them to the two figures: weight, steps and directions as
-danced, lengths as modelled, soles on the floor, hits on the beat, and arms and legs out of the
-body, the hair, the clothes and each other. Hair, skirts, tie and straps hang through all of it by
-a simulation that runs once, there; the app plays back what it came to.
+`dances` took thirty-four stretches of 16 beats in which nothing went wrong with the tracking and
+nobody goes to the floor, then fitted them to the two figures: weight and steps as danced, lengths
+as modelled, feet that stand where they stand, and arms and legs out of the body, the hair, the
+clothes and each other. They are changed for a stage as well. Time is bent inside every beat, so
+that a move arrives on it and stops there, and the last picture of a phrase is held; somebody who
+stood sideways half faces the audience; steps are no wider and no deeper than suits the figures; and
+no hand stays before the face or the skirt. In thirteen of them the arms are our own, set beat by
+beat in `plan.py` over the recorded steps, and most of the others end on a picture set there. Hair,
+skirts, tie and straps hang through all of it by a simulation that runs once, there; the app plays
+back what it came to.
+
+What each dance shows and when is said in the head of the `.moves` files, for whoever picks one:
+`kind` (`big`, `groove`, `fast` for quick songs danced at half their beat, `quiet`), `lively`,
+`cues` (the beats on which a hand goes up, points, reaches out and so on), `face` (for each half beat
+whether her face is free and looks ahead), `opens` (how good its first beat is to begin on) and
+`pose`, the beat of the picture it is remembered by. `dances/tell.py` works them out.
 
 - R. Li, S. Yang, D. A. Ross, A. Kanazawa, *AI Choreographer: Music Conditioned 3D Dance Generation
   with AIST++*, ICCV 2021.
@@ -52,6 +63,6 @@ Which means for whoever passes this on or changes it:
 with the two downloads, Python 3, numpy, scipy, pillow and meshoptimizer. What the files hold is
 said in `src/space/dolls.rs` and `src/kinetic/show/singers/model.rs`. The dances after that, with
 [the motion data](https://github.com/google/aistplusplus_dataset/releases/download/v1.0/motions.zip)
-of AIST++ (a quarter of an hour on four cores):
+of AIST++ (about a quarter of an hour on four cores):
 
     python3 dances/bake.py motions.zip
