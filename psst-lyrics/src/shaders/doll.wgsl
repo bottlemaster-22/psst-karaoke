@@ -3,7 +3,7 @@
 // This goes after space.wgsl and uses what is said there.
 
 struct Doll {
-    bones: array<vec4<f32>, 576>, // three rows a bone
+    bones: array<vec4<f32>, 672>, // three rows a bone
     // Which shapes the face takes and how much of each, two a row.
     shapes: array<vec4<f32>, 4>,
     look: vec4<f32>,  // how far gone, how much of the light's colour it takes, its edge, its line
@@ -46,11 +46,13 @@ struct DOut {
     @location(2) look: vec2<f32>,
     @location(3) high: f32,
     @location(4) @interpolate(flat) kind: u32,
+    @location(5) comb: vec4<f32>, // which way its hair falls, and which strand it is
 };
 
 struct Bent {
     world: vec3<f32>,
     normal: vec3<f32>,
+    fall: vec3<f32>, // what was straight down as it was made
 };
 
 // How far the face's shapes take one of its corners.
@@ -78,6 +80,7 @@ fn bent(in: DIn, way: vec3<f32>) -> Bent {
     var out: Bent;
     out.world = vec3<f32>(dot(r0, p), dot(r1, p), dot(r2, p));
     out.normal = normalize(vec3<f32>(dot(r0.xyz, way), dot(r1.xyz, way), dot(r2.xyz, way)) + vec3<f32>(0.0, 0.0, 1e-6));
+    out.fall = -vec3<f32>(r0.y, r1.y, r2.y);
     return out;
 }
 
@@ -91,6 +94,7 @@ fn vs_doll(in: DIn) -> DOut {
     out.look = in.look;
     out.high = in.pos.y;
     out.kind = u32(in.nrm.w * 127.0 + 0.5);
+    out.comb = vec4<f32>(at.fall, in.pos.x + in.pos.z * 0.7);
     return out;
 }
 
@@ -117,6 +121,7 @@ fn vs_line(in: DIn) -> DOut {
     out.look = in.look;
     out.high = in.pos.y;
     out.kind = u32(in.nrm.w * 127.0 + 0.5);
+    out.comb = vec4<f32>(at.fall, in.pos.x + in.pos.z * 0.7);
     return out;
 }
 
@@ -174,8 +179,14 @@ fn fs_doll(in: DOut) -> @location(0) vec4<f32> {
         dark = vec3<f32>(0.84, 0.56, 0.56);
     }
     if (in.kind == SKIN) { dark = vec3<f32>(0.8, 0.5, 0.5); }
-    if (in.kind == HAIR) { dark = vec3<f32>(0.5, 0.42, 0.62); }
-    var lit = smoothstep(edge_ - 0.05, edge_ + 0.05, dot(m, l));
+    var soft = 0.05;
+    if (in.kind == HAIR) {
+        // Light goes over into shade softly on it, and further down it keeps more of its colour.
+        dark = mix(vec3<f32>(0.6, 0.6, 0.76), vec3<f32>(0.5, 0.45, 0.64), smoothstep(0.7, 1.4, in.high));
+        edge_ = 0.04;
+        soft = 0.32;
+    }
+    var lit = smoothstep(edge_ - soft, edge_ + soft, dot(m, l));
     if (in.kind == DRAWN) { lit = 1.0; }
     if (inside) {
         lit = 0.0;
@@ -191,10 +202,18 @@ fn fs_doll(in: DOut) -> @location(0) vec4<f32> {
 
     let nv = sat(dot(n, v));
     if (in.kind == HAIR) {
-        // A band of light round the crown.
-        let h = normalize(v + vec3<f32>(0.0, 0.7, 0.0) + l * 0.25);
-        let band = smoothstep(0.95, 0.985, dot(n, h));
-        c = c + (paint * 0.8 + 0.12) * band * doll.paint.y * (0.3 + 0.7 * lit);
+        // Light lies across the hair where it bends away from the eye: a ring round the crown and
+        // a band on each curve of a tail, a little higher on one strand than on the next.
+        let t = normalize(in.comb.xyz - n * dot(in.comb.xyz, n) + vec3<f32>(0.0, -1e-4, 0.0));
+        let h = normalize(v + vec3<f32>(0.0, 0.75, 0.0) + l * 0.35);
+        let s = in.comb.w;
+        let strand = 0.6 * sin(s * 310.0) + 0.4 * sin(s * 137.0 + 1.7);
+        let off = dot(t, h) + 0.02 + 0.055 * strand;
+        let wide = 0.8 + 0.2 * strand;
+        let band = exp(-off * off * 70.0 / wide) * smoothstep(0.15, 0.6, dot(n, h));
+        let down = smoothstep(0.35, 1.25, in.high);
+        c = c * mix(vec3<f32>(0.74, 0.82, 0.94), vec3<f32>(1.0), down);
+        c = c + (paint * 0.9 + 0.13) * band * doll.paint.y * (0.25 + 0.75 * down) * (0.35 + 0.65 * lit) * select(1.0, 0.3, turned);
     }
     if (in.kind == SHINY) {
         let shine = smoothstep(0.93, 0.98, dot(n, normalize(l + v)));
@@ -205,7 +224,8 @@ fn fs_doll(in: DOut) -> @location(0) vec4<f32> {
         // edge, and would be nothing but light.
         let back = normalize(vec3<f32>(-l.x, 0.28, -l.z));
         let much = select(1.0, 0.8 - 0.45 * smoothstep(0.3, 0.65, v.y), in.kind == FACE);
-        let edge = smoothstep(0.5, 0.64, (1.0 - nv) * (0.6 + 0.55 * dot(n, back)) * much);
+        let rim = (1.0 - nv) * (0.6 + 0.55 * dot(n, back)) * much;
+        let edge = select(smoothstep(0.5, 0.64, rim), 0.85 * smoothstep(0.4, 0.8, rim), in.kind == HAIR);
         c = c + g.rim.rgb / max(max(g.rim.r, max(g.rim.g, g.rim.b)), 0.05) * edge * doll.look.z * (0.3 + 0.7 * paint);
     }
     c = c + paint * doll.aura.w * (0.4 + 0.6 * g.beat.z * g.song.z);

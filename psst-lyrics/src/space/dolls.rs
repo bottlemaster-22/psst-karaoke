@@ -12,7 +12,7 @@ use crate::shaders;
 /// The most figures of one frame.
 pub const MOST: usize = 4;
 /// The most bones of one of them.
-pub const BONES: usize = 192;
+pub const BONES: usize = 224;
 
 /// What `doll.wgsl` knows of a figure.
 #[repr(C)]

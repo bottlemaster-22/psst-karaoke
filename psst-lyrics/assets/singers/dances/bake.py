@@ -11,19 +11,28 @@ ORDER=[HIPS,SPINE,CHEST,NECK,HEAD,CLAV,CLAV+1,ARM,ARM+1,FORE,FORE+1,HAND,HAND+1,
 UP={SPINE:HIPS,CHEST:SPINE,NECK:CHEST,HEAD:NECK,CLAV:CHEST,CLAV+1:CHEST,ARM:CLAV,ARM+1:CLAV+1,FORE:ARM,FORE+1:ARM+1,HAND:FORE,HAND+1:FORE+1,THIGH:HIPS,THIGH+1:HIPS,SHIN:THIGH,SHIN+1:THIGH+1,FOOT:SHIN,FOOT+1:SHIN+1,TOE:FOOT,TOE+1:FOOT+1}
 EASY=np.array([.25,.26,.34,.40,.46]); OPEN=np.array([-.10,.03,.04,.07,.11])
 
+def front(b,chains):
+    """Which way is off her head for each of some chains."""
+    return unit((np.array([c['tip'] for c in chains])-b.joint[HEAD])*[1,0,1])
+
 def sets(b):
     """What hangs on her or him, tie by tie, and how each kind of it moves."""
     kind=lambda k:[c for c in b.chains if c['kind']==k]; arms=['upper0','fore0','hand0','upper1','fore1','hand1']; out=[]
     if kind('tail'):
-        out.append(('tail',Set(b,kind('tail'),HEAD,g=7.0,drag=.1,fast=.3,lid=.3,part=26.0,wall=.075,swift=10.0,slip=1.2,behind=3.0,even=True,firm=1.6,keep=1.0,hold=lambda u:2.4+26*np.exp(-u/.10),bend=lambda i:[48,30,24][min(i,2)],thick=lambda u:.03+.022*smooth(u/.5),near=.03,meets=['head','chest','skirt']+arms,ties=[(0,1),(1,2),(2,0),(3,4),(4,5),(5,3)],tie=lambda u:.6-.4*u,flat=[(0,1,2),(3,4,5)],lie=lambda u:.16-.06*u,visc=.01,wind=1.0,legs=True)))
-        out.append(('fringe',Set(b,kind('fringe'),HEAD,g=4.0,drag=2.0,hold=lambda u:34-8*u,bend=lambda i:7,thick=lambda u:.012+0*u,meets=[],visc=.02,wind=.6)))
-        out.append(('tie',Set(b,kind('tie'),CHEST,g=9.0,drag=2.4,hold=lambda u:12-5*u,bend=lambda i:[20,14,14][i],thick=lambda u:.012+0*u,meets=['chest','waist']+arms,visc=.03,wind=.4)))
+        out.append(('tail',Tails(b,g=7.5,drag=lambda u:.06+.25*u**2,fast=lambda u:.04+.25*u**2,stiff=lambda u:.17+.16*np.exp(-u/.15),held=14.0,bend=lambda u:np.radians(18-7*smooth((u-.5)/.4)),floor=.86,ties=lambda u:3.5+70*np.exp(-np.maximum(u-.28,0)/.09),opens=2.2,reach=lambda u:.012+.17*smooth((u-.3)/.7),
+            thick=lambda u:.036-.012*smooth((u-.6)/.4),wind=lambda u:.72*smooth(u/.45),waves=[(.55,3.1,.9),(.45,4.7,.55),(.3,1.9,1.3)],apart=1.3,quiet=.6,goes=lambda u:.6-.1*u,rides=.5,lid=.45,heavy=50.0,behind=2.0,follows=4.0,swift=8.5,roof=.05,hurry=.15,falls=.22,visc=.012,clear=.19,slip=1.2,fold=lambda u:np.radians(25-4*smooth((u-.55)/.35)),loose=np.array([.75,1.25,.9,1.15,1.2,.8,1.1,.9]),meets=['head','chest','skirt','boot0','boot1']+arms)))
+        out.append(('fringe',Sway(b,kind('fringe'),HEAD,g=5.0,made=1.0,firm=26.0,feels=.7,beats=2.2,dies=.2,most=np.radians(9),out=front(b,kind('fringe')),least=.01,share=lambda u:.4+.8*u,late=1.0,apart=.15)))
+        out.append(('tie',Sway(b,kind('tie'),CHEST,g=9.0,made=1.0,firm=14.0,feels=.7,beats=1.5,dies=.22,most=np.radians(24),out=Z,least=.02,share=lambda u:.15+1.15*u,late=2.2,apart=0)))
+        for s in range(2):
+            out.append((f'sleeve{s}',Sway(b,[c for c in kind('sleeve') if c['parent']==FORE+s],FORE+s,g=6.0,made=.4,firm=20.0,feels=.45,beats=2.3,dies=.28,most=np.radians(17),share=lambda u:.2+u,late=1.5,apart=.12)))
     else:
-        out.append(('fringe',Set(b,kind('fringe'),HEAD,g=4.0,drag=2.0,hold=lambda u:30-10*u,bend=lambda i:9,thick=lambda u:.012+0*u,meets=[],visc=.02,wind=.6)))
-        out.append(('lock',Set(b,kind('lock'),HEAD,g=5.0,drag=1.6,hold=lambda u:26-12*u,bend=lambda i:12,thick=lambda u:.012+0*u,meets=['head','chest'],visc=.02,wind=.6)))
-        out.append(('drill',Set(b,kind('drill'),HEAD,g=6.0,drag=1.0,hold=lambda u:20-8*u,bend=lambda i:16,thick=lambda u:.03+0*u,meets=['head','chest'],visc=.02,wind=.5)))
-    out.append(('skirt',Set(b,kind('skirt'),HIPS,g=8.0,drag=2.2,hold=lambda u:30-13*u,bend=lambda i:40,thick=lambda u:.012+.02*smooth(u/.5),meets=['waist','thigh0','thigh1','hand0','hand1','fore0','fore1'],ties=[(k,(k+1)%12) for k in range(12)],tie=lambda u:.5+0*u,visc=.05,wind=.3,most=.075)))
-    if kind('strap'): out.append(('strap',Set(b,kind('strap'),kind('strap')[0]['parent'],g=9.0,drag=2.4,hold=lambda u:13-5*u,bend=lambda i:18,thick=lambda u:.014+0*u,near=.02,meets=['waist','hand0','hand1'],ties=[(0,1)],tie=lambda u:.5+0*u,visc=.03,wind=.3,legs=True)))
+        out.append(('fringe',Sway(b,kind('fringe'),HEAD,g=5.0,made=1.0,firm=26.0,feels=.7,beats=2.2,dies=.2,most=np.radians(9),out=front(b,kind('fringe')),least=.01,share=lambda u:.4+.8*u,late=1.0,apart=.15)))
+        for s in range(2):
+            out.append((f'lock{s}',Sway(b,kind('lock')[s:s+1],HEAD,g=6.0,made=1.0,firm=22.0,feels=.6,beats=1.9,dies=.2,most=np.radians(17),out=X*(1-2*s),least=.05,share=lambda u:.3+.85*u,late=1.5,apart=.1)))
+            out.append((f'drill{s}',Sway(b,kind('drill')[s:s+1],HEAD,g=6.0,made=1.0,firm=16.0,feels=1.0,beats=2.0,dies=.11,most=np.radians(34),out=X*(1-2*s),least=.14,share=lambda u:.4+.8*u,late=.9,apart=.1)))
+            out.append((f'sleeve{s}',Sway(b,[c for c in kind('sleeve') if c['parent']==FORE+s],FORE+s,g=6.0,made=.4,firm=20.0,feels=.45,beats=2.5,dies=.28,most=np.radians(13),share=lambda u:.35+.75*u,late=1.5,apart=0)))
+    out.append(('skirt',Bell(b,kind('skirt'),g=6.0,firm=34.0,feels=.8,leans=np.radians(10),leans_in=np.radians(3),beats=1.7,dies=.24,turns=1.5,trails=.022,stays=.45,lag=np.radians(15),falls=9.0,along=.35,most=.075,thick=lambda u:.012+.02*smooth(u/.5),meets=['thigh0','thigh1','hand0','hand1','fore0','fore1'])))
+    if kind('strap'): out.append(('strap',Sway(b,kind('strap'),kind('strap')[0]['parent'],g=9.8,made=0.0,firm=3.0,feels=.5,beats=1.5,dies=.28,most=np.radians(70),share=lambda u:.5+.6*u,late=1.2,apart=.1,meets=['legs'])))
     return out
 
 def fingers(b,o,s):
@@ -71,7 +80,11 @@ def hung(job):
     for tag,s in sets(b):
         if which and tag not in which: continue
         if tag=='strap': continue
-        x=run(b,mv,s,things); held=np.broadcast_to(mv_turn(mv,s.bone)[:,:,None],x.shape[:3]+(3,3)); out[tag]=(x,turns(x.astype(float),s.link,held))
+        if tag=='tail': out[tag]=settled(flow(b,mv,s,things),s,mv_turn(mv,HEAD)); continue
+        held=np.broadcast_to(mv_turn(mv,s.bone)[:,:,None],(mv.n,len(fits),s.C,3,3))
+        if isinstance(s,Bell): x=ringing(b,mv,s,things)
+        else: x=swaying(b,mv,s,mv.at[:,:,s.bone][:,:,None]+np.einsum('tnij,cj->tnci',held[:,:,0],s.rest[:,0]-s.joint),held)
+        out[tag]=(x,turns(x.astype(float),s.link,held))
     for tag,s in sets(b):
         if tag!='strap': continue
         # They are tied to the skirt and not to a bone.
@@ -79,23 +92,18 @@ def hung(job):
         base=mv_turn(mv,HIPS).copy()
         for i in range(li+1): base=base@own[:,:,i]
         roots=sk[:,:,ci,li][:,:,None]+np.einsum('tnij,cj->tnci',base,s.rest[:,0]-s.joint); qq=np.broadcast_to(base[:,:,None],roots.shape[:3]+(3,3))
-        def held(t,roots=roots,qq=qq):
-            i=min(int(t),len(roots)-2); f=t-i; return roots[i]*(1-f)+roots[i+1]*f, qq[i]*(1-f)+qq[i+1]*f
-        x=run(b,mv,s,things,held=held); out[tag]=(x,turns(x.astype(float),s.link,qq))
+        x=swaying(b,mv,s,roots,qq); out[tag]=(x,turns(x.astype(float),s.link,qq))
     res=[]
     for i,o in enumerate(fits):
         T=len(o.at); g=np.tile(np.eye(3),(T,len(b.joint)-CORE,1,1))
         for tag,s in sets(b):
             if tag not in out: continue
+            if tag=='tail':
+                for q,own in out[tag][0].items(): g[:,q-CORE]=own[mv.lead:mv.lead+T,i]
+                continue
             _,own=out[tag]
             for c,ch in enumerate(s.chains):
-                bones=[q for x in (ch if isinstance(ch,list) else [ch]) for q in range(x['first'],x['first']+x['count'])]
-                for l,q in enumerate(bones):
-                    r=own[mv.lead:mv.lead+T,i,c,l]
-                    # A drill hangs on the head by itself: what turned the lock above it is its own too.
-                    if isinstance(ch,list) and q==ch[1]['first']:
-                        for u in reversed(range(l)): r=own[mv.lead:mv.lead+T,i,c,u]@r
-                    g[:,q-CORE]=r
+                g[:,ch['first']-CORE:ch['first']+ch['count']-CORE]=own[mv.lead:mv.lead+T,i,c]
         res.append(g)
     return res
 def mv_turn(mv,bone): return matrix(mv.q[:,:,bone])

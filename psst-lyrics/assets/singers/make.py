@@ -22,6 +22,8 @@ from meshoptimizer._loader import lib
 from PIL import Image, ImageDraw
 from scipy.interpolate import CubicSpline
 from scipy.ndimage import distance_transform_edt
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from glb import Glb, turned, unit
@@ -184,7 +186,7 @@ def miku(path):
     hands = hand_axes(f, pieces["hands"], scale)
 
     # Joints for what had none: her tails, her fringe, her skirt and her tie.
-    tails = [Tail(f, i, pieces["Vert.011"]["at"], [place(np.array([middle + k * x, y, z])) for x, y, z in TAIL]) for i, k in enumerate((1, -1))]
+    tails = [Tail(f, i, pieces["Vert.011"]) for i in range(2)]
     fringe = {}
     for i, names in enumerate((("Vert.008",), ("Vert.009",), ("Vert.005", "Vert.013"), ("Vert.006", "Vert.010", "Vert.021"), ("Vert.004", "Vert.007", "Vert.012"))):
         v = np.concatenate([pieces[n]["at"] for n in names])
@@ -194,29 +196,28 @@ def miku(path):
         first = f.chain("fringe", i, HEAD, [np.array([*around(y)[:1], y, around(y)[2]]) for y in ends])
         fringe.update({n: (first, ends) for n in names})
     skirt = Skirt(f, pieces["skirt"]["at"], [place(np.array([middle, y, 0.0]))[1] for y in (352.0, 282.0)])
-    tie = f.chain("tie", 0, CHEST, [place(np.array([middle + x, y, z])) for x, y, z in ((0, 464, 40), (-1, 426, 50), (-1.5, 388, 51), (-1.5, 350, 47))])
+    v = pieces["bluetie"]["at"]
+    ends = [v[np.abs(v[:, 1] - y) < 0.035].mean(0) * [1, 0, 1] + [0, y, 0] for y in (1.292, 1.235, 1.157, 1.072, 0.982)]
+    tie = f.chain("tie", 0, CHEST, ends)
+    sleeves = Sleeves(f, pieces["armwarmers"]["at"], 4, (0.3, 0.68, 1.04))
     chain = {c["first"]: c for c in f.chains}
 
     names = {CLOTH: ("bluetie", "ribbonbelt", "shirt"), SHELL: ("armwarmers", "skirt"), DRAWN: ("EYEBALL", "EYEBROW", "EYELASH", "EYELID"), SHINY: ("13", "Sphere.002", "Vert", "Vert.022", "tiepin", "tiepin1"), SKIN: ("hands", "BODY")}
     kinds = {n: k for k, group in names.items() for n in group}
     bones = f.bones()
     for name, p in pieces.items():
-        v, w = p["at"], dense(p, bones, to)
+        v, normal, uv, w, tris, shapes = p["at"], p["normal"], p["uv"], dense(p, bones, to), p["tris"], {}
+        if name == "armwarmers":
+            v, normal, uv, w, tris = ruled((v, normal, uv, w), tris, sleeves.down, (0.2, 0.43, 0.56, 0.8))
+        if name == "bluetie":
+            v, normal, uv, w, tris = ruled((v, normal, uv, w), tris, lambda v: v[:, 1], (1.18, 1.137, 1.096, 1.043))
         n = len(v)
         rows = np.arange(n)
         kind = np.full(n, kinds.get(name, HAIR))
         line = np.full(n, {HAIR: 0.8, DRAWN: 0.0}.get(kinds.get(name, HAIR), 1.0))
-        tris, uv, normal, shapes = p["tris"], p["uv"], p["normal"], {}
         if name == "Vert.011":
-            # Finer, so that it can bend.
-            for _ in range(2):
-                v, normal, uv, tris = halved(v, normal, uv, tris)
-            w = np.zeros((len(v), bones))
-            rows = np.arange(len(v))
+            v, normal, uv, tris, w = Tail.both(tails, bones)
             kind, line = np.full(len(v), HAIR), np.full(len(v), 0.8)
-            for i in range(2):
-                own = (v[:, 0] > 0) == (i == 0)
-                tails[i].weigh(w, rows[own], v[own])
         elif name in fringe:
             first, ends = fringe[name]
             c = chain[first]
@@ -246,6 +247,8 @@ def miku(path):
             w = hands(v, w)
         if name in ("BODY", "armwarmers", "hands"):
             w = twisted(f, v, w, name == "armwarmers")
+        if name == "armwarmers":
+            w = sleeves.weights(v, w)
         if name == "BODY":
             high = v[:, 1] > place(np.array([middle, 484.0, 0.0]))[1]
             front = v[:, 2] > place(np.array([middle, 0.0, 2.0]))[2]
@@ -313,68 +316,253 @@ def stood(g, name, p):
     return off + (m * s) @ turn.T, unit((unit(p["normal"] / k) @ turn) / s @ turn.T)
 
 
-def halved(at, normal, uv, tris):
-    """Each triangle as four."""
-    edges = np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
-    each, which = np.unique(edges, axis=0, return_inverse=True)
-    which = which.reshape(3, -1) + len(at)
-    middle = lambda x: np.concatenate([x, x[each].mean(1)])
-    a, b, c = tris.T
-    ab, bc, ca = which
-    fine = np.concatenate([np.stack(t, 1) for t in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
-    return middle(at), unit(middle(normal)), middle(uv), fine
+def parted(each, tris, over, where=None):
+    """Cuts triangles, or those of `where`, along the line on which `over` is nothing: it has a
+    number for every corner. A new corner has what is due to it of the two it lies between."""
+    over = np.where(np.abs(over) < 1e-7, 0.0, over)
+    out, new, edges = [], [], {}
+
+    def between(a, b):
+        a, b = min(a, b), max(a, b)
+        if (a, b) not in edges:
+            edges[a, b] = len(each) + len(new)
+            new.append(each[a] + (each[b] - each[a]) * over[a] / (over[a] - over[b]))
+        return edges[a, b]
+
+    for t, cut in zip(tris, np.ones(len(tris), bool) if where is None else where):
+        s = np.sign(over[t])
+        if not cut or s.min() >= 0 or s.max() <= 0:
+            out.append(t)
+        elif (s == 0).any():
+            a, b, c = np.roll(t, -int(np.argmin(np.abs(s))))
+            m = between(b, c)
+            out += [(a, b, m), (a, m, c)]
+        else:
+            # The one that is alone on its side, and the two others.
+            a, b, c = np.roll(t, -int(np.argmax(s != np.sign(s.sum()))))
+            m, n = between(a, b), between(a, c)
+            out += [(a, m, n), (m, b, c), (m, c, n)]
+    return np.concatenate([each, np.reshape(new, (-1, each.shape[1]))]), np.array(out)
 
 
-# Where the middle of a tail runs, in the units of the download.
-TAIL = [(40, 553, -20), (60, 500, -33), (70, 440, -41), (83, 380, -49), (97, 318, -58), (111, 255, -65), (121, 192, -71), (117, 128, -68), (98, 58, -62)]
+def ruled(each, tris, far, stops):
+    """More rows of corners across a piece, so that it can bend there: one wherever `far` of a
+    place is one of `stops`. `each` are tables with a row a corner, the places first."""
+    wide = np.cumsum([x.shape[1] for x in each])[:-1]
+    each = np.concatenate(each, 1)
+    for s in stops:
+        each, tris = parted(each, tris, far(each[:, :3]) - s)
+    return *np.split(each, wide, 1), tris
 
 
 class Tail:
-    """One of her two tails: strands side by side round its middle, so that it can fan out, roll
-    and fall in on itself, each with joints all the way down."""
+    """One of her two tails. It came as one closed pipe. Down to her elbows it stays one, with
+    joints down its middle. From there on it is cut lengthwise into locks that lie together as
+    they were made, and strands of joints run down among them: so it opens like a fan."""
 
-    STRANDS, LINKS = 3, 14
+    TRUNK, STRANDS, LINKS = 4, 4, 9
+    WHOLE = 0.46
+    # In turns round the pipe, from its outer side over its back: where the strands run, and where
+    # one lock ends and the next begins, with how much further down those two come apart.
+    AROUND = (0.02, 0.27, 0.52, 0.77)
+    SLITS = ((0.07, 0.05), (0.2, 0.0), (0.35, 0.12), (0.48, 0.04), (0.62, 0.18), (0.74, 0.02), (0.92, 0.1))
+    ENDS = np.array([s for s, _ in SLITS] + [SLITS[0][0] + 1])
+    # What there is for each corner while it is cut: its place, its normal, where in the picture it
+    # looks; how far down the pipe it is, how far to its outer side and how far to its back.
+    AT, NORMAL, LOOK, DOWN, OFF = slice(0, 3), slice(3, 6), slice(6, 8), 8, slice(9, 11)
 
-    def __init__(self, f, side, at, line):
-        self.f, self.sign = f, 1 - 2 * side
-        line = np.array(line)
+    def __init__(self, f, side, piece):
+        self.f, self.side, self.sign = f, side, 1 - 2 * side
+        at, tris = piece["at"], piece["tris"]
+        tris = tris[(at[tris][:, :, 0] * self.sign > 0).all(1)]
+        # A few thin ends hang beside the pipe. They are open at their edges.
+        place = welded(at)
+        edges = np.sort(place[np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])], axis=1)
+        each, count = np.unique(edges, axis=0, return_counts=True)
+        rim, busy = np.unique(each[count == 1]), np.bincount(place[tris].ravel())
+        rim = np.isin(place, rim[busy[rim] < 5]) & (at[:, 1] < 1.5)
+        beside = rim[tris].any(1)
+        self.each = np.concatenate([at, piece["normal"], piece["uv"], np.zeros((len(at), 3))], 1)
+        self.pipe, self.beside = tris[~beside], tris[beside]
+        self.find(at[self.pipe])
+        self.each[:, self.DOWN :] = self.seen(at)
+        self.hang()
+
+    def find(self, corners):
+        """The middle of the pipe, from where it is tied to its tip."""
+        line = [np.array([0.112 * self.sign, 1.553, -0.081])]
+        for y in np.arange(1.48, 0.19, -0.04):
+            # What a level plane cuts out of each triangle.
+            a, b = corners[:, [0, 1, 2]], corners[:, [1, 2, 0]]
+            k = (y - a[..., 1]) / np.where(a[..., 1] == b[..., 1], np.inf, b[..., 1] - a[..., 1])
+            hit = (k > 0) & (k < 1)
+            two = hit.sum(1) == 2
+            ends = (a + (b - a) * k[..., None])[two][hit[two]].reshape(-1, 2, 3)
+            line.append(np.average(ends.mean(1), axis=0, weights=np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)))
+        flat = corners.reshape(-1, 3)
+        self.tip = flat[flat[:, 1].argmin()]
+        line = np.array([*line, self.tip])
         far = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
-        t = np.linspace(0, far[-1], self.LINKS + 1)
-        self.middle = np.stack([CubicSpline(far, line[:, k])(t) for k in range(3)], 1)
-        own = at[at[:, 0] * self.sign > 0]
-        # How far it reaches to the side and to the back round each joint.
-        wide = []
-        for p in self.middle:
-            near = own[np.abs(own[:, 1] - p[1]) < 0.09]
-            wide.append(np.percentile(np.abs(near[:, [0, 2]] - p[[0, 2]]), 80, axis=0))
-        wide = np.array(wide)
-        self.wide = np.stack([np.convolve(np.pad(wide[:, k], 2, "edge"), np.ones(5) / 5, "valid") for k in range(2)], 1)
-        self.first = []
-        for k in range(self.STRANDS):
-            way = np.pi / 2 + 2 * np.pi * k / self.STRANDS
-            off = 0.6 * self.wide * np.array([np.cos(way) * self.sign, np.sin(way)])
-            off[0] *= 0.5
-            self.first.append(f.chain("tail", side * self.STRANDS + k, HEAD, self.middle + np.stack([off[:, 0], 0 * off[:, 0], off[:, 1]], 1)))
+        self.long, self.down = far[-1], np.linspace(0, far[-1], 600)
+        rough = CubicSpline(far, line)(self.down)
+        even = lambda x: np.convolve(np.pad(x, 20, "reflect", reflect_type="odd"), np.ones(41) / 41, "valid")
+        self.line = np.stack([even(x) for x in rough.T], 1)
+        self.way = unit(np.gradient(self.line, axis=0))
+        self.back = unit(np.array([0.0, 0.0, -1.0]) + self.way * self.way[:, 2:])
+        self.out = np.cross(self.way, self.back) * self.sign
 
-    def weigh(self, w, rows, v):
-        """A corner goes with the two strands it lies between, and with two joints of each."""
-        high = self.middle[:, 1]
-        t = np.interp(-v[:, 1], -high, np.arange(len(high)))
-        t = np.where(v[:, 1] > high[0], -0.4 * smooth((v[:, 1] - high[0]) / 0.034), t)
-        i = np.clip(t, 0, self.LINKS)
-        c = np.stack([np.interp(i, np.arange(len(high)), self.middle[:, k]) for k in (0, 2)], 1)
-        r = np.stack([np.interp(i, np.arange(len(high)), self.wide[:, k]) for k in range(2)], 1)
-        q = (v[:, [0, 2]] - c) / r
-        turn = ((np.arctan2(q[:, 1], q[:, 0] * self.sign) - np.pi / 2) / (2 * np.pi / self.STRANDS)) % self.STRANDS
-        low = np.floor(turn).astype(int) % self.STRANDS
-        k = smooth(turn - np.floor(turn))
-        for which, share in ((low, 1 - k), ((low + 1) % self.STRANDS, k)):
-            for j, first in enumerate(self.first):
-                s = which == j
-                chain = next(c for c in self.f.chains if c["first"] == first)
-                a, b, x, y = along(chain, t[s])
-                spread(w, rows[s], a, x * share[s])
-                spread(w, rows[s], b, y * share[s])
+    def seen(self, v):
+        """How far down the pipe corners are, how far to its outer side and how far to its back."""
+        i = cKDTree(self.line).query(v)[1]
+        off = v - self.line[i]
+        seen = np.stack([self.down[i] + (off * self.way[i]).sum(1), (off * self.out[i]).sum(1), (off * self.back[i]).sum(1)], 1)
+        # The tip is of all sides.
+        seen[np.linalg.norm(v - self.tip, axis=1) < 0.004] = [self.long, 0, 0]
+        return seen
+
+    def at(self, down, turn=None, much=1.0):
+        """The middle of the pipe that far down, or `much` of the way from there to its outside."""
+        i = np.searchsorted(self.down, down).clip(0, len(self.down) - 1)
+        if turn is None:
+            return self.line[i]
+        off = self.wide[i] * np.stack([np.cos(2 * np.pi * turn), np.sin(2 * np.pi * turn)], -1) * np.expand_dims(much, -1)
+        return self.line[i] + self.out[i] * off[..., :1] + self.back[i] * off[..., 1:]
+
+    def hang(self):
+        """Joints: down the middle first, then in strands side by side."""
+        seen = self.each[np.unique(self.pipe), self.DOWN :]
+        some = self.down[::20]
+        wide = np.array([np.percentile(np.abs(seen[np.abs(seen[:, 0] - s) < 0.12, 1:]), 80, axis=0) for s in some])
+        self.wide = np.stack([np.interp(self.down, some, np.convolve(np.pad(x, 2, "edge"), np.ones(5) / 5, "valid")) for x in wide.T], 1)
+        self.stops = [np.linspace(0, self.WHOLE, self.TRUNK + 1), np.linspace(self.WHOLE, self.long, self.LINKS + 1)]
+        self.chains = [self.f.chain("tail", self.side, HEAD, self.at(self.stops[0]))]
+        end = self.chains[0] + self.TRUNK - 1
+        for k, turn in enumerate(self.AROUND):
+            # All of them end in the one tip.
+            much = 0.55 * smooth((self.long - self.stops[1]) / 0.25)
+            self.chains.append(self.f.chain("strand", self.side * self.STRANDS + k, end, self.at(self.stops[1], turn, much)))
+
+    def cut(self):
+        """All of it, in rings that can bend and, further down, in locks: closed ones, each with
+        walls of its own that lie against those beside it."""
+        used, tris = np.unique(self.pipe, return_inverse=True)
+        each, tris = self.each[used], tris.reshape(-1, 3)
+        rings = np.concatenate([np.arange(0.05, self.WHOLE - 0.02, 0.0455), np.arange(self.WHOLE, self.long - 0.13, 0.037)])
+        loose, thin = self.each, self.beside
+        for s in rings:
+            each, tris = parted(each, tris, each[:, self.DOWN] - s)
+            loose, thin = parted(loose, thin, loose[:, self.DOWN] - s)
+        for k, turn in enumerate(self.ENDS[:-1]):
+            c, s = np.cos(2 * np.pi * turn), np.sin(2 * np.pi * turn)
+            ahead, over = each[:, self.OFF] @ [c, s], each[:, self.OFF] @ [-s, c]
+            # The first of them runs all the way down, for what counts round the pipe to begin at.
+            low = each[tris, self.DOWN].min(1) > (self.WHOLE - 1e-4 if k else -1)
+            each, tris = parted(each, tris, over, low & (ahead[tris].min(1) >= -1e-9))
+        # The lock a triangle is of; the tip does not say.
+        off = each[tris][:, :, self.OFF]
+        far = np.linalg.norm(off, axis=2, keepdims=True)
+        mid = (off / np.maximum(far, 1e-9)).sum(1)
+        first = self.ENDS[0]
+        lock = np.searchsorted(self.ENDS, first + (np.arctan2(mid[:, 1], mid[:, 0]) / (2 * np.pi) - first) % 1, "right") - 1
+        own, which = np.unique(np.stack([tris.ravel(), np.repeat(lock, 3)], 1), axis=0, return_inverse=True)
+        each, tris, lock = each[own[:, 0]], which.reshape(-1, 3), own[:, 1]
+        # What is on a slit is at the end of its own lock and not at the other end of the count.
+        low, high = self.ENDS[lock], self.ENDS[lock + 1]
+        turn = np.arctan2(each[:, 10], each[:, 9]) / (2 * np.pi)
+        turn = turn - np.round(turn - (low + high) / 2)
+        turn = np.where((each[:, self.OFF] == 0).all(1), (low + high) / 2, np.clip(turn, low, high))
+        # A hair's breadth between them, or a coarser cut could not tell them apart.
+        edge = (np.minimum(turn - low, high - turn) < 1e-6) & (each[:, self.DOWN] > self.WHOLE + 1e-6)
+        to = self.at(each[:, self.DOWN], (low + high) / 2, 0.8) - each[:, self.AT]
+        each[edge, self.AT] += unit(to[edge]) * (0.0005 * smooth((each[edge, self.DOWN : self.DOWN + 1] - self.WHOLE) / 0.1))
+        parts = [(each, tris, lock, turn)]
+        for k in range(len(self.SLITS)):
+            s = lock == k
+            parts.append(self.walls(each[s], turn[s], k, [*rings[rings > self.WHOLE - 1e-6], self.long]))
+        parts += self.thin(loose, thin, each, lock)
+        start = np.cumsum([0, *(len(p[0]) for p in parts)])
+        tris = np.concatenate([p[1] + n for p, n in zip(parts, start)])
+        each, lock, turn = (np.concatenate([p[k] for p in parts]) for k in (0, 2, 3))
+        return each, tris, lock, turn
+
+    def thin(self, each, tris, pipe, lock):
+        """The ends that hang beside the pipe, each with the lock it comes out of."""
+        parts = []
+        used, tris = np.unique(tris, return_inverse=True)
+        each, tris = each[used], tris.reshape(-1, 3)
+        place = welded(each[:, self.AT])
+        count, which = connected_components(coo_matrix((np.ones(tris.size), (place[tris].ravel(), place[np.roll(tris, 1, 1)].ravel())), (place.max() + 1,) * 2), directed=False)
+        for one in range(count):
+            own = which[place] == one
+            top = each[own][each[own, 1].argmax(), self.AT]
+            k = lock[np.linalg.norm(pipe[:, self.AT] - top, axis=1).argmin()]
+            back = np.cumsum(own) - 1
+            parts.append((each[own], back[tris[own[tris[:, 0]]]], np.full(own.sum(), k), np.full(own.sum(), self.ENDS[k : k + 2].mean())))
+        return parts
+
+    def walls(self, each, turn, lock, rings):
+        """What closes a lock on its inside: from both of its edges to a line further in."""
+        low, high = self.ENDS[lock : lock + 2]
+        mid = (low + high) / 2
+        deep = self.at(np.array(rings), mid, 0.3 * smooth((self.long - np.array(rings)) / 0.2))
+        deep[-1] = self.tip
+        out, tris = [], []
+        for edge in (low, high):
+            own = each[(np.abs(turn - edge) < 1e-6) & (each[:, self.DOWN] > rings[0] - 1e-6) | (each[:, self.DOWN] == self.long)]
+            own = own[np.unique(np.round(own[:, self.DOWN], 6), return_index=True)[1]]
+            inner = own[[np.argmin(np.abs(own[:, self.DOWN] - s)) for s in rings]].copy()
+            inner[:, self.AT], inner[:, self.DOWN] = deep, rings
+            first, second = len(out), len(out) + len(own)
+            out += [*own, *inner]
+            j = 0
+            for i in range(len(own) - 1):
+                tris.append((first + i, first + i + 1, second + j))
+                if own[i + 1, self.DOWN] > rings[j + 1] - 1e-6:
+                    tris.append((first + i + 1, second + j + 1, second + j))
+                    j += 1
+        out, tris = np.array(out), np.array(tris)
+        # It looks to the side at its edge and inward at the line inside.
+        flat = np.cross(out[tris[:, 1], :3] - out[tris[:, 0], :3], out[tris[:, 2], :3] - out[tris[:, 0], :3])
+        i = np.searchsorted(self.down, out[tris, self.DOWN].mean(1)).clip(0, len(self.down) - 1)
+        inward = -self.out[i] * np.cos(2 * np.pi * mid) - self.back[i] * np.sin(2 * np.pi * mid)
+        wrong = (flat * inward).sum(1) < 0
+        flat[wrong] *= -1
+        tris[wrong] = tris[wrong][:, ::-1]
+        total = np.zeros((len(out), 3))
+        np.add.at(total, tris.ravel(), np.repeat(flat, 3, 0))
+        out[:, self.NORMAL] = unit(total)
+        return out, tris, np.full(len(out), lock), np.full(len(out), mid)
+
+    @staticmethod
+    def both(tails, bones):
+        """The corners and triangles of the two, and what holds each corner."""
+        parts = [t.cut() for t in tails]
+        n = len(parts[0][0])
+        each = np.concatenate([p[0] for p in parts])
+        w = np.zeros((len(each), bones))
+        for t, (own, _, lock, turn), rows in zip(tails, parts, np.split(np.arange(len(each)), [n])):
+            t.weigh(w, rows, own[:, Tail.DOWN], turn, lock)
+        return each[:, Tail.AT], each[:, Tail.NORMAL], each[:, Tail.LOOK], np.concatenate([parts[0][1], parts[1][1] + n]), w
+
+    def weigh(self, w, rows, down, turn, lock):
+        """Down to where it is cut a corner goes with the middle, from there on with the two
+        strands it lies between; and the further down, the more all across a lock goes one way."""
+        low, high = self.ENDS[lock], self.ENDS[lock + 1]
+        k = np.clip((turn - low) / (high - low), 0, 1)
+        later = np.array([s for _, s in (*self.SLITS, self.SLITS[0])])
+        apart = smooth((down - self.WHOLE - later[lock] * (1 - k) - later[lock + 1] * k) / 0.2)
+        step = (turn + ((low + high) / 2 - turn) * apart - self.AROUND[0]) % 1 * self.STRANDS
+        k = smooth((step % 1 - 0.15) / 0.7)
+        # In links from where the strands begin; the pipe's last joint holds what is just above.
+        t = (down - self.WHOLE) / (self.stops[1][1] - self.WHOLE)
+        upper = t < -0.5
+        told = [(self.chains[0], upper, down / self.stops[0][1], np.ones(len(down)))]
+        for j, chain in enumerate(self.chains[1:]):
+            told += [(chain, ~upper & (step.astype(int) % self.STRANDS == j), t, 1 - k), (chain, ~upper & ((step.astype(int) + 1) % self.STRANDS == j), t, k)]
+        for first, s, t, share in told:
+            a, b, x, y = along(next(c for c in self.f.chains if c["first"] == first), t[s])
+            spread(w, rows[s], a, x * share[s])
+            spread(w, rows[s], b, y * share[s])
 
 
 class Skirt:
@@ -420,6 +608,61 @@ class Skirt:
                 spread(out, rows[s], b, y * share[s])
         k = (smooth(h / 0.12) * much)[:, None]
         return w * (1 - k) + out * k
+
+
+class Sleeves:
+    """Chains round each forearm, `around` of them, so that a wide cuff comes a little after the
+    arm it is on. `stops` says where their joints are and where they end, in forearms."""
+
+    def __init__(self, f, at, around, stops):
+        self.f, self.around, self.stops = f, around, np.array(stops)
+        self.chains = []
+        for side in range(2):
+            t, up, ahead = self.seen(at, side)
+            turn, far = np.arctan2(ahead, up), np.hypot(up, ahead)
+            elbow, wrist, above, before = self.frame(side)
+            for k in range(around):
+                a = 2 * np.pi * k / around
+                near = (at[:, 0] * elbow[0] > 0) & (np.cos(turn - a) > 0.7)
+                wide = [np.percentile(far[near & (np.abs(t - s) < 0.14)], 70) if around > 1 else 0.0 for s in stops]
+                points = [elbow + (wrist - elbow) * s + (above * np.cos(a) + before * np.sin(a)) * r for s, r in zip(stops, wide)]
+                f.chain("sleeve", side * around + k, FORE + side, points)
+                self.chains.append(f.chains[-1])
+
+    def frame(self, side):
+        """Where a forearm begins and ends, and what is above it and before it."""
+        elbow, wrist = self.f.joints[FORE + side], self.f.joints[HAND + side]
+        before = unit(np.array([0.0, 0.0, 1.0]) - unit(wrist - elbow) * unit(wrist - elbow)[2])
+        above = np.cross(before, unit(wrist - elbow))
+        return elbow, wrist, above * np.sign(above[1]), before
+
+    def down(self, v):
+        """How far down its forearm each corner is."""
+        return np.where(v[:, 0] > 0, self.seen(v, 0)[0], self.seen(v, 1)[0])
+
+    def seen(self, v, side):
+        elbow, wrist, above, before = self.frame(side)
+        off = v - elbow
+        return off @ (wrist - elbow) / ((wrist - elbow) @ (wrist - elbow)), off @ above, off @ before
+
+    def weights(self, v, w):
+        """What is far enough down a forearm goes with the chains there."""
+        w = w.copy()
+        for side in range(2):
+            t, up, ahead = self.seen(v, side)
+            much = smooth((t - self.stops[0]) / 0.3 + 1) * (v[:, 0] * self.f.joints[FORE + side][0] > 0)
+            rows = np.nonzero(much > 0)[0]
+            w[rows] *= (1 - much[rows])[:, None]
+            t = np.maximum(np.interp(t[rows], self.stops, np.arange(len(self.stops))), (t[rows] - self.stops[0]) / (self.stops[1] - self.stops[0]) * (t[rows] < self.stops[0]))
+            step = np.arctan2(ahead, up)[rows] / (2 * np.pi) * self.around % self.around
+            k = smooth(step % 1) if self.around > 1 else np.zeros(len(rows))
+            for which, share in ((step.astype(int) % self.around, 1 - k), ((step.astype(int) + 1) % self.around, k)):
+                for j in range(self.around):
+                    s = which == j
+                    a, b, x, y = along(self.chains[side * self.around + j], t[s])
+                    spread(w, rows[s], a, x * share[s] * much[rows[s]])
+                    spread(w, rows[s], b, y * share[s] * much[rows[s]])
+        return w
 
 
 def hand_axes(f, hands, scale):
@@ -654,8 +897,12 @@ def teto(path):
         # The trimmings are too small for a line of their own.
         return CLOTH, 0.0 if paint in ("装飾_パイピング", "上着_切替線", "装飾_ローズ", "胸ポケット_フラップ", "胸ポケット_本体") else 1.0
 
+    pieces = list(g.pieces())
+    # Her cuffs are narrow: one chain a sleeve is enough for them to come after the arm.
+    cuffs = ("上着_付け袖", "上着_袖口", "装飾_パイピング", "装飾_ローズ", "胸ポケット_フラップ", "胸ポケット_本体", "ボタン_金具", "ボタン_留め具")
+    sleeves = Sleeves(f, np.concatenate([p["at"] * scale for p in pieces if p["paint"] == "上着_付け袖"]), 1, (0.86, 1.1, 1.38))
     bones = f.bones()
-    for p in g.pieces():
+    for p in pieces:
         shapes = {}
         for ours, own in TETO_SHAPES.items():
             if own in p["names"] and p["shapes"][p["names"].index(own)] is not None:
@@ -666,7 +913,11 @@ def teto(path):
             ways = np.stack([unit(f.joints[HAND + i] - f.joints[FORE + i]) for i in range(2)])
             way = ways[(p["at"][:, 0] < 0).astype(int)]
             kind = np.where((p["normal"] * way).sum(1) > 0.3, INSIDE, CLOTH)
-        f.add(p["at"] * scale, p["normal"], p["uv"], p["image"], p["tint"], dense(p, bones, to), p["tris"], kind, line, shapes)
+        w = dense(p, bones, to)
+        if p["paint"] in cuffs:
+            on = w[:, FORE : FORE + 2].sum(1) + w[:, TWIST : TWIST + 2].sum(1) > 0.5
+            w[on] = sleeves.weights(p["at"][on] * scale, w[on])
+        f.add(p["at"] * scale, p["normal"], p["uv"], p["image"], p["tint"], w, p["tris"], kind, line, shapes)
     # How finely each picture is kept: what is seen close up best.
     fine = {0: 0.5, 1: 0.3, 2: 0.4, 3: 0.2, 4: 0.12, 5: 0.5, 6: 0.4, 7: 0.2, 8: 0.5, 9: 0.25, 10: 0.4}
     f.regions = [(k, g.image(k), s) for k, s in fine.items()]

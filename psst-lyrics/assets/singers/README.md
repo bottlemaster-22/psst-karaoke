@@ -11,8 +11,9 @@ the work of others, who let everybody use them as long as they are named:
 
 **What was changed.** Their design is as their makers had it. `make.py` turned the downloads into
 what a small program can draw: one mesh and one sheet of paint each, coarser cuts for when they are
-far away, joints for hair, skirts, tie and fingers that had none, and for Miku the shapes that open
-her mouth and shut her eyes, which were modelled but could not move. Under her skirt she wears plain
+far away, joints for hair, skirts, tie, cuffs and fingers that had none, her long tails of hair cut
+into strands along their length, and for Miku the shapes that open her mouth and shut her eyes,
+which were modelled but could not move. Under her skirt she wears plain
 dark shorts.
 
 **The dances.** AIST++ has the moves of street and jazz dancers in three dimensions, worked out from
@@ -20,7 +21,7 @@ the videos of the AIST Dance Video Database (the videos themselves are not used 
 `dances` picked thirty-one stretches of 16 beats in which nothing went wrong with the tracking and
 nobody goes to the floor, then fitted them to the two figures: weight, steps and directions as
 danced, lengths as modelled, soles on the floor, hits on the beat, and arms and legs out of the
-body, the hair, the clothes and each other. Hair, skirts, tie and straps hang through all of it by
+body, the hair, the clothes and each other. Hair, skirts, tie, cuffs and straps hang through all of it by
 a simulation that runs once, there; the app plays back what it came to.
 
 - R. Li, S. Yang, D. A. Ross, A. Kanazawa, *AI Choreographer: Music Conditioned 3D Dance Generation

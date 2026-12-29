@@ -9,7 +9,7 @@ use std::{
 use glam::Vec3;
 
 use super::{
-    bones::{finger, Skeleton, Whole, ARM, CHEST, CORE, FOOT, FORE, HAND, HEAD, HIPS, SHIN, SPINE, THIGH},
+    bones::{finger, hangs, Skeleton, Whole, ARM, CHEST, CORE, FOOT, FORE, HAND, HEAD, HIPS, SHIN, SPINE, THIGH},
     dance::{Dancer, Over},
     moves::OVER,
 };
@@ -114,11 +114,7 @@ fn hair(bones: &Skeleton, whole: &Whole) -> f32 {
 
 /// Whether a bone is one of hair that hangs down from the head.
 fn falls(bones: &Skeleton, bone: usize) -> bool {
-    let mut top = bone;
-    while top >= CORE {
-        top = bones.parent[top];
-    }
-    top == HEAD as usize && bones.joint[bone].y < bones.at(HEAD).y
+    hangs(&bones.parent, bone) == HEAD as usize && bones.joint[bone].y < bones.at(HEAD).y
 }
 
 /// How far two straight pieces are from each other.

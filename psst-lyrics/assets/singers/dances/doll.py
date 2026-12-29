@@ -12,4 +12,8 @@ class Doll:
         self.tri = np.frombuffer(b, '<u2', h['cuts'][0]['count'], o).reshape(-1, 3).astype(int)
         self.joint = np.array(h['joints']); self.chains = h['chains']
     def main(self):
-        return self.bones[np.arange(len(self.at)), self.w.argmax(1)]
+        """The bone each corner hangs on most. What swings at the end of a sleeve still is of that arm."""
+        m = self.bones[np.arange(len(self.at)), self.w.argmax(1)]
+        for c in self.chains:
+            if c['kind'] == 'sleeve': m[(m >= c['first']) & (m < c['first'] + c['count'])] = c['parent']
+        return m

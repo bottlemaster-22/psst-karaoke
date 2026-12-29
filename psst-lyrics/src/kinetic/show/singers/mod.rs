@@ -209,14 +209,10 @@ pub fn trail(list: &mut List, kit: &super::kit::Kit, place: &Place, figure: &Fig
     let (Some(over), Some(dancer), true) = (place.came, place.who.dancer(), much > 0.02) else { return };
     let (now, then) = (place.stands(t), place.stands((t - 0.1).max(over.at)));
     let [own, second, _] = place.who.colors();
-    // The last joints of the hair are farthest from the head.
-    let ends: [u8; 2] = match place.who {
-        Who::Miku => [84, 126],
-        Who::Teto => [111, 121],
-    };
+    let ends = dancer.bones.ends;
     let told = [(HEAD, 0.2), (CHEST, 0.2), (HIPS, 0.16), (HAND, 0.07), (HAND + 1, 0.07), (SHIN, 0.09), (SHIN + 1, 0.09), (FOOT, 0.06), (FOOT + 1, 0.06), (ends[0], 0.09), (ends[1], 0.09)];
     for (k, (bone, wide)) in told.into_iter().enumerate() {
-        let head = joint(figure, dancer, bone.min(dancer.bones.joint.len() as u8 - 1));
+        let head = joint(figure, dancer, bone);
         let way = (head - now.foot) - (then.foot - now.foot) - (head - now.foot) * (then.size / now.size);
         let way = way.clamp_length_max(3.2 * now.size);
         let long = way.length();

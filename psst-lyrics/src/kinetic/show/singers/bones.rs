@@ -48,6 +48,8 @@ pub struct Skeleton {
     pub joint: Vec<Vec3>,
     /// Which joint each hangs on.
     pub parent: Vec<usize>,
+    /// On either side, the last joint of the hair that comes down farthest.
+    pub ends: [u8; 2],
     /// Which way each hand goes at rest and which way its palm looks.
     hand: [[Vec3; 2]; 2],
 }
@@ -59,12 +61,24 @@ impl Skeleton {
             let along = (at(finger(side, 2, 0)) - at(HAND + side as u8)).normalize_or(Vec3::NEG_Y);
             [along, (along.cross(Vec3::Z) * sign(side)).normalize_or(Vec3::NEG_Y)]
         });
-        Self { joint, parent, hand }
+        let ends = [1.0, -1.0].map(|side| {
+            let low = |b: usize| joint[b].distance(at(HEAD));
+            (CORE..joint.len()).filter(|&b| joint[b].x * side > 0.0 && hangs(&parent, b) == HEAD as usize).max_by(|&a, &b| low(a).total_cmp(&low(b))).unwrap_or(HEAD as usize) as u8
+        });
+        Self { joint, parent, ends, hand }
     }
 
     pub fn at(&self, bone: u8) -> Vec3 {
         self.joint[bone as usize]
     }
+}
+
+/// Which bone of the body a joint of something loose hangs from in the end.
+pub fn hangs(parent: &[usize], mut joint: usize) -> usize {
+    while joint >= CORE {
+        joint = parent[joint];
+    }
+    joint
 }
 
 /// How far each finger is bent, thumb first: 0 straight, 1 closed.
