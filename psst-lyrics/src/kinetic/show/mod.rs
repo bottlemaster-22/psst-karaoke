@@ -26,6 +26,7 @@ pub mod singers;
 mod staging;
 mod station;
 mod still;
+mod street;
 mod takes;
 mod walk;
 mod watch;

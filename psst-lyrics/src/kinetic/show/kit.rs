@@ -43,6 +43,8 @@ pub struct Kit {
     pub guitar: MeshId,
     /// A palm leaf, from the origin along x.
     pub frond: MeshId,
+    /// An open umbrella, its rim at y = 0.
+    pub brolly: MeshId,
     /// Whoever came to hear it.
     pub folk: Folk,
     /// Who keeps the house of a song that plays there.
@@ -172,6 +174,7 @@ impl Kit {
             (self.heart, "heart"),
             (self.guitar, "guitar"),
             (self.frond, "frond"),
+            (self.brolly, "brolly"),
         ];
         let other = match id {
             _ if self.sheets.contains(&id) => "sheet",
@@ -295,6 +298,7 @@ impl Kit {
             heart: engine.add(&solid(vec![heart()])),
             guitar: engine.add(&solid(vec![smooth_ring(&GUITAR, 4)])),
             frond: engine.add(&mesh::frond()),
+            brolly: engine.add(&mesh::brolly()),
             folk: Folk::new(engine),
             crew: None,
         }
@@ -330,6 +334,7 @@ pub mod tests {
             guitar: m(23),
             frond: m(24),
             puff: m(25),
+            brolly: m(26),
             folk: Folk::numbered(100),
             crew: Some(Crew::numbered(200)),
         }

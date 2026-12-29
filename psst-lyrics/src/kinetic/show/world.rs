@@ -14,6 +14,7 @@ use super::{
     night, onair, pads, places,
     staging::Style,
     station::{boxed, overlaid, Come, Finish, Station},
+    street,
 };
 use crate::{
     kinetic::{
@@ -743,6 +744,21 @@ fn stocked(post: &mut Post, stock: Stock) {
 }
 
 fn place(world: World, b: &mut Builder) -> Rig {
+    if std::env::var("STREET_PROBE").is_ok() {
+        let (lo, hi) = b.extent();
+        eprintln!("ACT {world:?} extent {:.1} {:.1} {:.1} .. {:.1} {:.1} {:.1} clear {}", lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, b.clear.len());
+        for s in b.stations {
+            let (a, z) = s.points.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, z), p| (a.min(*p), z.max(*p)));
+            eprintln!("  {:.1}-{:.1} {:?} words {:.1} {:.1} {:.1} .. {:.1} {:.1} {:.1}", s.start, s.end, s.staging, a.x, a.y, a.z, z.x, z.y, z.z);
+            for p in &s.places {
+                eprintln!("     place {:?} foot {:.1} {:.1} {:.1} size {:.2} floats {}", p.who, p.spot.foot.x, p.spot.foot.y, p.spot.foot.z, p.spot.size, p.floats);
+            }
+            for k in [0.1f32, 0.5, 0.9] {
+                let c = s.pose(lerp(s.start, s.end, k), b.aspect).camera();
+                eprintln!("     eye {:.1} {:.1} {:.1} yaw {:.0} pitch {:.0} spread {:.2}", c.eye.x, c.eye.y, c.eye.z, c.yaw.to_degrees(), c.pitch.to_degrees(), c.spread);
+            }
+        }
+    }
     match world {
         World::Studio => studio(b),
         World::City => city(b),
@@ -871,6 +887,9 @@ fn studio(b: &mut Builder) -> Rig {
 }
 
 fn city(b: &mut Builder) -> Rig {
+    if !b.film.voices.is_empty() {
+        return street::crossing(b);
+    }
     let t = b.tones;
     let kit = *b.kit;
     let mut rig = Rig::new();

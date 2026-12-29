@@ -267,7 +267,11 @@ fn place(in: VIn) -> Placed {
     let much = in.act.z * g.song.z;
     var shift = vec3<f32>(0.0);
     if (kind > 0.5) {
-        if (kind < 1.5) {
+        if (kind > 19.5) {
+            // Goes by along its own x, from one end of its way to the other in so many beats.
+            let k = select(0.5, fract((g.beat.y + in.act.y) / in.act.w), g.song.z > 0.0);
+            shift = normalize(vec3<f32>(in.m0.x, in.m1.x, in.m2.x)) * in.act.z * (k - 0.5);
+        } else if (kind < 1.5) {
             // Hops, landing on the beat.
             let f = fract(g.beat.y + in.act.y);
             shift.y = much * 4.0 * f * (1.0 - f) * (0.4 + 0.6 * g.song.x);
@@ -399,6 +403,14 @@ fn vs_body(in: VIn) -> VOut {
         out.mat.w = out.mat.w * (1.0 + in.act.z * g.song.z * played(in.act.y, in.act.w));
     }
     out.local = in.pos;
+    if (in.mat.x > 21.5 && in.mat.x < 23.5) {
+        // These are drawn to measure: where on it a point is in metres, and half of how large it
+        // is. A drum has all its corners at the same distance from its middle.
+        let size = vec3<f32>(length(vec3<f32>(in.m0.x, in.m1.x, in.m2.x)), length(vec3<f32>(in.m0.y, in.m1.y, in.m2.y)), length(vec3<f32>(in.m0.z, in.m1.z, in.m2.z)));
+        out.local = in.pos * size;
+        out.fx = vec4<f32>(out.fx.xy, size.xy * 0.5);
+        out.uv = vec3<f32>(size.z * 0.5, length(in.pos.xz), in.nrm.w);
+    }
     return out;
 }
 
@@ -539,6 +551,18 @@ fn fs_solid(in: VOut) -> @location(0) vec4<f32> {
 
     var n = normalize(in.normal);
     if (dot(n, v) < 0.0) { n = -n; }
+    if (kind > 20) {
+        // What stands in a street at night.
+        var lit = vec3<f32>(0.0);
+        if (kind == 21) {
+            lit = lamps(in, vec2<f32>(max(abs(local_x.x), abs(local_y.x)), max(abs(local_x.y), abs(local_y.y))));
+        } else if (kind == 22) {
+            lit = panel(in, n, v, pix, max(length(local_x), length(local_y)));
+        } else {
+            lit = front(in, n, v, pix, world_x, world_y);
+        }
+        return vec4<f32>(fogged(lit + in.color.rgb * edge * 2.5, in.world), depth_of(in.world));
+    }
     var base = mix(in.color.rgb, in.side.rgb, sat(part));
     var gloss = in.mat.y;
     // Above 1 it holds all round, not only on the face.
@@ -803,6 +827,234 @@ fn shade(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, pix: vec
     // A gloss below 0 is something so large and flat that an edge of light would run all over it.
     let rim = pow(1.0 - sat(dot(n, v)), 3.0) * sat(0.6 - dot(n, g.light.xyz) * 0.6 + n.y * 0.3) * step(0.0, gloss);
     return c + g.rim.rgb * rim * g.rim.w;
+}
+
+// ------------------------------------------------------------------------- a street at night
+
+// Which of its two pictures a wall of lamps shows: they change with the bar.
+fn turned() -> f32 { return step(g.cues[2].z + 0.01, g.cues[2].w); }
+
+// A wall of lamps, each a dot of its own, or a letter on one: `fx.w` of them across it and
+// `mat.z` up it, or `fx.w` to an em of a letter. `side.a` says what it shows in one bar and, times
+// eight, what in the next.
+fn lamps(in: VOut, wide: vec2<f32>) -> vec3<f32> {
+    let letter = in.mat.z < 0.5;
+    let many = vec2<f32>(in.fx.w, select(in.mat.z, in.fx.w, letter));
+    let odd = turned();
+    let shows = i32(select(in.side.a - 8.0 * floor(in.side.a / 8.0), floor(in.side.a / 8.0), odd > 0.5) + 0.5);
+    if (letter && shows == 0) { discard; }
+    let q = (in.local.xy + 0.5) * many;
+    let id = floor(q);
+    let px = max(wide.x * many.x, wide.y * many.y);
+    // Too far off to tell the lamps, what they come to together.
+    let spot = mix(1.65 * smoothstep(0.47 + 0.5 * px, 0.36 - 0.5 * px, length(fract(q) - 0.5)), 1.0, smoothstep(0.3, 0.85, px));
+    if (letter) { return in.color.rgb * (spot * in.mat.w * 0.95 + 0.02); }
+    let aspect = many.x / many.y;
+    let c = (id + 0.5) / many - 0.5;
+    let at = vec2<f32>(c.x * aspect, c.y);
+    let beat = g.beat.y * step(0.01, g.song.z);
+    var shown = vec3<f32>(0.0);
+    if (shows == 1) {
+        // The song's cover in two of its colours, white where it is brightest.
+        let art = textureSampleGrad(pictures, smp, in.uv.xy, i32(max(in.fx.z, 0.0) + 0.5), vec2<f32>(1.0 / many.x, 0.0), vec2<f32>(0.0, 1.0 / many.y)).rgb;
+        let l = smoothstep(0.1, 0.95, sqrt(dot(art, vec3<f32>(0.3, 0.59, 0.11))));
+        shown = mix(in.side.rgb * 0.16, in.color.rgb, smoothstep(0.0, 0.62, l)) * (0.25 + 0.9 * l) + vec3<f32>(0.42) * smoothstep(0.7, 1.0, l);
+    } else if (shows == 2) {
+        // The voice as a wave, the same to both sides of its middle.
+        let k = abs(id.x + 0.5 - many.x * 0.5);
+        let high = level(floor(k * 0.5) + 3.0) * (1.0 - 0.75 * smoothstep(0.1, 0.52, k / many.x)) * 1.35;
+        let y = abs(c.y) * 2.0;
+        shown = mix(in.color.rgb, in.side.rgb, smoothstep(0.1, 0.8, y)) * step(y, high + 0.04) + in.side.rgb * 0.05;
+    } else if (shows == 3) {
+        // Rings running out from its middle, one with every beat.
+        let r = length(at) * 2.1 - beat * 0.5;
+        let w = fract(r);
+        let ring = smoothstep(0.0, 0.06, w) * smoothstep(0.5, 0.44, w);
+        shown = mix(in.color.rgb, in.side.rgb, step(0.5, fract(r * 0.5 + 0.01))) * ring * (1.15 - 0.6 * length(at)) + in.side.rgb * 0.04;
+    } else if (shows == 4) {
+        // Arrows on their way across it.
+        let w = fract((at.x + abs(at.y) * 0.8) * 1.3 - beat * 0.5);
+        shown = mix(in.color.rgb, in.side.rgb, step(0.5, fract((at.x + abs(at.y) * 0.8) * 0.65 - beat * 0.25))) * smoothstep(0.0, 0.05, w) * smoothstep(0.46, 0.4, w) + in.side.rgb * 0.04;
+    } else {
+        // Nothing but its own colour, darker toward the middle: for letters to stand on.
+        let e = max(abs(c.x), abs(c.y)) * 2.0;
+        shown = in.side.rgb * (0.03 + 0.14 * smoothstep(0.55, 1.0, e)) + in.color.rgb * 0.9 * step(0.97, e);
+    }
+    return shown * spot * in.mat.w + in.side.rgb * 0.012 + vec3<f32>(0.003);
+}
+
+// What words stand on in a street: a pane of dark glass with a thin line of light round it and
+// fine lines of lamps behind, `px` metres of it to a pixel.
+fn panel(in: VOut, n: vec3<f32>, v: vec3<f32>, pix: vec2<f32>, px: f32) -> vec3<f32> {
+    let size = vec3<f32>(in.fx.z, in.fx.w, in.uv.x);
+    let p = in.local;
+    let left = size - abs(p);
+    // The nearest of its six sides is the one that is looked at; the next one on is its edge.
+    let near = min(left.x, min(left.y, left.z));
+    var edge = left.x + left.y + left.z - near - max(left.x, max(left.y, left.z));
+    if (in.uv.y < 0.56) { edge = left.y; }
+    let upright = step(abs(n.y), 0.6);
+    let k = clamp(min(size.y, max(size.x, size.z)) * 0.5, 0.35, 1.0);
+    let frame = line(edge - 0.13 * k, 0.026 * k, px * 0.6) * upright;
+    let halo = exp(-abs(edge - 0.13 * k) * 7.0 / k) * upright;
+    let fine = (0.5 + 0.5 * cos(p.y * TAU / 0.085)) * (1.0 - smoothstep(0.02, 0.05, px));
+    let up = p.y / max(size.y, 0.01) * 0.5 + 0.5;
+    var c = shade(in.side.rgb, n, v, in.world, pix, 0.7, 0.0, 0.0);
+    // A line of light runs up it with every bar.
+    let run = fract(g.beat.y * 0.25) * 1.5;
+    let bar = exp(-abs(up - run) * 26.0) * step(0.01, g.song.z);
+    c = c + in.color.rgb * upright * ((0.035 + 0.075 * (1.0 - up) * (1.0 - up)) * (0.7 + 0.6 * fine) + 0.10 * bar * (0.4 + fine));
+    return c + in.color.rgb * in.mat.w * (frame + 0.11 * halo);
+}
+
+// Where one ends up who looks into a room `size` wide, high and deep through the point `at` of
+// its open side, the way `d`; and on what: its back 0, a side 1, its ceiling 2, its floor 3.
+fn inside(at: vec2<f32>, size: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
+    let back = size.z / max(d.z, 1e-3);
+    let side = select(at.x, size.x - at.x, d.x > 0.0) / max(abs(d.x), 1e-4);
+    let over = select(at.y, size.y - at.y, d.y > 0.0) / max(abs(d.y), 1e-4);
+    let s = min(back, min(side, over));
+    var on = 0.0;
+    if (s < back) { on = select(select(3.0, 2.0, d.y > 0.0), 1.0, side <= over); }
+    return vec4<f32>(vec3<f32>(at, 0.0) + d * s, on);
+}
+
+// Somebody standing at `x`, `high` tall: how much of the point is in their shadow.
+fn somebody(p: vec2<f32>, high: f32, soft: f32) -> f32 {
+    let y = p.y / high;
+    let head = smoothstep(0.075 + soft, 0.075 - soft, length(vec2<f32>(p.x / high, y - 0.92)));
+    let wide = mix(0.12, 0.065, smoothstep(0.5, 0.0, y)) * smoothstep(0.87, 0.8, y);
+    return max(head, smoothstep(wide + soft, wide - soft, abs(p.x) / high) * step(y, 0.87));
+}
+
+// The front of a house: shops at its foot, windows above them, and rooms behind the glass that one
+// sees into. `mat.y` is how high the shops are, `mat.z` how wide a window is with the wall beside
+// it; `color` is the light in it, `color.a` how many of its windows are lit, `side` its wall and
+// `side.a` a number of its own.
+fn front(in: VOut, n: vec3<f32>, v: vec3<f32>, pix: vec2<f32>, world_x: vec3<f32>, world_y: vec3<f32>) -> vec3<f32> {
+    let size = vec3<f32>(in.fx.z, in.fx.w, in.uv.x);
+    let p = in.local;
+    let own = in.side.a;
+    let grime = noise2(vec2<f32>(p.x + p.z, p.y * 0.4) * 0.35 + own * 50.0);
+    if (abs(n.y) > 0.5) { return shade(in.side.rgb * (0.6 + 0.5 * grime), n, v, in.world, pix, 0.0, 0.0, 0.0); }
+    // How far along the side that is looked at, and how far up it.
+    let end = size.x - abs(p.x) < size.z - abs(p.z);
+    let half = select(size.x, size.z, end);
+    let along = select(p.x * sign(p.z), -p.z * sign(p.x), end) + half;
+    let up = p.y + size.y;
+    let across = vec3<f32>(n.z, 0.0, -n.x);
+    let px = vec2<f32>(abs(dot(world_x, across)) + abs(dot(world_y, across)), abs(world_x.y) + abs(world_y.y)) + 1e-4;
+    let d = vec3<f32>(-dot(v, across), -v.y, max(dot(v, n), 0.04));
+    let tone = in.color.rgb;
+    let pale = mix(tone, vec3<f32>(dot(tone, vec3<f32>(0.33)) + 0.12), 0.45);
+    let shop = in.mat.y;
+    let glass = heavens(normalize(reflect(-v, n) + vec3<f32>(0.0, 0.12, 0.0))) * (0.25 + 0.75 * pow(1.0 - d.z, 3.0)) + g.rim.rgb * 0.004;
+    var wall = in.side.rgb * (0.65 + 0.7 * grime);
+    var seen = vec3<f32>(0.0);
+    var pane = 0.0;
+
+    if (up < shop) {
+        // Shops: a broad pane each, a board over it for the name, and between them the wall.
+        let many = max(round(half * 2.0 / (in.mat.z * 2.2)), 1.0);
+        let w = half * 2.0 / many;
+        let id = floor(along / w);
+        let r = hash2(vec2<f32>(id + 3.0, own * 91.0));
+        let q = vec2<f32>(along - id * w, up);
+        let high = shop * 0.74;
+        let foot = shop * 0.07;
+        let e = min(min(q.x - w * 0.05, w * 0.95 - q.x), min(q.y - foot, high - q.y));
+        pane = smoothstep(-px.x, px.x, e);
+        wall = wall * mix(1.0, 0.5, smoothstep(high, high + 0.02 * shop, q.y) * smoothstep(shop * 0.97, shop * 0.95, q.y));
+        if (r > 0.8) {
+            // One that is shut: a shutter down, with the light of the street along its ribs.
+            let ribs = 0.5 + 0.5 * cos(q.y * TAU / (shop * 0.035));
+            seen = wall * (0.6 + 0.9 * ribs * (1.0 - smoothstep(0.01, 0.03, px.y / shop))) + tone * 0.012 * ribs;
+        } else {
+            let room = vec3<f32>(w * 0.9, high - foot, shop * mix(0.8, 1.5, fract(r * 13.0)));
+            let at = vec2<f32>(q.x - w * 0.05, q.y - foot);
+            let there = inside(at, room, d);
+            let deep = there.z / room.z;
+            // Tubes along its ceiling light it, the walls a little less the farther in.
+            let tubes = smoothstep(0.1, 0.05, abs(fract(there.x / room.x * 3.0) - 0.5));
+            var lit = pale * mix(0.62, 0.34, deep) * mix(0.55, 1.0, there.y / room.y);
+            if (there.w > 1.5 && there.w < 2.5) { lit = pale * (0.3 + 1.9 * tubes * smoothstep(0.02, 0.08, deep)); }
+            if (there.w > 2.5) { lit = pale * 0.16 * (1.0 + deep); }
+            if (there.w < 1.5) {
+                // Shelves with things on them, or pictures.
+                let run = select(there.x, there.z, there.w > 0.5);
+                let row = there.y / (room.y * 0.19);
+                let line_ = floor(row);
+                let step_ = shop * mix(0.05, 0.13, hash2(vec2<f32>(line_, id + r)));
+                let thing = floor(run / step_);
+                let h = hash3(vec3<f32>(thing, line_ + there.w * 7.0, id + own * 31.0));
+                let f = vec2<f32>(fract(run / step_), fract(row));
+                let is = step(f.y, 0.25 + 0.5 * h) * step(0.12, f.x) * step(f.x, 0.55 + 0.4 * fract(h * 9.0)) * step(0.28, fract(h * 23.0)) * step(line_, 4.0);
+                let board = step(0.9, f.y);
+                let paint = mix(mix(tone * 1.1, vec3<f32>(0.55), step(0.55, fract(h * 5.0))), g.rim.rgb * 0.6, step(0.8, fract(h * 7.0)));
+                let near = 1.0 - smoothstep(0.2, 0.7, max(px.x / step_, px.y / (room.y * 0.19)));
+                lit = mix(lit, paint * mix(0.5, 0.2, h) * (0.5 + there.y / room.y), is * near);
+                lit = lit * (1.0 - 0.6 * board * near);
+            }
+            // Whoever is in there, and what stands in the window.
+            let s = shop * 0.32 / d.z;
+            let who = at + d.xy * s - vec2<f32>(room.x * (0.18 + 0.64 * fract(r * 37.0)), 0.0);
+            var shade_ = somebody(who, shop * 0.5, 0.004 + px.x / shop) * step(0.35, fract(r * 53.0));
+            let s2 = shop * 0.1 / d.z;
+            let low = at + d.xy * s2;
+            let spot = floor(low.x / (shop * 0.2));
+            let tall = shop * (0.06 + 0.2 * hash2(vec2<f32>(spot, r * 77.0)));
+            let g2 = abs(fract(low.x / (shop * 0.2)) - 0.5);
+            shade_ = max(shade_, step(low.y, tall) * step(g2, 0.16 + 0.12 * fract(r * 71.0 + spot * 0.37)) * step(0.45, hash2(vec2<f32>(spot + 9.0, r))));
+            lit = mix(lit, tone * 0.012, shade_ * 0.94);
+            // The bars of the window, and the street in the glass.
+            let bars = max(line(fract(q.x / (w * 0.3)) - 0.5, 0.012, px.x / (w * 0.3)), line(q.y - high * 0.8, shop * 0.008, px.y));
+            seen = (lit * in.mat.w + glass * 0.4) * (1.0 - 0.9 * bars);
+        }
+    } else {
+        // Windows, each floor of the house like the next.
+        let many = max(round(half * 2.0 / in.mat.z), 1.0);
+        let w = half * 2.0 / many;
+        let floors = max(round((size.y * 2.0 - shop) / (in.mat.z * 0.95)), 1.0);
+        let h = (size.y * 2.0 - shop) / floors;
+        let cell = vec2<f32>(along / w, (up - shop) / h);
+        let id = floor(cell);
+        let f = fract(cell);
+        let kind = fract(own * 7.3);
+        // Narrow ones with piers between them, broad ones, or whole bands of glass.
+        let m = select(select(0.035, 0.12, kind < 0.72), 0.23, kind < 0.38);
+        let q = vec2<f32>((f.x - m) / (1.0 - 2.0 * m), (f.y - 0.2) / 0.62);
+        let qx = px / vec2<f32>(w * (1.0 - 2.0 * m), h * 0.62);
+        pane = smoothstep(-qx.x, qx.x, min(q.x, 1.0 - q.x)) * smoothstep(-qx.y, qx.y, min(q.y, 1.0 - q.y));
+        let r = hash3(vec3<f32>(id, own * 60.0));
+        // More of them are lit where the song is loud, and some of those with the beat.
+        let share = in.color.a * (0.62 + 0.75 * g.cues[1].y);
+        let on = smoothstep(share + 0.015, share - 0.015, r) * (0.55 + 0.6 * fract(r * 91.0) + 0.7 * step(0.86, fract(r * 47.0)) * g.beat.z);
+        let near = 1.0 - smoothstep(0.35, 0.95, max(px.x / w, px.y / h) * 1.6);
+        let there = inside(vec2<f32>(f.x * w, f.y * h), vec3<f32>(w, h, w * 1.1), d);
+        let to = (there.xyz - vec3<f32>(w * 0.5, h * 0.95, w * 0.5)) / w;
+        var lit = mix(tone, pale, step(0.5, fract(r * 11.0))) * (0.3 + 1.15 / (1.0 + 7.0 * dot(to, to))) * select(1.0, 0.6, there.w > 0.5);
+        // A blind let down some of the way, a curtain drawn, or somebody at the window.
+        let e = fract(r * 17.0);
+        let slats = 0.42 + 0.5 * smoothstep(0.3, 0.6, abs(fract(q.y * 13.0) - 0.5) * 2.0) * (1.0 - smoothstep(0.02, 0.06, qx.y));
+        lit = lit * mix(1.0, slats, step(1.0 - 0.9 * fract(r * 29.0), q.y) * step(e, 0.42));
+        let fold = 0.45 + 0.2 * sin(q.x * 70.0) * (1.0 - smoothstep(0.02, 0.05, qx.x));
+        lit = lit * mix(1.0, fold, step(0.6, e) * step(min(q.x, 1.0 - q.x), 0.12 + 0.3 * fract(r * 31.0)));
+        lit = lit * (1.0 - 0.9 * step(abs(e - 0.51), 0.045) * somebody(vec2<f32>((q.x - 0.4) * w, q.y * h * 0.62 + h * 0.18), h * 0.62, 0.01 + qx.x));
+        let bars = max(line(q.x - 0.5, 0.012, qx.x), line(q.y - 0.7, 0.014, qx.y) * step(0.38, kind));
+        seen = mix(glass * 0.55, lit * in.mat.w * 0.62, sat(on)) * (1.0 - 0.85 * bars);
+        // A ledge under each with its shadow, and the joints of the wall.
+        let ledge = line(f.y - 0.165, 0.022, px.y / h);
+        let under = smoothstep(0.14, 0.12, f.y) * smoothstep(0.0, 0.12, f.y);
+        let pier = line(f.x, 0.03, px.x / w) + line(f.x - 1.0, 0.03, px.x / w);
+        wall = wall * (1.0 + near * (1.1 * ledge - 0.45 * under + 0.5 * pier));
+        pane = pane * near;
+        // Too far off to tell the windows: what they come to together.
+        wall = wall + tone * in.mat.w * 0.07 * share * (1.0 - near) * (0.4 + 0.6 * r);
+    }
+    // The street lights its foot: what comes out of the shops, and the signs.
+    var c = shade(wall, n, v, in.world, pix, 0.0, 0.0, 0.0);
+    c = c + (dot(in.side.rgb, vec3<f32>(0.33)) + 0.004) * tone * 2.2 * exp(-max(up - shop * 0.6, 0.0) / shop) * in.mat.w;
+    return mix(c, seen, pane);
 }
 
 // ------------------------------------------------------------------------------------- sky
@@ -1154,6 +1406,24 @@ fn fs_clear(in: VOut) -> @location(0) vec4<f32> {
         let f = pow(1.0 - abs(dot(n, v)), 3.0);
         c = mix(c, room(reflect(-v, n)), 0.5) ;
         a = a * mix(0.18, 1.0, f);
+    } else if (kind == 21) {
+        // Paint on wet ground: worn off here and there, thin where water stands on it, and lit as
+        // the ground is.
+        let p = in.world.xz;
+        let wet = smoothstep(0.42, 0.62, noise2(p * 0.42 + 3.0) * 0.6 + noise2(p * 1.3) * 0.4);
+        let grit = noise2(p * 14.0) * 0.6 + noise2(p * 31.0) * 0.4;
+        let worn = smoothstep(0.2, 0.42, noise2(p * 1.9 + 20.0) * 0.55 + grit * 0.45);
+        let run = (abs(uv_x) + abs(uv_y)) * 2.0;
+        a = a * smoothstep(1.0, 1.0 - run.x - 0.004, abs(q.x)) * smoothstep(1.0, 1.0 - run.y - 0.004, abs(q.y));
+        a = a * mix(1.0, 0.5, wet) * mix(0.35, 1.0, worn);
+        let lit = shadow(in.world, vec3<f32>(0.0, 1.0, 0.0), in.clip.xy);
+        let pool = exp(-dot(p - g.pool.xy, p - g.pool.xy) / max(g.pool.z * g.pool.z, 0.01)) * g.pool.w;
+        c = c * (g.high.rgb + g.key.rgb * max(g.light.y, 0.0) * lit) * (0.8 + 0.3 * grit) * (1.0 + pool);
+    } else if (kind == 22) {
+        // The trail that lights leave which went by, the beat running along it.
+        let x = in.uv.x;
+        let run = exp(-fract(g.beat.y * step(0.01, g.song.z) + in.fx.w - x * in.fx.z) * 4.0);
+        a = a * exp(-q.y * q.y * 6.0) * smoothstep(0.0, 0.08, x) * smoothstep(1.0, 0.92, x) * (0.28 + 1.5 * run);
     }
     a = a * smoothstep(g.eye.w * 0.6, g.eye.w * 1.8, far);
     // The air dims lights as it does bodies.

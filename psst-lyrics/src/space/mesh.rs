@@ -565,6 +565,39 @@ pub fn frond() -> Mesh {
     mesh
 }
 
+/// An open umbrella one across, its rim at y = 0: eight cloths stretched flat between its ribs,
+/// each cut in a little at the rim. It is seen from both sides.
+pub fn brolly() -> Mesh {
+    let mut mesh = Mesh::default();
+    let rib = |i: usize, t: f32| {
+        let (s, c) = (i as f32 / 8.0 * std::f32::consts::TAU).sin_cos();
+        let (far, up) = (t * 1.22).sin_cos();
+        Vec3::new(s * far * 0.532, (up - 0.344) * 0.46, c * far * 0.532)
+    };
+    let steps = [0.0, 0.42, 0.76, 1.0];
+    for i in 0..8 {
+        for (k, two) in steps.windows(2).enumerate() {
+            let (a, b, c, d) = (rib(i, two[1]), rib(i + 1, two[1]), rib(i + 1, two[0]), rib(i, two[0]));
+            let up = (b - a).cross(c - a).normalize_or(Vec3::Y);
+            let uv = [Vec2::new(0.0, two[1]), Vec2::new(1.0, two[1]), Vec2::new(1.0, two[0]), Vec2::new(0.0, two[0])];
+            if k + 2 < steps.len() {
+                mesh.quad([a, b, c, d], up, FACE, uv);
+                mesh.quad([b, a, d, c], -up, SIDE, [uv[1], uv[0], uv[3], uv[2]]);
+            } else {
+                // The last strip in two halves: its rim runs in between the ribs.
+                let rim = (a + b) * 0.5 * 0.95 + Vec3::Y * 0.022;
+                let top = (c + d) * 0.5;
+                let mid = |k: usize| (uv[k] + uv[(k ^ 1)]) * 0.5;
+                for (p, q) in [([a, rim, top, d], [uv[0], mid(0), mid(2), uv[3]]), ([rim, b, c, top], [mid(0), uv[1], uv[2], mid(2)])] {
+                    mesh.quad(p, up, FACE, q);
+                    mesh.quad([p[1], p[0], p[3], p[2]], -up, SIDE, [q[1], q[0], q[3], q[2]]);
+                }
+            }
+        }
+    }
+    mesh
+}
+
 /// The inside of a tube along z, one unit across and long, its wall looking in.
 pub fn tube(n: usize) -> Mesh {
     let mut mesh = Mesh::default();

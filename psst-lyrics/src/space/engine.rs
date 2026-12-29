@@ -83,6 +83,12 @@ pub enum Stuff {
     /// No thing at all but print on the picture: its own colour whatever the light, and sharp
     /// however fast the camera goes.
     Overlay = 15,
+    /// A wall of lamps that shows two things in turn, or a letter on one (`lamps` in the shader).
+    Lamps = 21,
+    /// A pane of dark glass for words, a line of light round it (`panel`).
+    Panel = 22,
+    /// The front of a house: shops at its foot, windows, and the rooms behind them (`front`).
+    Front = 23,
 }
 
 /// Things made of light or air rather than matter.
@@ -97,6 +103,10 @@ pub enum Air {
     Glint = 6,
     Picture = 7,
     Glass = 8,
+    /// Paint on the ground, lit as that is.
+    Paint = 21,
+    /// What lights leave that went by, the beat running along it.
+    Trail = 22,
 }
 
 /// How a body moves with the song without the CPU's help.
@@ -125,6 +135,8 @@ pub enum Act {
     /// Hangs over the stage and comes down for a part of the song: which of the four that do
     /// (`Globals::hung`), and how far up it is before.
     Lower = 15,
+    /// Goes by along its own x: how much earlier than others in beats, how far, and in how many.
+    Pass = 20,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -481,6 +493,9 @@ impl Span {
         }
         if body.act[0] <= 0.5 {
             return (self.middle_of(body), self.radius * scale);
+        }
+        if body.act[0] > 19.5 {
+            return (self.middle_of(body), self.radius * scale + body.act[2].abs() * 0.5);
         }
         if body.act[0] > 10.5 {
             // Its feet stay where they are, or its middle does.
@@ -2027,7 +2042,7 @@ mod tests {
         let turn = glam::Quat::from_euler(glam::EulerRot::YXZ, 0.7, 0.4, -0.3);
         for size in [Vec3::ONE, Vec3::new(0.2, 9.0, 0.3), Vec3::splat(0.05), Vec3::new(6.0, 0.5, 4.0)] {
             let place = Mat4::from_scale_rotation_translation(size, turn, Vec3::new(3.0, -1.0, 8.0));
-            for kind in 0..=10 {
+            for kind in (0..=10).chain([20]) {
                 for much in [0.0, 0.2, 1.0, 1.6] {
                     let mut body = Body::new(place);
                     body.act = [kind as f32, 0.0, much, 1.0];
@@ -2038,6 +2053,7 @@ mod tests {
                         for v in &mesh.vertices {
                             let mut p = Vec3::from(v.pos);
                             let mut shift = 0.0;
+                            let mut by = Vec3::ZERO;
                             match kind {
                                 1 => shift = much * k.abs(),
                                 2 => p *= 1.0 + much * k.abs(),
@@ -2047,9 +2063,10 @@ mod tests {
                                 6 => shift = much * k,
                                 7 | 10 => p.z += much * k.abs(),
                                 9 => p = glam::Quat::from_rotation_x(k * much * 0.6) * glam::Quat::from_rotation_z(k * much) * p,
+                                20 => by = turn * Vec3::X * much * k * 0.5,
                                 _ => {}
                             }
-                            let at = place.transform_point3(p) + Vec3::Y * shift;
+                            let at = place.transform_point3(p) + Vec3::Y * shift + by;
                             assert!(at.distance(middle) <= radius * 1.0001, "kind {kind}, much {much}, size {size}: {} out of {radius}", at.distance(middle));
                         }
                     }
