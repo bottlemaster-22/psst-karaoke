@@ -59,6 +59,8 @@ pub struct Kinetic {
     text: TextEngine,
     clock: Clock,
     film: Option<Arc<Film>>,
+    /// The same as it is shown: without its singers where they are not wanted.
+    shown: Option<Arc<Film>>,
     options: Options,
     width: u32,
     height: u32,
@@ -82,6 +84,7 @@ impl Kinetic {
             text,
             clock: Clock::new(),
             film: None,
+            shown: None,
             options: Options::default(),
             width: width.max(1),
             height: height.max(1),
@@ -155,8 +158,14 @@ impl Kinetic {
         } else {
             self.engine.set_photos(photos);
         }
-        self.show.set_film(film.as_deref(), &mut self.engine);
         self.film = film;
+        self.stage();
+    }
+
+    /// Hands the show the film as the listener wants it.
+    fn stage(&mut self) {
+        self.shown = self.film.as_ref().map(|film| as_wanted(film, &self.options));
+        self.show.set_film(self.shown.as_deref(), &mut self.engine);
         self.dirty = true;
     }
 
@@ -184,12 +193,12 @@ impl Kinetic {
 
     /// Which world and staging play at `t`.
     pub fn describe(&self, t: f32) -> String {
-        self.film.as_ref().map_or(String::new(), |f| self.show.describe(f, t))
+        self.shown.as_ref().map_or(String::new(), |f| self.show.describe(f, t))
     }
 
     /// Which words of the film cannot be read as they are sung.
     pub fn audit(&mut self) -> Vec<String> {
-        let Some(film) = self.film.clone() else { return Vec::new() };
+        let Some(film) = self.shown.clone() else { return Vec::new() };
         let size = [self.width as f32, self.height as f32];
         self.show.audit(&film, &mut self.text, &mut self.engine, size, &self.options)
     }
@@ -214,8 +223,12 @@ impl Kinetic {
 
     pub fn set_options(&mut self, options: Options) {
         if options != self.options {
+            let restage = options.singers != self.options.singers && self.film.as_ref().is_some_and(|f| !f.voices.is_empty());
             self.options = options;
             self.dirty = true;
+            if restage {
+                self.stage();
+            }
         }
     }
 
@@ -325,7 +338,7 @@ impl Kinetic {
         self.dirty = false;
         let t = self.clock.now() as f32;
         self.last_t = t;
-        if let Some(film) = self.film.clone() {
+        if let Some(film) = self.shown.clone() {
             let size = [self.width as f32, self.height as f32];
             self.show.compose(&film, &mut self.text, &mut self.engine, t, size, &self.options);
         }
@@ -369,6 +382,15 @@ impl Kinetic {
     }
 }
 
+/// The film as the listener wants it. Without its singers it is the film that anybody else's
+/// song would have.
+fn as_wanted(film: &Arc<Film>, options: &Options) -> Arc<Film> {
+    if options.singers || film.voices.is_empty() {
+        return film.clone();
+    }
+    Arc::new(Film { voices: Vec::new(), ..Film::clone(film) })
+}
+
 /// The song time of the frame after one drawn at `last`, for a page that moves as `pace` says,
 /// at `now`: `fast` and `drift` are the gaps between frames at the cap and while drifting.
 pub fn next_due(pace: Pace, now: f32, last: f32, fast: f32, drift: Option<f32>) -> f32 {
@@ -381,4 +403,43 @@ pub fn next_due(pace: Pace, now: f32, last: f32, fast: f32, drift: Option<f32>) 
         due = due.min(last + drift);
     }
     due.max(soonest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::{LyricLine, LyricsPayload, LyricsStatus};
+
+    #[test]
+    fn without_its_singers_a_film_is_the_same_otherwise() {
+        // Words of mine, no song's.
+        let lines = [(8_000, "paper satellites over the harbour"), (12_000, "wave until the morning"), (16_000, "every window is a star")];
+        let lines = lines.map(|(start_ms, text)| LyricLine { start_ms, end_ms: 0, text: text.to_string(), words: Vec::new() });
+        let lyrics = LyricsPayload { track_id: "x".into(), status: LyricsStatus::Synced, lines: lines.to_vec() };
+        let film = Arc::new(direct(&FilmInput {
+            track_id: "abc",
+            title: "Paper Satellite",
+            artist: "Somebody, Hatsune Miku",
+            album: "",
+            duration: 40.0,
+            lyrics: &lyrics,
+            cover: None,
+            analysis: None,
+            hearing: None,
+            genres: &[],
+            about: &genre::NOBODY,
+            pictures: &[],
+            look: None,
+            explicit: false,
+        }));
+        assert_eq!(film.voices, [voices::Singer::Miku]);
+        let (on, off) = (Options::default(), Options { singers: false, ..Options::default() });
+        assert!(Arc::ptr_eq(&as_wanted(&film, &on), &film));
+        let shown = as_wanted(&film, &off);
+        assert!(shown.voices.is_empty());
+        let rest = |f: &Film| serde_json::to_string(&Film { voices: Vec::new(), ..f.clone() }).unwrap();
+        assert_eq!(rest(&shown), rest(&film));
+        // With nobody to leave out it is the film itself.
+        assert!(Arc::ptr_eq(&as_wanted(&shown, &off), &shown));
+    }
 }

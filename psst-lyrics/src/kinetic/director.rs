@@ -463,6 +463,7 @@ fn made_about(input: &FilmInput, lines: &[Line]) -> (Option<Theme>, Vec<Singer>)
         artist: input.artist,
         artists: &input.about.artists,
         album: input.album,
+        genres: input.genres,
         words: &words,
     };
     if let Some((theme, by)) = Theme::of(&hints) {

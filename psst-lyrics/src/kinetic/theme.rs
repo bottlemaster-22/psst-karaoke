@@ -21,6 +21,8 @@ pub struct Hints<'a> {
     pub artist: &'a str,
     pub artists: &'a [String],
     pub album: &'a str,
+    /// What kinds of music its artists are known for, where that is known.
+    pub genres: &'a [String],
     /// Everything that is sung.
     pub words: &'a str,
 }

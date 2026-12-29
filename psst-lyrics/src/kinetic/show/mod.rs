@@ -77,6 +77,8 @@ pub struct Options {
     pub no_flashes: bool,
     /// Film grain over everything.
     pub grain: bool,
+    /// Whoever sings a song is on stage for it, where that is one of those who can be.
+    pub singers: bool,
 }
 
 impl Default for Options {
@@ -86,6 +88,7 @@ impl Default for Options {
             reduce_motion: false,
             no_flashes: false,
             grain: true,
+            singers: true,
         }
     }
 }

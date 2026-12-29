@@ -558,6 +558,11 @@ fn known(name: &str) -> Option<&'static Known> {
         .or_else(|| table.names.get(&format!("the{key}")))
 }
 
+/// The family of the artist called `name`, when the table has one.
+pub(super) fn family(name: &str) -> Option<Genre> {
+    known(name).map(|known| known.genre)
+}
+
 /// A Latin letter without its accents, as the letters it stands for; `None` for any other.
 fn plain(c: char) -> Option<&'static str> {
     Some(match c {
